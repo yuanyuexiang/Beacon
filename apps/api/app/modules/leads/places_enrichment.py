@@ -6,11 +6,10 @@ from typing import TYPE_CHECKING, Any
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.core.config import get_settings
 from app.core.models import Operator
 from app.integrations import ai_runtime
 from app.integrations import google_places as google
-from app.modules.leads import google_places, policy, service, source_sync, website_review
+from app.modules.leads import google_places, places_credentials, policy, service, source_sync, website_review
 from app.modules.leads.models import Batch, Lead
 
 if TYPE_CHECKING:
@@ -58,7 +57,7 @@ def review_one(
     db: Session, lead: Lead, operator: Operator, selected: policy.Policy, workflow_id: str, force: bool = False
 ) -> str:
     configured = ai_runtime.available()
-    google_enabled = selected.google_mode != "off" and bool(get_settings().google_places_api_key)
+    google_enabled = selected.google_mode != "off" and places_credentials.configured()
     cached = source_sync.fresh(lead, selected.stale_days)
     lookup = google_enabled and not cached and (force or needed(lead, selected))
     if (
@@ -218,7 +217,7 @@ def advance(db: Session, batch: Batch, task: "Workflow") -> dict:
     if state.get("google_exhausted"):
         selected = selected.model_copy(update={"google_mode": "off"})
     configured = ai_runtime.available()
-    google_enabled = selected.google_mode != "off" and bool(get_settings().google_places_api_key)
+    google_enabled = selected.google_mode != "off" and places_credentials.configured()
     if not google_enabled and not configured:
         return {**state, "done": True, "note": "未配置 AI；Google 补充未启用或未配置，已跳过"}
     operator = db.scalar(select(Operator).where(Operator.username == task.started_by))

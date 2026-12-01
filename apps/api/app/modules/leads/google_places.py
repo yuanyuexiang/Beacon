@@ -20,6 +20,7 @@ from app.core.config import get_settings
 from app.core.db import get_db
 from app.core.models import AuditLog, Operator
 from app.integrations import google_places as google
+from app.modules.leads import places_credentials
 from app.modules.leads.models import Lead
 
 router = APIRouter(tags=["google-places"])
@@ -164,7 +165,14 @@ def _parse(token: str, lead: Lead, op: Operator, purpose: str) -> str:
         raise HTTPException(409, "结果已失效或门店信息已改变，请重新搜索或刷新", headers=NO_STORE) from e
 
 
-def _client(db: Session, op: Operator, lead_id: uuid.UUID, *, workflow_id: str | None = None) -> google.PlacesClient:
+def _client(
+    db: Session,
+    op: Operator,
+    lead_id: uuid.UUID | None,
+    *,
+    workflow_id: str | None = None,
+    key_override: str | None = None,
+) -> google.PlacesClient:
     settings = get_settings()
 
     def reserve(sku: google.SKU) -> None:
@@ -200,13 +208,14 @@ def _client(db: Session, op: Operator, lead_id: uuid.UUID, *, workflow_id: str |
             db,
             op,
             "google_places_request",
-            "lead",
-            lead_id,
+            "lead" if lead_id is not None else "places_settings",
+            lead_id if lead_id is not None else "global",
             after={"sku": sku, "attempts": 1, **({"workflow_id": workflow_id} if workflow_id else {})},
         )
         db.commit()
 
-    return google.PlacesClient(settings.google_places_api_key, settings.google_places_proxy, reserve=reserve)
+    key = key_override if key_override is not None else places_credentials.effective_key()
+    return google.PlacesClient(key, settings.google_places_proxy, reserve=reserve)
 
 
 def _day_start() -> datetime:
@@ -247,7 +256,7 @@ def state(
         )
         if saved
         else None,
-        "configured": bool(get_settings().google_places_api_key),
+        "configured": places_credentials.configured(),
         "link": _link(lead),
         "attempts_today": attempts,
         "daily_limit": 0,

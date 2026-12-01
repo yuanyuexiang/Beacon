@@ -146,9 +146,13 @@ https://beacon.ai-onestep.com/api/gmail/oauth/callback
 
 预算告警只是通知，不会自动停止调用，也不是费用硬上限；配额是否可设、统计粒度和生效时间以 Google 控制台为准。[预算说明](https://docs.cloud.google.com/billing/docs/how-to/budgets)
 
-### 5. 交给技术方接入并验收
+### 5. 在 Beacon 配置并验收
 
-Places Key 当前由技术方配置到 Beacon 服务器，不是在 Gmail 页面上传，也不需要客户粘贴进浏览器控制台。客户提供项目 ID、Key 和限制信息，技术方完成服务配置。
+1. 用 Beacon 管理员账号打开「设置 → 数据补充 → Google Places」。
+2. 填写在 Google Cloud 创建的 Places API (New) Key，点击「验证并保存」。验证通过后，网页显示「使用网页配置」，输入框清空。
+3. 更换 Key 时在同一位置填写新值。验证失败时，当前 Key 继续使用。也可以先点「测试新 Key」，测试通过后再保存。留空时可点「测试当前连接」检查正在使用的 Key。
+
+已有部署可能显示「使用服务器配置」。网页保存的 Key 优先用于后续查询，无需重启。测试和保存各会发起示例搜索并计入用量。
 
 验收先使用一家已知门店，核对门店名称、地址、官网及电话；同时确认 Google 控制台有正常请求记录，无权限、结算或配额报错。一次失败不能直接说明门店没有资料，需区分查询结果与配置错误。
 
@@ -160,7 +164,7 @@ Places Key 当前由技术方配置到 Beacon 服务器，不是在 Gmail 页面
 | Gmail 客户端 | Web OAuth 原始 JSON | 客户自行上传 Beacon；确需代配时用双方约定的安全渠道 |
 | Gmail 授权 | 客户本人在 Google 页面完成 | 不交付密码、验证码或 Token |
 | 发布状态 | Internal 或 External；Testing 或 In production；审核状态 | 控制台截图，遮挡凭据 |
-| Places Key | Key、允许 API、允许出口 IP | 安全渠道交给技术方服务器配置 |
+| Places Key | 客户自持 Key，交付记录注明允许 API 和出口 IP | 管理员在「设置 → 数据补充」自行填写 |
 | 费用 | 预算、告警邮箱及可配置配额 | 双方确认 |
 | 验收 | 自有邮箱收信结果、单家 Places 查询结果 | 保存验收记录 |
 

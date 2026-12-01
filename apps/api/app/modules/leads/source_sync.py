@@ -7,10 +7,9 @@ from urllib.parse import urlparse
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.core.config import get_settings
 from app.core.models import Operator
 from app.integrations import google_places as google
-from app.modules.leads import google_places, policy, service, website_review
+from app.modules.leads import google_places, places_credentials, policy, service, website_review
 from app.modules.leads.models import Batch, Lead
 
 if TYPE_CHECKING:
@@ -105,7 +104,7 @@ def advance(db: Session, batch: Batch, task: "Workflow") -> dict:
     for member in members:
         apply_saved(member)
     db.commit()
-    if selected.google_mode == "off" or not get_settings().google_places_api_key:
+    if selected.google_mode == "off" or not places_credentials.configured():
         return {**state, "done": True, "note": "Google 补充未启用或未配置；名单可以使用"}
     leads = [x for x in members if str(x.id) not in state["processed"] and not fresh(x, selected.stale_days)]
     for index, lead in enumerate(leads[:2]):

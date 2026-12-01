@@ -5,6 +5,7 @@ import { Alert, Card, Select, Tag, Typography } from "antd";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import OutreachProfileSettings from "@/components/OutreachProfileSettings";
 import LeadPolicySettings from "@/components/LeadPolicySettings";
+import PlacesSettings from "@/components/PlacesSettings";
 import GmailSettings from "@/components/GmailSettings";
 import MobileSettings from "@/components/MobileChannel";
 import SocialSettings from "@/components/SocialSettings";
@@ -78,7 +79,11 @@ export default function SettingsPage() {
     try { sessionStorage.setItem("beacon-settings-section", key); } catch { /* storage unavailable */ }
   };
   const policyVisited = visited.includes("screen") || visited.includes("data");
-  const badge = (key: string) => dirtyRows[key === "screen" || key === "data" ? "policy" : key] ? "未保存" : statuses[key] || (["gmail", "meta"].includes(key) ? "未检查" : "");
+  const badge = (key: string) => {
+    const dirtyKey = key === "screen" || key === "data" ? "policy" : key;
+    if (dirtyRows[dirtyKey] || (key === "data" && dirtyRows.places)) return "未保存";
+    return statuses[key] || (["gmail", "meta"].includes(key) ? "未检查" : "");
+  };
   return <SettingsState.Provider value={context}>
     <HeroBand kicker="SETTINGS" title="设置" subtitle="管理业务策略与渠道连接，按分类查看配置和操作说明。" />
     <div className="settings-workspace">
@@ -88,6 +93,7 @@ export default function SettingsPage() {
         {changed && <Alert type="info" showIcon message="有未保存的修改；切换分类会保留当前输入，离开或刷新前请保存。" style={{ marginBottom: 16 }} />}
         {!active && <p>正在打开设置…</p>}
         {visited.includes("profile") && <div hidden={active !== "profile"}><OutreachProfileSettings /></div>}
+        {visited.includes("data") && <div hidden={active !== "data"}><PlacesSettings /></div>}
         {policyVisited && <div hidden={active !== "screen" && active !== "data"}><LeadPolicySettings section={active === "data" ? "data" : "screen"} /></div>}
         {visited.includes("ai") && <div hidden={active !== "ai"}><AiSettings /></div>}
         {visited.includes("gmail") && <div hidden={active !== "gmail"}><GmailSettings /></div>}

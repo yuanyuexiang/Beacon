@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import os
 import re
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -20,6 +21,8 @@ saved = {
     "google_mode": "needed",
     "stale_days": 90,
 }
+places = {"source": "environment", "version": None}
+places_calls = []
 writes = []
 errors = []
 
@@ -30,6 +33,17 @@ async def handle(route):
     status = 200
     if path == "/api/auth/me":
         data = {"id": "ui", "username": "ui-test", "role": "admin", "display_name": None, "must_change_password": False}
+    elif path == "/api/google-places/settings":
+        if route.request.method == "PUT":
+            body = route.request.post_data_json
+            assert body == {"key": "sample-customer-key-0001", "version": None}
+            places_calls.append("save")
+            places.update(source="web", version="v1")
+        data = places
+    elif path == "/api/google-places/settings/test":
+        assert route.request.post_data_json == {"key": "sample-customer-key-0001"}
+        places_calls.append("test")
+        data = {"ok": True}
     elif path == "/api/lead-policy":
         if route.request.method == "PUT":
             body = route.request.post_data_json
@@ -49,12 +63,24 @@ async def main():
         page = await browser.new_page(viewport={"width": 1440, "height": 1100})
         page.on("pageerror", lambda e: errors.append(str(e)))
         await page.route("**/api/**", handle)
-        await page.goto("http://localhost:3000/settings?section=screen")
+        await page.goto(os.environ.get("BEACON_UI_BASE", "http://localhost:3000") + "/settings?section=screen")
         card = page.locator(".ant-card").filter(has=page.get_by_text("客户筛选与准入", exact=True))
         await expect(card.get_by_role("button", name="保存策略")).to_be_enabled()
         await expect(card).to_contain_text("咖啡馆／面包店／Deli")
         await expect(card).to_contain_text("Google 优先：首次、过期或异常时查询")
         await page.get_by_role("navigation", name="设置分类").get_by_role("button", name="数据补充 来源查询与结果复用", exact=True).click()
+        connection = page.locator(".ant-card").filter(has=page.get_by_text("Google Places", exact=True))
+        await expect(connection.get_by_text("使用服务器配置")).to_be_visible()
+        key = connection.get_by_label("Google Places API Key", exact=True)
+        await expect(key).to_have_attribute("type", "password")
+        await key.fill("sample-customer-key-0001")
+        await connection.get_by_role("button", name="测试新 Key").click()
+        await expect(connection.get_by_text("新 Key 测试通过，可以保存。")).to_be_visible()
+        await connection.get_by_role("button", name="验证并保存").click()
+        await expect(connection.get_by_text("使用网页配置")).to_be_visible()
+        await expect(key).to_have_value("")
+        assert places_calls == ["test", "save"]
+        assert not writes
         card = page.locator(".ant-card").filter(has=page.get_by_text("数据补充", exact=True))
         await expect(card.get_by_label("每个任务最多 API 尝试次数")).to_have_count(0)
         await card.get_by_label("来源数据复用天数").fill("30")
@@ -76,7 +102,8 @@ async def main():
         await expect(page.get_by_label("每个任务最多 API 尝试次数")).to_have_count(0)
         await expect(page.get_by_label("来源数据复用天数")).to_have_value("30")
         await expect(page.get_by_role("button", name="保存策略", exact=True)).to_be_enabled()
-        await page.screenshot(path="data/devchecks/lead-policy-settings.png", full_page=True)
+        await expect(connection.get_by_role("button", name="测试当前连接")).to_be_enabled()
+        await page.screenshot(path="data/devchecks/lead-policy-settings.png", full_page=True, animations="disabled")
         assert not errors, errors
         print(json.dumps({"saved_and_reloaded": True, "page_errors": errors, "real_api_calls": 0}))
         await browser.close()

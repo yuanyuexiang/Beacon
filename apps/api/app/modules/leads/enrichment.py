@@ -16,7 +16,7 @@ from app.core.db import get_db
 from app.core.models import Operator
 from app.integrations.ai_runtime import revision as ai_revision
 from app.integrations.ai_runtime import workflow_scope
-from app.modules.leads import policy, runs, service, website_review, workflows
+from app.modules.leads import places_credentials, policy, runs, service, website_review, workflows
 from app.modules.leads.models import Batch, BatchLead, Lead
 from app.modules.menus import service as menus
 from app.modules.menus.models import MenuAsset
@@ -248,11 +248,9 @@ def execute_item(db: Session, batch: Batch, task: workflows.Workflow, lead: Lead
             db.refresh(lead)
         selected = policy.Policy.model_validate(task.params["policy"])
         source_sync.apply_saved(lead)
-        from app.core.config import get_settings
-
         if (
             selected.google_mode != "off"
-            and get_settings().google_places_api_key
+            and places_credentials.configured()
             and (refresh or not source_sync.fresh(lead, selected.stale_days))
         ):
             source_sync.sync_one(db, lead, op, str(task.id))

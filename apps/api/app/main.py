@@ -118,6 +118,7 @@ from app.modules.gmail.routes import callback_router as gmail_callback_router  #
 from app.modules.gmail.routes import router as gmail_router  # noqa: E402
 from app.modules.leads.auto_research import router as auto_research_router  # noqa: E402
 from app.modules.leads.google_places import router as google_places_router  # noqa: E402
+from app.modules.leads.places_settings import router as places_settings_router  # noqa: E402
 from app.modules.leads.routes import router as leads_router  # noqa: E402
 from app.modules.leads.website_search import router as website_search_router  # noqa: E402
 from app.modules.menus.maps import router as maps_menu_router  # noqa: E402
@@ -158,6 +159,7 @@ protected.include_router(directory_router)
 protected.include_router(auto_research_router)
 protected.include_router(website_search_router)
 protected.include_router(google_places_router)
+protected.include_router(places_settings_router)
 protected.include_router(menus_router)
 protected.include_router(maps_menu_router)
 from app.modules.content.profile_tools import router as profile_tools_router  # noqa: E402
@@ -195,6 +197,8 @@ include_module_routers()
 
 @app.exception_handler(RequestValidationError)
 async def validation_error(request: Request, exc: RequestValidationError):
+    if request.url.path.startswith("/api/google-places/settings"):
+        return JSONResponse(status_code=422, content={"detail": "Google Places 配置格式无效，请核对填写内容"})
     if request.url.path.startswith("/api/ai"):
         return JSONResponse(status_code=422, content={"detail": "AI 配置格式无效，请核对必填项和字段长度"})
     if request.url.path.startswith(
