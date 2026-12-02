@@ -8,7 +8,7 @@ import { BRAND, Bars, HeroBand, StatCard } from "@/components/ui";
 import { formatRatio, type Ratio } from "@/lib/format";
 
 type Batch = { batch_key: string; region: string | null; country: string; candidate_count: number | null; source_version: string | null; created_at: string; sampling_method: string | null };
-type Summary = { counts: Record<string, number>; ratios: Record<string, Ratio>; commercial_status: string; by_channel: Record<string, { sent: number; replied: number }>; costs: Record<string, { minutes: number; entries: number; amount_by_currency: Record<string, string> }>; unit_costs: Record<string, unknown> };
+type Summary = { batch_key: string; observation_until?: string | null; counts: Record<string, number>; ratios: Record<string, Ratio>; by_channel: Record<string, { sent: number; replied: number }>; costs: Record<string, { minutes: number; entries: number; amount_by_currency: Record<string, string> }>; unit_costs: Record<string, unknown> };
 
 const STEPS: { code: string; label: string; icon: React.ReactNode; color: string }[] = [
   { code: "N", label: "候选门店", icon: <ShopOutlined />, color: BRAND.red },
@@ -24,9 +24,20 @@ const STEPS: { code: string; label: string; icon: React.ReactNode; color: string
 export default function Dashboard() {
   const [batches, setBatches] = useState<Batch[]>([]);
   const [key, setKey] = useState<string>();
-  const [s, setS] = useState<Summary | null>(null);
+  const [summary, setSummary] = useState<Summary | null>(null);
   useEffect(() => { api<Batch[]>("/api/batches").then((b) => { setBatches(b); if (b[0]) setKey(b[0].batch_key); }).catch(() => undefined); }, []);
-  useEffect(() => { if (key) api<Summary>(`/api/batches/${encodeURIComponent(key)}/summary`).then(setS).catch(() => setS(null)); }, [key]);
+  useEffect(() => {
+    if (!key) return;
+    let active = true;
+    api<Summary>(`/api/batches/${encodeURIComponent(key)}/summary`)
+      .then((value) => { if (active) setSummary(value); })
+      .catch(() => { if (active) setSummary(null); });
+    return () => { active = false; };
+  }, [key]);
+  const s = summary?.batch_key === key ? summary : null;
+  const sent = (s?.counts.S ?? 0) > 0;
+  const deadline = s?.observation_until ? new Date(s.observation_until) : null;
+  const deadlineLabel = deadline && Number.isFinite(deadline.getTime()) ? deadline.toLocaleDateString("zh-CN") : null;
   const b = batches.find((x) => x.batch_key === key);
   const ratioOf = (code: string) => { const m: Record<string, string> = { M: "M/N", I: "I/M", E: "E/N", R: "R/S", P: "P/S", Q: "Q/S" }; const r = s?.ratios[m[code]]; return r && r.value !== null ? `${(r.value * 100).toFixed(0)}%` : undefined; };
   return (
@@ -37,7 +48,8 @@ export default function Dashboard() {
           <Link href="/leads"><Button type="primary">去建名单</Button></Link>
         </>}>
         {s && <div style={{ marginTop: 18, display: "flex", gap: 24, flexWrap: "wrap", fontSize: 12, color: "rgba(255,255,255,0.75)" }}>
-          <span>商业结论：<Tag color={s.commercial_status.startsWith("未验证") ? "default" : "gold"} style={{ marginInlineEnd: 0 }}>{s.commercial_status}</Tag></span>
+          <span>商业状态：<Tag color={sent ? "gold" : "default"} style={{ marginInlineEnd: 0 }}>{sent ? "已触达，待复盘" : "未验证（无实际触达）"}</Tag></span>
+          {deadlineLabel && <span>观测截止日期 {deadlineLabel}</span>}
           {b?.source_version && <span>来源版本 {b.source_version.slice(0, 10)}</span>}
           {b && <span>建立于 {b.created_at.slice(0, 10)}</span>}
         </div>}

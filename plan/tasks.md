@@ -879,3 +879,5 @@ D73 验证：邮件服务 20 项、API／登录 27 项、前端 25 项，mypy／
 - [ ] Android 完整构建与真机验收：`:beacon-executor:testDebugUnitTest :app:assembleRelease` 尚未运行，超时与点击限制的真机行为待验证；界面回归脚本（scripts/verify_*_ui.py）本轮未运行。
 - [ ] 部署：管理员运行 bootstrap 同步 gateway 与生产 Compose 后再推送 main；之后确认遗留 meta 容器已移除，再决定是否删除 beacon-meta-data 数据卷与 meta-service-token。
 - [x] 2026-12-02 审查遗留三项：Google 自动关联加邮编比对（不保存 Google 地址）；抓取总时限维持默认；未关联手机通知保留 3 天、过期缓冲上传即丢弃并在手机与网页说明隐私范围。Docker 内后端 823 passed、3 skipped，ruff／format／mypy 通过；web typecheck／lint（0 错误）／46 项测试、mobile typecheck／lint 通过。
+
+- [x] 仪表盘商业状态改为「已触达，待复盘」或「未验证（无实际触达）」，有观测截止时间时单独显示日期。旧 API 兼容，已通过类型检查、Lint 和模拟浏览器切换批次验证。
