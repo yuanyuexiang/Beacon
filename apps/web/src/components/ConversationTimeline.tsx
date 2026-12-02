@@ -5,7 +5,7 @@ import { Contact } from "@/lib/communication";
 import { channelLabel } from "@/lib/format";
 import { ReactNode, useEffect, useRef } from "react";
 
-const sources: Record<string,string> = { gmail:"Gmail", manual:"人工记录", mobile:"手机执行", meta:"Meta API", social:"Meta API" };
+const sources: Record<string,string> = { gmail:"Gmail", manual:"人工记录", mobile:"手机执行", meta:"Meta API（已停用）", social:"Meta API（已停用）" };
 export default function ConversationTimeline({ conversation, contacts, actions, onLink, onDelete, readOnly = false }: {
   conversation: ContactConversation; contacts: Contact[]; readOnly?: boolean;
   actions: (m:ConversationMessage) => ReactNode; onDelete?: (message: ConversationMessage) => void; onLink: (eventId:string, contactId:string) => void;

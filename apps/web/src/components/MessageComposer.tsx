@@ -91,7 +91,7 @@ export default function MessageComposer({ draft, assignees, returnTo, sender, op
     if (!p.issues.length) setPreview(p);
   };
   const issue = nextSendIssue(issues);
-  const modes = MODES.filter(m => m.value === "manual" || m.value === "mobile" && !!mobilePlatform(draft.channel, contact?.contact_ref) || draft.channel === "email" && m.value === "gmail" || ["facebook","instagram"].includes(draft.channel) && m.value === "social");
+  const modes = MODES.filter(m => m.value === "manual" || m.value === "mobile" && !!mobilePlatform(draft.channel, contact?.contact_ref) || draft.channel === "email" && m.value === "gmail");
   const actionLabel = draft.execution_mode === "mobile" ? "预览手机触达" : draft.execution_mode === "manual" ? draft.channel === "phone" ? "查看拨打准备" : "预览人工触达" : draft.channel === "email" ? "预览邮件" : "预览并发送";
   const generate = async (writing_action = "initial") => {
     await save();
@@ -123,7 +123,7 @@ export default function MessageComposer({ draft, assignees, returnTo, sender, op
       </>} style={{marginBottom:12}} />}
       <Space wrap style={{display:"flex",marginBottom:16}}><Button type="primary" aria-label={actionLabel} loading={busy && operation === "preview"} disabled={readOnly || busy} onClick={() => act(inspect, "preview")}>{busy && operation === "preview" ? "正在准备…" : actionLabel}</Button><Button disabled={busy || readOnly} onClick={() => act(() => patch({queued:!draft.queued}))}>{draft.queued ? "移出准备待办" : "稍后处理"}</Button>{draft.queued && <Link href={taskLink({lead:draft.lead_id,returnTo})}>查看待办</Link>}</Space>
       <Collapse size="small" activeKey={section} onChange={keys => setSection(typeof keys === "string" ? [keys] : keys)} items={[
-        {key:"options",label:`更多选项 · ${draft.execution_mode === "gmail" ? "Gmail 发送" : draft.execution_mode === "social" ? "已连接社媒发送" : draft.execution_mode === "mobile" ? "手机执行" : "人工联系"}`,children:<Space wrap>
+        {key:"options",label:`更多选项 · ${draft.execution_mode === "gmail" ? "Gmail 发送" : draft.execution_mode === "social" ? "Meta API（已停用）" : draft.execution_mode === "mobile" ? "手机执行" : "人工联系"}`,children:<Space wrap>
           {!platform && <Select aria-label="执行方式" value={draft.execution_mode} options={modes} disabled={busy || readOnly} style={{width:200}} onChange={execution_mode => act(() => patch({execution_mode}))} />}
           <Select aria-label="负责人" value={draft.assigned_to || undefined} options={assignees.map(a => ({value:a.username,label:a.display_name || a.username}))} disabled={busy || readOnly} style={{width:150}} onChange={assigned_to => act(() => patch({assigned_to}))} />
           <DatePicker showTime placeholder="跟进提醒" value={draft.follow_up_at ? dayjs(draft.follow_up_at) : null} onChange={v => act(() => patch({follow_up_at:v?.toISOString() || null}))} />

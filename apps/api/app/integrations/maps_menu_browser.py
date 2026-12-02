@@ -173,7 +173,8 @@ def capture(
                 website_link = page.locator('a[data-item-id="authority"]')
                 website = website_link.first.get_attribute("href") if website_link.count() else None
                 report.update(observed_name=name, observed_address=address, observed_website=website)
-                if not job.get("confirmed_place") and not identity_matches(
+                # 仅服务端判定为人工确认的关联（严格为 True）才跳过比对；AI 建立的关联照常比对。
+                if job.get("confirmed_place") is not True and not identity_matches(
                     job["name"], job["address"], job["postcode"], name, address
                 ):
                     report["status"] = "place_mismatch"

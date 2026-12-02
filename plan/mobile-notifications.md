@@ -9,7 +9,7 @@
 
 Android 通知权限由用户在系统设置开启，应用内只选社媒渠道，默认关闭。排除群组、汇总及本方消息；没有明确消息结构的文本只作为待确认通知。平台不发通知、隐藏正文、系统杀后台时不能保证收到，保留原手工回复入口。
 
-首条会话需人工关联；只有带稳定 shortcutId 的明确入站消息才沿用已确认绑定自动记录。名称只作为提示，不作为自动匹配依据。关闭监听不影响已保存回复；换登录账号需先解除旧会话关联。本机待上传最多 200 条／7 天，服务端未关联 7 天、已处理通知副本 30 天，正式沟通事件按既有策略保留。
+首条会话需人工关联；只有带稳定 shortcutId 的明确入站消息才沿用已确认绑定自动记录。名称只作为提示，不作为自动匹配依据。关闭监听不影响已保存回复；换登录账号需先解除旧会话关联。本机待上传最多 200 条／7 天，服务端未关联 3 天（2026-12-02 起，超过 3 天的本机缓冲上传时直接丢弃）、已处理通知副本 30 天，正式沟通事件按既有策略保留。
 
 依据：[Android NotificationListenerService](https://developer.android.com/reference/android/service/notification/NotificationListenerService)、[MessagingStyle](https://developer.android.com/reference/android/app/Notification.MessagingStyle)、[Expo 58](https://docs.expo.dev/versions/v58.0.0/)。使用本地 Expo 原生模块，不新增第三方消息 SDK。
 

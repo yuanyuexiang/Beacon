@@ -21,14 +21,14 @@ def test_failed_primary_falls_back_and_reuses_success_without_losing_sources(cli
         overture={
             "matched": True,
             "websites": ["https://fallback.example", "https://fallback.example/"],
-            "phones": ["01224 123456"],
+            "phones": ["0131 496 0456"],
             "socials": ["https://www.facebook.com/cafe"],
         },
     )
     lead = db.get(Lead, identity)
     lead.raw = {
         **lead.raw,
-        "source_sync": {"candidates": [{"place_id": "g1", "website": lead.website, "phone": "+44 1224 123456"}]},
+        "source_sync": {"candidates": [{"place_id": "g1", "website": lead.website, "phone": "+44 131 496 0456"}]},
     }
     calls = []
 
@@ -58,7 +58,7 @@ def test_failed_primary_falls_back_and_reuses_success_without_losing_sources(cli
     monkeypatch.setattr(
         contacts,
         "scan_website",
-        lambda url: scan(url, values=[{"kind": "phone", "value": "+441224123456", "page_url": url}]),
+        lambda url: scan(url, values=[{"kind": "phone", "value": "+441314960456", "page_url": url}]),
     )
     recovered = contacts.find_contacts(db, lead)
     assert any(c["kind"] == "email" for c in recovered["candidates"])  # cached fallback survives primary recovery
@@ -75,7 +75,7 @@ def test_complete_primary_does_not_scan_alternatives(client, db, monkeypatch):
 
     def read(url):
         calls.append(url)
-        return scan(url, values=[{"kind": "phone", "value": "+441224123456", "page_url": url}])
+        return scan(url, values=[{"kind": "phone", "value": "+441314960456", "page_url": url}])
 
     monkeypatch.setattr(contacts, "scan_website", read)
     contacts.find_contacts(db, lead)
@@ -86,12 +86,12 @@ def test_source_contacts_survive_all_website_failures(client, db, monkeypatch):
     from app.modules.leads.models import Lead
 
     identity = _lead_id(
-        client, db, website="https://offline.example", overture={"matched": True, "phones": ["01224 123456"]}
+        client, db, website="https://offline.example", overture={"matched": True, "phones": ["0131 496 0456"]}
     )
     lead = db.get(Lead, identity)
     monkeypatch.setattr(contacts, "scan_website", lambda _: scan(lead.website, ok=False))
     result = contacts.find_contacts(db, lead)
-    assert result["candidates"][0]["value"] == "+441224123456"
+    assert result["candidates"][0]["value"] == "+441314960456"
     assert result["website"]["pages"][0]["ok"] is False
 
 

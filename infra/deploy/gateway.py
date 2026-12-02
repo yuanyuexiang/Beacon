@@ -21,9 +21,13 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
-APP_SERVICES = ["api", "web", "gmail-service", "meta-service"]
-WORKERS = ["gmail-worker", "outreach-worker", "maps-worker", "directory-worker"]
-VOLUMES = ["beacon-data", "beacon-gmail-data", "beacon-meta-data", "beacon-maps-data"]
+APP_SERVICES = ["api", "web", "gmail-service"]
+WORKERS = ["gmail-worker", "maps-worker", "directory-worker"]
+VOLUMES = ["beacon-data", "beacon-gmail-data", "beacon-maps-data"]
+# Meta API retired 2026-12-02. Containers left by earlier releases are stopped and removed;
+# their volume (beacon-meta-data) is kept untouched for a manual decision.
+RETIRED_SERVICES = ["outreach-worker", "meta-service"]
+IMAGES = {"api", "web", "gmail", "maps"}
 MAX_REQUEST = 32768
 CREATE_ARGS = ["--no-build", "--pull", "never"]
 
@@ -58,8 +62,8 @@ def validate_request(body, compose_hash, gateway_hash):
     if body.get("compose_sha256") != compose_hash or body.get("gateway_sha256") != gateway_hash:
         raise DeploymentError("服务器部署规范与仓库不同，需同步基础设施配置后重试")
     images = body.get("images")
-    if not isinstance(images, dict) or set(images) != {"api", "web", "gmail", "meta", "maps"}:
-        raise DeploymentError("发布必须包含五个镜像")
+    if not isinstance(images, dict) or set(images) != IMAGES:
+        raise DeploymentError("发布必须包含四个镜像")
     for name, image in images.items():
         pattern = rf"ghcr\.io/yuanyuexiang/beacon-{name}@sha256:[0-9a-f]{{64}}"
         if not isinstance(image, str) or not re.fullmatch(pattern, image):
@@ -307,6 +311,23 @@ class Gateway:
             if folder.stat().st_mtime < time.time() - 14 * 86400:
                 shutil.rmtree(folder)
 
+    def retire_services(self):
+        for name in RETIRED_SERVICES:
+            found = self.run(
+                [
+                    "docker",
+                    "ps",
+                    "-aq",
+                    "--filter",
+                    "label=com.docker.compose.project=beacon",
+                    "--filter",
+                    "label=com.docker.compose.service=" + name,
+                ]
+            ).split()
+            if found:
+                self.run(["docker", "stop", "--time", "180", *found], timeout=400)
+                self.run(["docker", "rm", *found])
+
     def start_apps(self, release):
         self.compose(
             release,
@@ -425,6 +446,7 @@ class Gateway:
                     *APP_SERVICES,
                     timeout=1500,
                 )
+                self.retire_services()
                 # On a first deployment create stopped volume holders without starting app writers.
                 self.compose(
                     release,
@@ -432,7 +454,6 @@ class Gateway:
                     *CREATE_ARGS,
                     "api",
                     "gmail-service",
-                    "meta-service",
                     "maps-worker",
                 )
                 self.backup(release, manifest)

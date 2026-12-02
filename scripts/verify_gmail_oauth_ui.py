@@ -22,7 +22,6 @@ async def main():
     check_started, release_check = asyncio.Event(), asyncio.Event()
     hold_check = False
     fail_check = False
-    social_started, release_social = asyncio.Event(), asyncio.Event()
 
     async def route(r):
         req = r.request
@@ -37,36 +36,6 @@ async def main():
                 "role": "admin",
                 "must_change_password": False,
             }
-        elif path == "/api/outreach/status":
-            data = {
-                "configured": True,
-                "app": {
-                    "configured": True,
-                    "app_id": "mock",
-                    "webhook_configured": False,
-                },
-            }
-        elif path == "/api/outreach/accounts":
-            data = [
-                {
-                    "id": identity,
-                    "label": identity,
-                    "platform": "facebook",
-                    "sender_id": identity,
-                    "auth_mode": "facebook_login",
-                    "connected": True,
-                    "sending_enabled": False,
-                    "queue_enabled": False,
-                    "daily_limit": 1,
-                    "capabilities": [],
-                }
-                for identity in ("account-one", "account-two")
-            ]
-        elif path == "/api/outreach/accounts/account-one/check":
-            social_started.set()
-            await release_social.wait()
-        elif path == "/api/outreach/accounts/account-two/check":
-            data = {"connected": True}
         elif path == "/api/gmail/status":
             data = state
         elif path == "/api/gmail/configure":
@@ -261,45 +230,12 @@ async def main():
             .filter(has=page.get_by_text("Gmail 邮箱连接", exact=True))
             .first.screenshot(path="data/devchecks/gmail-web-oauth-card.png")
         )
-        await (
-            page.get_by_role("navigation", name="设置分类")
-            .get_by_role("button", name=re.compile("Meta API"))
-            .click()
-        )
-        social = (
-            page.locator(".ant-card")
-            .filter(has=page.get_by_text("Facebook / Instagram 渠道", exact=True))
-            .first
-        )
-        row_one = social.get_by_role("row").filter(has_text="account-one")
-        row_two = social.get_by_role("row").filter(has_text="account-two")
-        await row_one.get_by_role("button", name="检查连接", exact=True).click()
-        await asyncio.wait_for(social_started.wait(), timeout=5)
-        await expect(social.locator("button.ant-btn-loading")).to_have_count(1)
-        await expect(
-            row_one.get_by_role("button", name=re.compile(r"断\s*开"))
-        ).to_be_disabled()
-        await expect(
-            row_two.get_by_role("button", name="检查连接", exact=True)
-        ).to_be_enabled()
-        await row_two.get_by_role("button", name="检查连接", exact=True).click()
-        await expect(
-            row_two.get_by_role("button", name="检查连接", exact=True)
-        ).to_be_enabled()
-        assert (
-            sum(
-                path == "/api/outreach/accounts/account-one/check" for path, _ in writes
-            )
-            == 1
-        )
-        release_social.set()
-        await expect(social.locator("button.ant-btn-loading")).to_have_count(0)
-        assert len(writes) == 9 and not any(
+        assert len(writes) == 7 and not any(
             path.endswith("/send") and "/test/" not in path for path, _ in writes
         )
         await browser.close()
         print(
-            "Settings UI passed: Web-only onboarding, file reset, unsaved policy preserved, OAuth/test mail, isolated Gmail loading, per-account social locks, failure recovery; no external requests"
+            "Settings UI passed: Web-only onboarding, file reset, unsaved policy preserved, OAuth/test mail, isolated Gmail loading, failure recovery; no external requests"
         )
 
 

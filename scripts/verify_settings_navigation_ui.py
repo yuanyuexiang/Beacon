@@ -19,8 +19,6 @@ async def main():
             data = profile
         elif path == "/api/gmail/status":
             data = dict(configured=True, client_type="web", oauth_configured=True, connected=True, token_present=True, send_authorized=True, email="demo@example.com", policy=dict(sending_enabled=False, queue_enabled=False, daily_limit=1))
-        elif path == "/api/outreach/status": data = dict(configured=True, app=dict(configured=False))
-        elif path == "/api/outreach/accounts": data = []
         else: data = {}
         await route.fulfill(content_type="application/json", body=json.dumps(data))
     async with async_playwright() as p:

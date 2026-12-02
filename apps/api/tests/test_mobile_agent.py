@@ -55,6 +55,62 @@ def test_sender_can_only_observe_after_send(monkeypatch):
     assert agent.decide.__wrapped__(page(), {"channel": "whatsapp"}, sending=True)["outcome"] == "unknown"
 
 
+@pytest.mark.parametrize(
+    "label",
+    [
+        "Voice call",
+        "视频通话",
+        "Follow back",
+        "Invite Jane to connect",
+        "Quick reply: Opening hours?",
+        "常见问题",
+        "赞",
+    ],
+)
+def test_tap_on_action_controls_is_rejected_for_retry(monkeypatch, label):
+    screen = page()
+    screen.nodes[0].text = label
+    model(monkeypatch)
+    with pytest.raises(ValueError, match="不能作为导航点击"):
+        agent.decide.__wrapped__(screen, {"channel": "whatsapp"})
+
+
+@pytest.mark.parametrize("label", ["Message", "Send message", "发消息", "私信", "Posts", "Videos", "Calloway Bar"])
+def test_navigation_taps_remain_allowed(monkeypatch, label):
+    screen = page()
+    screen.nodes[0].text = label
+    model(monkeypatch)
+    assert agent.decide.__wrapped__(screen, {"channel": "whatsapp"})["action"] == "tap"
+
+
+def test_coordinate_tap_on_action_control_is_rejected(monkeypatch):
+    import base64
+    import io
+
+    from PIL import Image
+
+    raw = io.BytesIO()
+    Image.new("RGB", (8, 8)).save(raw, format="PNG")
+    screen = page()
+    screen.image = base64.b64encode(raw.getvalue()).decode()
+    screen.nodes[0].text = "Audio call"
+    model(monkeypatch, node_id=None, x=100, y=25)
+    monkeypatch.setattr(agent.ai_runtime.client("mobile"), "value", {"vision": True})
+    with pytest.raises(ValueError, match="不能作为导航点击"):
+        agent.decide.__wrapped__(screen, {"channel": "whatsapp"})
+    screen.nodes[0].text = "Message"
+    assert agent.decide.__wrapped__(screen, {"channel": "whatsapp"})["action"] == "tap"
+
+
+def test_public_comment_job_may_open_comment_entry_only(monkeypatch):
+    screen = page()
+    screen.nodes[0].text = "12 comments"
+    model(monkeypatch)
+    assert agent.decide.__wrapped__(screen, {"channel": "whatsapp", "action": "public_comment"})["action"] == "tap"
+    with pytest.raises(ValueError, match="不能作为导航点击"):
+        agent.decide.__wrapped__(screen, {"channel": "whatsapp"})
+
+
 def test_input_and_send_use_frozen_content_without_model_text(monkeypatch):
     p = page()
     p.nodes.append(type(p.nodes[0])(id=3, text="Test recipient", bounds=[0, 0, 200, 40]))

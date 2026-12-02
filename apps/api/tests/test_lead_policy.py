@@ -175,8 +175,13 @@ def test_verified_website_preserves_manual_and_type_has_exact_citations(
             )
 
     monkeypatch.setattr(research_judge, "ResearchJudge", Judge)
+    lead.postcode = "AB10 1AA"
+    db.commit()
     place = google.Place(
-        id="verified", displayName=google.LocalizedText(text=lead.name), websiteUri="https://new.example.org"
+        id="verified",
+        displayName=google.LocalizedText(text=lead.name),
+        formattedAddress="1 Union Street, Aberdeen AB10 1AA, UK",
+        websiteUri="https://new.example.org",
     )
     assert places_enrichment.verify_website(db, lead, place, db.scalar(select(Operator)))
     db.commit()

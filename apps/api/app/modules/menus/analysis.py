@@ -338,11 +338,64 @@ def analyze(kind: str, data: bytes, base_url: str | None = None) -> RulesResult:
     return RulesResult(status="needs_review", note=f"不支持的类型：{kind}")
 
 
+_HIDDEN_NAMES = ("script", "style", "noscript")
+# 每类一个分组：按命中的分组取闭合标签，不依赖 lower()（re.I 也会把 ſ、ı 等字符视为等价）。
+_HIDDEN_OPEN = re.compile("<(?:" + "|".join(f"({name})" for name in _HIDDEN_NAMES) + ")", re.I)
+_HIDDEN_CLOSE = [re.compile(f"</{name}>", re.I) for name in _HIDDEN_NAMES]
+
+
+def _drop_hidden(s: str) -> str:
+    """线性等价于 re.sub(r"<script.*?</script>|<style.*?</style>|<noscript.*?</noscript>", " ", s, re.S | re.I)。
+    原正则遇到大量未闭合的 <script 会对每个起点扫描到文末（平方复杂度）；某类闭合标签一旦找不到，
+    其后同类起点也不可能匹配，直接跳过。"""
+    out: list[str] = []
+    pos = 0
+    start = 0
+    exhausted: set[int] = set()
+    while True:
+        m = _HIDDEN_OPEN.search(s, pos)
+        if not m:
+            break
+        kind = (m.lastindex or 1) - 1
+        close = None if kind in exhausted else _HIDDEN_CLOSE[kind].search(s, m.end())
+        if close is None:
+            exhausted.add(kind)
+            pos = m.start() + 1
+            continue
+        out.append(s[start : m.start()])
+        out.append(" ")
+        start = pos = close.end()
+    out.append(s[start:])
+    return "".join(out)
+
+
+def _tags_to_newlines(s: str) -> str:
+    """线性等价于 re.sub(r"<[^>]+>", "\\n", s)：后面没有 '>' 时不会再有匹配，不逐个起点回溯。"""
+    out: list[str] = []
+    pos = 0
+    while True:
+        lt = s.find("<", pos)
+        if lt < 0:
+            break
+        gt = s.find(">", lt + 1)
+        if gt < 0:
+            break
+        if gt == lt + 1:  # "<>" 不是标签，从下一个字符继续找
+            out.append(s[pos : lt + 1])
+            pos = lt + 1
+            continue
+        # 区间内若还有 '<'，正则会从最后一个能到达该 '>' 的起点之前的第一个 '<' 匹配：即 lt 本身。
+        out.append(s[pos:lt])
+        out.append("\n")
+        pos = gt + 1
+    out.append(s[pos:])
+    return "".join(out)
+
+
 def html_visible_text(data: bytes) -> str:
     """供模型转录用的可见文本（去脚本/样式/标签）。"""
     import html as html_mod
 
     s = data.decode("utf-8", errors="ignore")
-    t = re.sub(r"<script.*?</script>|<style.*?</style>|<noscript.*?</noscript>", " ", s, flags=re.S | re.I)
-    t = html_mod.unescape(re.sub(r"<[^>]+>", "\n", t))
+    t = html_mod.unescape(_tags_to_newlines(_drop_hidden(s)))
     return re.sub(r"\n\s*\n+", "\n", re.sub(r"[ \t]+", " ", t)).strip()

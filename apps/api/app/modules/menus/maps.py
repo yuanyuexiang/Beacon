@@ -21,6 +21,7 @@ from app.core.db import get_db, get_sessionmaker
 from app.core.models import Operator
 from app.integrations import ai_runtime, fetcher
 from app.integrations import maps_menu_browser as browser
+from app.modules.leads import website_review
 from app.modules.leads.models import Lead
 from app.modules.menus import service
 from app.modules.menus.models import AssetKind, FetchStatus, MenuAsset
@@ -48,8 +49,9 @@ def snapshot(lead: Lead) -> dict:
 
 
 def confirmed_place(run: dict) -> bool:
-    link = (run.get("snapshot") or {}).get("google_places_link") or {}
-    return bool(link.get("place_id") and link.get("reviewed_at"))
+    """只有人工确认的 Google 关联才跳过名称／地址／邮编比对。AI 依官网证据建立的关联可能指向
+    共用官网的其他分店，仍须逐项比对后才导入菜单。"""
+    return website_review.human_place_link((run.get("snapshot") or {}).get("google_places_link"))
 
 
 def locked(db: Session, lead_id: uuid.UUID) -> Lead:
@@ -395,6 +397,8 @@ def finish(
         )
         if confirmed_place(run):
             run["source_notice"] = "按已关联的 Google 门店获取；各来源资料分别保留，不因名称、地址或邮编差异阻止导入"
+        elif ((run.get("snapshot") or {}).get("google_places_link") or {}).get("place_id"):
+            run["source_notice"] = "Google 关联由 AI 依官网证据建立、未经人工确认，仍按名称、地址和邮编比对"
         if capture_status == "place_mismatch":
             differences = [
                 label

@@ -115,10 +115,7 @@ ADMIN_WRITES = [
     ("POST", "/api/gmail/connect"),
     ("POST", "/api/gmail/disconnect"),
     ("PUT", "/api/gmail/policy"),
-    ("PUT", "/api/outreach/app"),
-    ("POST", "/api/outreach/accounts"),
-    ("PUT", "/api/outreach/accounts/00000000-0000-0000-0000-000000000001/credentials"),
-    ("POST", "/api/outreach/accounts/00000000-0000-0000-0000-000000000001/connect"),
+    ("POST", "/api/outreach/legacy/deliveries/00000000-0000-0000-0000-000000000001/resolve"),
 ]
 
 
@@ -140,7 +137,7 @@ def test_member_cannot_configure_by_direct_api(client, db, method, path):
         ("POST", "/api/imports"),
         ("PATCH", "/api/leads/00000000-0000-0000-0000-000000000001"),
         ("POST", "/api/gmail/approve"),
-        ("POST", "/api/outreach/approve"),
+        ("POST", "/api/outreach/legacy/deliveries/00000000-0000-0000-0000-000000000001/resolve"),
         ("POST", "/api/tasks/00000000-0000-0000-0000-000000000001/sent"),
     ],
 )
@@ -262,4 +259,4 @@ def test_director_manages_members_only(client, db):
     assert client.patch(f"/api/users/{member['id']}", json={"role": "director"}).status_code == 200
     assert c.get("/api/users").json() == []
     assert c.post(f"/api/users/{member['id']}/reset-password", json={"temporary_password": INITIAL}).status_code == 403
-    assert c.put("/api/outreach/app", json={}).status_code == 403
+    assert c.get("/api/outreach/legacy/deliveries").status_code == 403

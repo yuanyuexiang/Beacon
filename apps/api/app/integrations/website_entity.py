@@ -60,14 +60,38 @@ class _Page(HTMLParser):
         self._skip = 0
         self._href: str | None = None
         self._label: list[str] = []
+        # 增量维护 re.sub(r"\s+", " ", " ".join(self.text)) 的长度与首尾是否为空格，
+        # 使每个链接的起点为 O(1)，不再每遇到 <a> 就重新拼接全文（大量链接时为平方复杂度）。
+        self._flat_len = 0
+        self._flat_lead = False
+        self._flat_trail = False
+
+    def _prefix_len(self) -> int:
+        r"""等于 len(re.sub(r"\s+", " ", " ".join(self.text)).strip())。"""
+        if not self._flat_len:
+            return 0
+        return max(0, self._flat_len - self._flat_lead - self._flat_trail)
+
+    def _append_text(self, data: str) -> None:
+        piece = re.sub(r"\s+", " ", (" " + data) if self.text else data)
+        self.text.append(data)
+        if not piece:
+            return
+        if not self._flat_len:
+            self._flat_lead = piece[0] == " "
+            self._flat_len = len(piece)
+        else:
+            # 已有文本以空格结尾且新片段以空格开头时，两段空白合并为一个空格。
+            self._flat_len += len(piece) - (self._flat_trail and piece[0] == " ")
+        self._flat_trail = piece[-1] == " "
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         if tag in self.SKIP:
             self._skip += 1
         elif tag == "a":
             self._href, self._label = dict(attrs).get("href"), []
-            prefix = re.sub(r"\s+", " ", " ".join(self.text)).strip()
-            self._link_start = len(prefix) + (1 if prefix else 0)
+            prefix = self._prefix_len()
+            self._link_start = prefix + (1 if prefix else 0)
         elif tag == "textarea":
             self.has_message_form = True
 
@@ -82,7 +106,7 @@ class _Page(HTMLParser):
     def handle_data(self, data: str) -> None:
         if self._skip:
             return
-        self.text.append(data)
+        self._append_text(data)
         if self._href:
             self._label.append(data)
 

@@ -1,7 +1,6 @@
 """客户沟通工作台：仅准备和定位，不触发外部发送。"""
 
 import uuid
-from datetime import timedelta
 from typing import Literal
 from urllib.parse import quote, urlsplit
 
@@ -102,10 +101,15 @@ def owner(db: Session, username: str | None) -> None:
         raise HTTPException(422, "负责人必须为有效管理员、销售总监或业务成员")
 
 
+META_RETIRED = "Meta API 已停用，请改为手机执行或人工执行"
+
+
 def check_mode(channel: str, mode: str) -> None:
+    if mode == "social":
+        raise HTTPException(422, META_RETIRED)
     if mode == "mobile" and channel not in {"whatsapp", "facebook", "instagram", "linkedin", "tiktok", "other_social"}:
         raise HTTPException(422, "该渠道不支持手机执行")
-    if (mode == "gmail" and channel != "email") or (mode == "social" and channel not in {"facebook", "instagram"}):
+    if mode == "gmail" and channel != "email":
         raise HTTPException(422, "该渠道不支持所选接口执行方式，请选择人工执行")
 
 
@@ -381,7 +385,9 @@ def assess(
     piece = db.get(ContentPiece, draft.content_id) if draft.content_id else None
     if service.is_suppressed(db, draft.lead_id, elig.contact_ref if elig else None):
         blockers.append("客户或联系方式已被抑制，不能触达")
-    relaxed_recipient = bool(elig and confirm_recipient)
+    relaxed_recipient = bool(
+        elig and confirm_recipient and elig.channel.value not in channel_conditions.STRICT_CHANNELS
+    )
     if not elig:
         blockers.append("尚未选择联系方式")
     else:
@@ -432,22 +438,7 @@ def assess(
             if str(exc) not in blockers:
                 blockers.append(str(exc))
     if draft.execution_mode == "social":
-        found = db.scalar(
-            select(Conversation.id)
-            .join(ChannelAccount, Conversation.account_id == ChannelAccount.id)
-            .where(
-                Conversation.lead_id == draft.lead_id,
-                Conversation.eligibility_id == draft.eligibility_id,
-                Conversation.last_inbound_at > service.now() - timedelta(hours=24),
-                ChannelAccount.platform == draft.channel,
-                ChannelAccount.connected.is_(True),
-                ChannelAccount.sending_enabled.is_(True),
-            )
-        )
-        if not found:
-            blockers.append(
-                "没有已连接、收件人匹配且处于有效窗口的社媒会话；准备待办可保留，人工联系需另行核对平台入口与依据"
-            )
+        blockers.append(META_RETIRED)
     return list(dict.fromkeys(blockers))
 
 

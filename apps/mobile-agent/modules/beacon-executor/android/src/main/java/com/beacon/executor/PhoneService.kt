@@ -18,7 +18,6 @@ import android.view.accessibility.AccessibilityNodeInfo
 import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
-import java.util.concurrent.FutureTask
 import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
 
@@ -173,10 +172,15 @@ class PhoneService : AccessibilityService() {
 
   private fun <T> ui(fn: () -> T): T {
     if (Looper.myLooper() == Looper.getMainLooper()) return fn()
-    val f = FutureTask(fn); main.post(f)
-    try { return f.get(5, TimeUnit.SECONDS) } catch (e: java.util.concurrent.ExecutionException) {
-      throw (e.cause ?: e)
+    val call = UiCall(fn); main.post(call)
+    try { return call.await(5, TimeUnit.SECONDS) } catch (e: UiTimeout) {
+      main.removeCallbacks(call) // A cancelled call is already inert; also drop it from the queue.
+      throw e
     }
+  }
+  // The final send step: a timeout after it started may still click, so it is unknown, never failed.
+  private fun <T> sendStep(fn: () -> T): T = try { ui(fn) } catch (e: UiTimeout) {
+    throw ExecutionResultPolicy.sendStepError(e)
   }
   fun inspectAccount(channel: String): String {
     synchronized(this) { check(!running) { "请先完成当前执行，再识别账号" }; running = true }
@@ -276,7 +280,8 @@ class PhoneService : AccessibilityService() {
     if (!j.optBoolean("screenshot_checked")) {
       j.put("screenshot_checked", true)
       // Do not capture another app, lock screen or password page after an interruption.
-      val allowed = ui { try { val r = root(); !PlatformAdapters.flatten(r).any { it.isPassword } } catch (_: Exception) { false } }
+      // A stuck main thread must not keep the result from being saved: skip the screenshot instead.
+      val allowed = try { ui { val r = root(); !PlatformAdapters.flatten(r).any { it.isPassword } } } catch (_: Exception) { false }
       if (allowed) screenshot()?.takeIf { it.length <= 900000 }?.let { j.put("screenshot", it) }
     }
     j.put("outcome", status).put("detail", detail).put("reported", false)
@@ -337,7 +342,7 @@ class PhoneService : AccessibilityService() {
         seedReplies(j, ui { PlatformAdapters.incoming(root(), snapshot) })
     j.put("phase", "preflight"); Journal(this).save(j)
         request("/jobs/${j.getString("id")}/start", attempt(j))
-        ui {
+        sendStep {
           val r = root(); check(!stopRequested && target(r, j)) { "目标改变或已暂停" }
           check(nodes(r, "entry").singleOrNull()?.text?.toString() == body) { "消息已改变" }
           val sendButton = nodes(r, "send").singleOrNull() ?: error("未找到发送按钮")
@@ -353,9 +358,10 @@ class PhoneService : AccessibilityService() {
       } catch (e: Exception) {
         // If result upload failed, preserve the already observed outcome.
         if (!j.has("outcome")) {
-          val uncertain = clickAttempted || j.optString("phase") == "click_attempted"
-          if (!uncertain && e is ExecutionFailure) j.put("reason_code", e.reason)
-          try { settle(j, if (uncertain) "unknown" else if (e is ExecutionFailure) e.outcome else if (e is ContactUnavailable) "unavailable" else if (e is NeedsPhoneAction) "needs_action" else "failed", e.message?.take(500) ?: "执行中断") } catch (_: Exception) { }
+          // A persisted click, or a send step that timed out after it started, is unknown, never failed.
+          val outcome = ExecutionResultPolicy.interrupted(clickAttempted || j.optString("phase") == "click_attempted", e)
+          if (outcome != "unknown" && e is ExecutionFailure) j.put("reason_code", e.reason)
+          try { settle(j, outcome, e.message?.take(500) ?: "执行中断") } catch (_: Exception) { }
         }
       } finally {
         try { captureImmediateReplies(j) } catch (_: Exception) { /* Reply queue retries independently of sending. */ }
@@ -451,6 +457,14 @@ class PhoneService : AccessibilityService() {
     } catch (_: Exception) { return null }
     return try { future.get(5, TimeUnit.SECONDS) } catch (_: Exception) { null }
   }
+  // A gesture at (x, y) acts on the deepest clickable drawn there: judge it with its contents, and
+  // every other node under the point by its own text.
+  private fun tapPointAllowed(flat: List<AccessibilityNodeInfo>, x: Int, y: Int, publicComment: Boolean, hasDraft: Boolean): Boolean {
+    val hits = flat.filter { n -> android.graphics.Rect().also { n.getBoundsInScreen(it) }.contains(x, y) }
+    if (hits.any { it.isEditable || it.isPassword }) return false
+    val clickedLabels = hits.lastOrNull { it.isClickable }?.let { PlatformAdapters.subtreeLabels(it) }.orEmpty()
+    return AgentPolicy.tapAllowed(hits.flatMap { PlatformAdapters.labels(it) } + clickedLabels, publicComment, hasDraft, false)
+  }
   private fun navigateStep(advice: JSONObject, page: JSONObject): Boolean = ui {
     check(!stopRequested) { "执行已暂停" }
     if (observation().getString("screen_id") != page.getString("screen_id")) return@ui false
@@ -464,17 +478,19 @@ class PhoneService : AccessibilityService() {
       val nodeId = if (advice.isNull("node_id")) -1 else advice.optInt("node_id", -1)
       if (nodeId >= 0) {
         val node = flat.getOrNull(nodeId) ?: return@ui false
-        check(node.isEnabled && !node.isEditable && !NavigationPolicy.forbidden(PageObservation.label(node))) { "该控件不是导航入口" }
+        // Judge what Android actually clicks: the nearest clickable ancestor and everything inside it.
+        val clicked = PlatformAdapters.clickableNode(node) ?: node
+        check(node.isEnabled && !node.isEditable && PlatformAdapters.subtreeLabels(clicked).none { NavigationPolicy.forbidden(it) }) { "该控件不是导航入口" }
         if (PlatformAdapters.click(node)) return@ui true
         val bounds = android.graphics.Rect().also { node.getBoundsInScreen(it) }
         if (!bounds.intersect(0, 0, page.getInt("width"), page.getInt("height")) || !node.isVisibleToUser) return@ui false
+        check(tapPointAllowed(flat, bounds.centerX(), bounds.centerY(), false, false)) { "该控件不是导航入口" }
         val path = Path().apply { moveTo(bounds.exactCenterX(), bounds.exactCenterY()) }
         return@ui dispatchGesture(GestureDescription.Builder().addStroke(GestureDescription.StrokeDescription(path, 0, 80)).build(), null, null)
       }
       val x = advice.getInt("x") * page.getInt("width") / 1000f
       val y = advice.getInt("y") * page.getInt("height") / 1000f
-      val hit = flat.filter { n -> android.graphics.Rect().also { n.getBoundsInScreen(it) }.contains(x.toInt(), y.toInt()) }
-      check(hit.none { it.isEditable || NavigationPolicy.forbidden(PageObservation.label(it)) }) { "该位置不是导航入口" }
+      check(tapPointAllowed(flat, x.toInt(), y.toInt(), false, false)) { "该位置不是导航入口" }
       val path = Path().apply { moveTo(x, y) }
       return@ui dispatchGesture(GestureDescription.Builder().addStroke(GestureDescription.StrokeDescription(path, 0, 80)).build(), null, null)
     }
@@ -651,7 +667,7 @@ class PhoneService : AccessibilityService() {
         seedReplies(j, ui { PlatformAdapters.incoming(root(), snapshot) })
         j.put("phase", "preflight"); Journal(this).save(j)
         request("/jobs/${j.getString("id")}/start", attempt(j))
-        ui {
+        sendStep {
           check(!stopRequested && observation().getString("screen_id") == id) { "页面已变化或执行已暂停" }
           val r = root()
           check(PlatformAdapters.flatten(r).any { it.isEditable && it.text?.toString() == body }) { "待发送内容已改变" }
@@ -667,21 +683,30 @@ class PhoneService : AccessibilityService() {
         check(visited.add(key)) { "页面没有进展，已停止重复操作" }
         ui {
           check(observation().getString("screen_id") == id) { "页面已变化" }
-          val flat = PlatformAdapters.flatten(root())
+          val r = root()
+          val flat = PlatformAdapters.flatten(r)
           val hasDraft = flat.any { it.isEditable && !AgentPolicy.emptyComposer(it.text?.toString(), it.hintText?.toString(), it.isShowingHintText, it.packageName?.toString(), it.viewIdResourceName) }
+          // Inside an open conversation a tap may only dismiss an overlay; chips there would send.
+          val conversation = PlatformAdapters.conversation(r)
           val node = flat.getOrNull(nodeId)
           if (node != null) {
-            check(node.isEnabled && !node.isEditable && !node.isPassword && !AgentPolicy.blocked(PageObservation.label(node), publicComment) && !AgentPolicy.draftSendControl(PageObservation.label(node), hasDraft)) { "该动作需要人工处理" }
+            // Judge what Android actually clicks: the nearest clickable ancestor and everything inside it.
+            val clicked = PlatformAdapters.clickableNode(node) ?: node
+            check(node.isEnabled && !node.isEditable && !node.isPassword &&
+              AgentPolicy.tapAllowed(PlatformAdapters.subtreeLabels(clicked), publicComment, hasDraft, conversation)) { "该动作需要人工处理" }
             if (!PlatformAdapters.click(node)) {
               val b = android.graphics.Rect().also { node.getBoundsInScreen(it) }
+              // The fallback gesture acts on whatever is drawn there; judge that as well.
+              check(tapPointAllowed(flat, b.centerX(), b.centerY(), publicComment, hasDraft)) { "该动作需要人工处理" }
               val path = Path().apply { moveTo(b.exactCenterX(), b.exactCenterY()) }
               dispatchGesture(GestureDescription.Builder().addStroke(GestureDescription.StrokeDescription(path, 0, 80)).build(), null, null)
             }
           } else {
+            check(!conversation) { "聊天页面只能填写、发送、返回或滚动，该位置需要人工处理" }
             check(advice.has("x") && advice.has("y") && page.has("image")) { "动作缺少可用位置" }
             val x = advice.getInt("x") * page.getInt("width") / 1000f
             val y = advice.getInt("y") * page.getInt("height") / 1000f
-            check(flat.filter { n -> android.graphics.Rect().also { n.getBoundsInScreen(it) }.contains(x.toInt(), y.toInt()) }.none { it.isEditable || it.isPassword || AgentPolicy.blocked(PageObservation.label(it), publicComment) || AgentPolicy.draftSendControl(PageObservation.label(it), hasDraft) }) { "该位置需要人工处理" }
+            check(tapPointAllowed(flat, x.toInt(), y.toInt(), publicComment, hasDraft)) { "该位置需要人工处理" }
             val path = Path().apply { moveTo(x, y) }
             dispatchGesture(GestureDescription.Builder().addStroke(GestureDescription.StrokeDescription(path, 0, 80)).build(), null, null)
           }
@@ -740,7 +765,7 @@ class PhoneService : AccessibilityService() {
     seedReplies(j, ui { PlatformAdapters.incoming(root(), snapshot) })
     j.put("phase", "preflight"); Journal(this).save(j)
     request("/jobs/${j.getString("id")}/start", attempt(j))
-    ui {
+    sendStep {
       val r = root()
       check(!stopRequested && PlatformAdapters.header(r, snapshot) != null) { "目标改变或已暂停" }
       check(PlatformAdapters.input(r)?.text?.toString() == body) { "消息已改变" }

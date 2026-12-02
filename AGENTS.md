@@ -20,7 +20,7 @@ Beacon 是餐厅菜单销售线索工具。T0/T1 技术探索已完成（`plan/e
 - `research_notes/`：按报告主题组织的研究资料。
 - `汇报/`：演示材料（`.pptx`）。
 
-采用 Monorepo：`apps/api/`（FastAPI，已实现 D1～D10）、`apps/web/`（Next.js + Ant Design，三组页面已实现），共享包按需放 `packages/`（尚未创建）；根目录 `templates/`（样稿模板）、`infra/`（compose、备份恢复脚本）、`scripts/`（研究脚本）、`docs/操作手册.md`。模块边界见 `plan/development.md`。
+采用 Monorepo：`apps/api/`（FastAPI）、`apps/web/`（Next.js + Ant Design）、`apps/mobile-agent/`（Expo 手机执行器）、`services/`（Gmail、Maps 独立服务），共享包按需放 `packages/`（尚未创建，前端手写 `apps/web/src/lib/api.ts`）；根目录 `templates/`（样稿模板）、`infra/`（compose、备份恢复脚本）、`scripts/`（研究脚本）、`docs/操作手册.md`。模块边界见 `plan/development.md`。
 
 ## 构建、测试与开发命令
 
@@ -52,7 +52,7 @@ Docker 全套（已实测）：`cp infra/.env.example infra/.env && docker compo
 - `pnpm --filter beacon-web typecheck`、`lint`、`test`（Vitest）、`build`（Next 生产构建）。
 - 名单流程界面回归：仓库根目录 `uv run --project apps/api --extra maps-worker python scripts/verify_list_workflows_ui.py`（需 localhost:3000 和本机 Chrome；全部 API 使用模拟数据，不写真实名单，截图在 `data/devchecks/`）。
 - 门店池后台：`cd apps/api && uv run python -m app.modules.directory.worker`；Compose 服务 `directory-worker`。界面回归：仓库根目录 `uv run --project apps/api --extra maps-worker python scripts/verify_directory_ui.py`（模拟 API，不写真实数据）。
-- 页面（管理系统布局：左侧导航 + 顶部面包屑）：`/login`、`/`（仪表盘：漏斗、渠道、成本）、`/leads`（批次与线索：统计、筛选、自动建名单抽屉、导入、批量运行、导出）、`/leads/[id]`（文件、证据与修正、审核、样稿与文案、审批）、`/tasks`（任务、渠道准入、回复回填、抑制名单页签）、`/settings`（流程与边界说明）。
+- 页面（管理系统布局：左侧导航 + 顶部面包屑，导航按角色显示）：`/login`、`/`（仪表盘）、`/directory`（FSA 门店池，member 不可见）、`/leads`（批次与线索：建名单／完善／追加、筛选、导入、导出）、`/leads/[id]`（单家销售工作区：销售准备、菜单资料、来源与历史）、`/tasks`（客户沟通：客户列表与联系人会话、消息确认、回复）、`/devices`（我的手机：配对、设备、App 下载，viewer 不可见）、`/settings`（管理员：我们的服务、客户筛选与准入、数据补充、AI 模型、Gmail、手机设备、社媒触达说明、操作指南等分类，`?section=` 定位）、`/users`（管理员／销售总监用户管理）、`/account`（个人账号、密码、头像与英文署名）、`/privacy`、`/terms`（公开说明页）。
 
 文档工作可使用：
 
@@ -60,23 +60,23 @@ Docker 全套（已实测）：`cp infra/.env.example infra/.env && docker compo
 - `git diff --check`：检查已跟踪文件改动中的空白字符错误。
 - `git diff --stat`、`git status --short`：检查改动范围及新增文件。
 
-项目骨架建立后，将验证过的命令同步到本文件和 `CLAUDE.md`。计划工具包括 uv、pnpm 和 Docker Compose，不应假定它们已经配置。
+新增或变更验证命令时同步本文件和 `CLAUDE.md`；CI 实际执行的检查以 `.github/workflows/ci-cd.yml` 为准。
 
 ## 编码风格与命名约定
 
 项目文档使用中文，采用清晰的标题、相对链接和对比表格。保留按主题命名的文件及现有列表缩进。研究结论注明来源，明确区分建议与已确认决策。
 
-目前未配置格式化或代码检查工具。计划采用 Ruff 和 mypy；添加源码时再落实缩进和命名规范。
+后端使用 Ruff（lint + format，行宽 120，配置在 `apps/api/pyproject.toml`）和 mypy（`check_untyped_defs`）；前端与手机端使用 ESLint 和 `tsc --noEmit`。CI 会执行 `ruff format --check`，提交前需格式化。
 
 ## 测试要求
 
 文档修改需检查链接、路径，以及方案、路线图和任务清单的一致性，并预览修改后的 Markdown 或演示材料。
 
-计划采用 pytest、Vitest/Testing Library 和 Playwright。优先覆盖渠道准入、审批、拒收抑制及重试规则的成功和失败路径，暂不设全局覆盖率目标。未来测试夹具放在 `apps/api/tests/fixtures/`；普通测试使用本地夹具和 `FakeProvider`。测试命名与实际运行命令待实现时确定。
+后端 pytest（`apps/api/tests/test_<主题>.py`，依赖真实 PostgreSQL 测试库），前端 Vitest（`apps/web/tests/*.test.ts`，测试 `src/lib` 纯逻辑），界面回归为 Playwright 脚本 `scripts/verify_*_ui.py`（全 API 模拟）。优先覆盖渠道准入、审批、拒收抑制及重试规则的成功和失败路径，暂不设全局覆盖率目标。测试夹具放在 `apps/api/tests/fixtures/`；普通测试使用本地夹具和 `FakeProvider`，不联网、不调用真实模型。
 
 ## 提交与合并请求规范
 
-沿用历史记录，以英文祈使句作为提交标题，例如 `Add proposal …`、`Refactor code structure …`，不强制添加前缀。
+沿用近期历史：提交标题以 `feat: ` 开头，后接中文说明（修复类同样使用 `feat:`），多项改动用分号连接，例如 `feat: 新增 Google Places API Key 管理功能，支持管理员配置、测试和保存 Key；更新相关文档和测试用例`。
 
 每次改动保持聚焦。PR 应说明目的、涉及的文档或里程碑、关联问题或任务，以及已完成的验证。演示材料或未来界面发生变化时附截图。
 
@@ -95,7 +95,7 @@ D47（2026-10-12 用户授权实施）：扩展此前“系统不发送”边界
 
 Gmail 服务配置：首次 Compose 启动前运行 `python3 scripts/configure_gmail_service.py`；启动后可用 `python3 scripts/configure_gmail_service.py --import-opc` 导入本机已有授权（不发送邮件）。新增验证命令 `cd services/gmail && uv sync --python 3.12 && uv run pytest -q && uv run ruff check gmail_service tests`。详细步骤见 [Gmail 服务操作](docs/Gmail邮件服务.md)。
 
-D48 社媒服务：首次 Compose 启动前另运行 `python3 scripts/configure_meta_service.py`。FB／INS 独立 HTTP 服务与持久化队列已实现，默认暂停，凭据待用户配置；真实权限、Webhook 订阅及收发另行验收。操作见 [社媒渠道服务](docs/社媒渠道服务.md)，开发前读 [接入指南](plan/social-channel-integration.md)。服务测试：`cd services/meta && uv sync --python 3.12 && uv run pytest -q && uv run ruff check meta_service tests entrypoint.py`。
+D48 社媒服务（2026-12-02 已停用）：调研确认无法通过 Meta API 主动触达客户，`services/meta`、outreach 接口／worker、设置页“Meta API（可选）”与部署中的 meta-service 已删除；FB／INS 等社媒统一走手机执行或人工执行。历史社媒表只读保留，结果未知的历史记录由管理员调用 `/api/outreach/legacy/deliveries/{id}/resolve` 结案。
 
 D49 GitHub 自动部署：用户本地验证后自行提交并推送 main，自动检查、构建 GHCR 并部署测试服务器，无需二次确认；PR 仅检查。2026-10-22 用户明确澄清此规则，取代此前手动发布解释。生产文件 `infra/docker-compose.production.yaml` 与独立 Traefik 基础栈分开。操作及首次配置见 [GitHub 自动部署](docs/GitHub自动部署.md)。部署验证命令：`uv run --project apps/api python infra/deploy/validate.py`、`uv run --project apps/api python -m pytest tests/deploy -q`、`uv run --project apps/api ruff check --config apps/api/pyproject.toml infra/deploy tests/deploy`、`actionlint .github/workflows/ci-cd.yml`。禁止提交管理 PEM、CI 私钥、服务器登录文件或 runtime.env；Compose／gateway 修改需先同步服务器固定规范，不能自动绕过 hash 或 pending 检查。
 

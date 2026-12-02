@@ -175,12 +175,16 @@ def test_legacy_review_can_be_retried_without_waiting_stale_days(client, db):
     assert places_enrichment.needed(lead, policy.Policy())
 
 
-def test_google_candidates_use_official_evidence_instead_of_display_name_gate(client, db, monkeypatch, ai):
+@pytest.mark.parametrize("postcode,linked", [("AB10 1AA", True), ("AB11 5QN", False), (None, False)])
+def test_google_candidates_use_official_evidence_instead_of_display_name_gate(
+    client, db, monkeypatch, ai, postcode, linked
+):
     from app.integrations import google_places as google
     from app.modules.leads import google_places
 
     _, lead = setup_lead(client, db)
     lead.website = None
+    lead.postcode = postcode
     db.commit()
     monkeypatch.setattr(get_settings(), "google_places_api_key", "test")
 
@@ -194,15 +198,24 @@ def test_google_candidates_use_official_evidence_instead_of_display_name_gate(cl
             return google.Place(
                 id=identity,
                 displayName=google.LocalizedText(text="Private Google name"),
-                formattedAddress="Private Google address",
+                formattedAddress="Private Google address, Aberdeen AB10 1AA",
                 websiteUri="https://old.example.org",
             )
 
     monkeypatch.setattr(google_places, "_client", lambda *a, **k: Client())
     assert places_enrichment.review_one(db, lead, db.scalar(select(Operator)), policy.Policy(), "test") == "verified"
     assert lead.website == "https://old.example.org"
-    assert lead.raw["google_places_link"]["place_id"] == "alias"
     assert "Private Google" not in str(lead.raw)
+    if not linked:
+        # 连锁共用官网：邮编不一致或门店没有邮编时只采用网站，不自动关联到可能错误的分店。
+        assert "google_places_link" not in lead.raw
+        assert lead.raw["website_research"]["place_link"] == "needs_review"
+        return
+    assert lead.raw["google_places_link"]["place_id"] == "alias"
+    # AI 依官网证据建立的关联要可区分：Maps 菜单获取不会把它当作人工确认的门店。
+    assert lead.raw["google_places_link"]["method"] == website_review.AI_LINK_METHOD
+    assert not website_review.human_place_link(lead.raw["google_places_link"])
+    assert set(lead.raw["google_places_link"]) == {"place_id", "version", "reviewed_by", "reviewed_at", "method"}
 
 
 def test_google_budget_does_not_stop_existing_website_ai(client, db, monkeypatch, ai):

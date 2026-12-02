@@ -260,7 +260,7 @@ export default function LeadDetail() {
               </Card>
             ) : null}
             <Typography.Paragraph type="secondary">当前核对的菜单用于提供文案事实依据；仅引用已确认属实的问题。可随时回到销售准备询问菜单或负责人。</Typography.Paragraph>
-            <Row gutter={20}><Col xs={24} xl={12}><Typography.Title level={5}>原文件</Typography.Title>{a.storage_path ? (a.kind === "image" ? <img alt="菜单原图" src={`/api/files/${a.storage_path}`} style={{ maxWidth: "100%" }} /> : <iframe title="菜单原文件" src={`/api/files/${a.storage_path}`} style={{ width: "100%", height: 680, border: "1px solid #ddd" }} />) : <Alert type="info" message="原文件暂不可用" />}</Col><Col xs={24} xl={12}>
+            <Row gutter={20}><Col xs={24} xl={12}><Typography.Title level={5}>原文件</Typography.Title>{a.storage_path ? (a.kind === "image" ? <img alt="菜单原图" src={`/api/files/${a.storage_path}`} style={{ maxWidth: "100%" }} /> : <iframe title="菜单原文件" src={`/api/files/${a.storage_path}`} sandbox={/\.(pdf)$/i.test(a.storage_path) ? undefined : ""} style={{ width: "100%", height: 680, border: "1px solid #ddd" }} />) : <Alert type="info" message="原文件暂不可用" />}</Col><Col xs={24} xl={12}>
             <Tabs defaultActiveKey="issues" items={[
               { key: "items", label: `菜品与价格（${items.length}）`, children: (
                 <Table<Item> rowKey={(_, i) => String(i)} size="small" pagination={false} dataSource={items} columns={[

@@ -49,7 +49,7 @@ def main():
         config = Path(folder)
         (config / "secrets").mkdir()
         (config / "runtime.env").write_text("BEACON_LLM_PROVIDER=fake\n")
-        for name in ("gmail", "meta", "maps"):
+        for name in ("gmail", "maps"):
             if name == "maps":
                 (config / "secrets/maps-worker-token").write_text("ci-not-a-real-secret-" * 3)
                 continue
@@ -63,7 +63,7 @@ def main():
             "BEACON_SECRET_KEY": "ci-not-a-real-session-secret-0123456789",
             "BEACON_RELEASE_SHA": "a" * 40,
         }
-        for name in ("api", "web", "gmail", "meta", "maps"):
+        for name in sorted(gateway.IMAGES):
             env[name.upper() + "_IMAGE"] = f"ghcr.io/yuanyuexiang/beacon-{name}@sha256:" + "a" * 64
         result = subprocess.run(
             [
@@ -93,6 +93,7 @@ def main():
         if "directory-worker" in compose["services"]:
             assert compatibility.get("directory_worker") is True
         assert "alembic" not in compose["services"]["api"]["command"]
+        assert not set(gateway.RETIRED_SERVICES) & set(compose["services"]), "retired services must stay removed"
     print("Production Compose, secret isolation and migration declaration checked.")
     print(
         "Compose SHA256:",

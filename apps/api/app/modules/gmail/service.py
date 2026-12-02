@@ -242,9 +242,19 @@ def send_one(db: Session, delivery_id: uuid.UUID) -> dict:
     return public(delivery)
 
 
+# Gmail 服务在调用 Gmail 之前先提交请求记录；超过此时长仍查不到，说明请求从未到达，可确认未发送。
+NOT_FOUND_SETTLE = timedelta(minutes=15)
+
+
 def reconcile(db: Session, delivery: EmailDelivery) -> dict:
     if delivery.status in {"sending", "unknown"}:
         result = client.call("GET", "/requests/" + delivery.request_key)
+        if result.get("status") == "not_found":
+            if delivery.claimed_at is None or delivery.claimed_at < now() - NOT_FOUND_SETTLE:
+                result = {"status": "failed", "reason": "Gmail 服务没有收到该发送请求，确认未发出，可重新预览"}
+                audit.record(db, None, "gmail_not_received", "email_delivery", delivery.id)
+            else:
+                result = {"status": "unknown", "reason": "Gmail 服务暂无该请求记录；请在发送开始 15 分钟后再查询"}
         apply_result(db, delivery, result)
     return public(delivery)
 

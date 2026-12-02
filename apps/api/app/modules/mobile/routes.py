@@ -15,7 +15,8 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from sqlalchemy import func, select, text, update
 from sqlalchemy.orm import Session
 
-from app.core.auth import current_operator, may_send
+from app.core import throttle
+from app.core.auth import current_operator, may_send, route_path
 from app.core.config import get_settings
 from app.core.db import get_db
 from app.core.models import Operator
@@ -113,7 +114,7 @@ def device_auth(request: Request, db: Session = Depends(get_db)) -> Device:
     if not row:
         raise HTTPException(401, "设备凭据无效，请重新配对")
     # Revoked devices may only settle an existing attempt, never get a new payload.
-    settling = request.url.path.endswith("/result")
+    settling = route_path(request).endswith("/result")
     if row.status == "revoked" and not settling:
         raise HTTPException(401, "设备已解除绑定")
     if not settling and not may_send(db, row.owner):
@@ -176,10 +177,15 @@ def create_pairing(db: Session = Depends(get_db), op: Operator = Depends(current
 
 
 @worker_router.post("/pair")
-def pair(body: PairIn, db: Session = Depends(get_db)):
+def pair(body: PairIn, request: Request, db: Session = Depends(get_db)):
+    # 6 位配对码只靠失败次数限制防止枚举；先于全局锁检查，避免占用执行队列。
+    ip_key = "pair:" + throttle.client_ip(request)
+    throttle.check((throttle.PAIR_IP, ip_key), (throttle.PAIR_GLOBAL, "pair"))
     lock(db)
     row = db.scalar(select(Pairing).where(Pairing.code_hash == digest(body.code)).with_for_update())
     if not row or row.used_at or row.expires_at <= service.now() or not may_send(db, row.owner):
+        throttle.PAIR_IP.fail(ip_key)
+        throttle.PAIR_GLOBAL.fail("pair")
         raise HTTPException(409, "配对码已失效，请在网页重新生成")
     token = secrets.token_urlsafe(48)
     d = Device(owner=row.owner, label=body.label, token_hash=digest(token), status="paired")
@@ -325,6 +331,7 @@ def checks(db: Session, t: ManualTask, d: Device, confirmed_by: str, action: str
         raise HTTPException(409, "任务已暂停、结束或发送，请刷新")
     check_device_access(db, t.lead_id, d, t.assigned_to or t.created_by, confirmed_by)
     service.check_task_owner(db, t)
+    service.check_other_than_mobile_in_flight(db, t)
     e, p = db.get(ChannelEligibility, t.eligibility_id), db.get(ContentPiece, t.content_id)
     assert e and p
     service.check_can_contact(db, e, p)

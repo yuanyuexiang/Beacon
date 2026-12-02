@@ -83,7 +83,7 @@ def provision(root, body):
     if "BEACON_MAPS_WORKER_TOKEN=" not in runtime.read_text():
         with runtime.open("a") as stream:
             stream.write("BEACON_MAPS_WORKER_TOKEN=" + env_quote(maps_token.read_text().strip()) + "\n")
-    for name in ("gmail", "meta"):
+    for name in ("gmail",):
         token = config / "secrets" / (name + "-service-token")
         if not token.exists():
             token.write_text(secrets.token_urlsafe(48) + "\n")

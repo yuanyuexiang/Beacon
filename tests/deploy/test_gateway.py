@@ -20,8 +20,7 @@ def request():
         "run_id": 22,
         "run_number": 2,
         "images": {
-            name: f"ghcr.io/yuanyuexiang/beacon-{name}@sha256:" + "c" * 64
-            for name in ("api", "web", "gmail", "meta", "maps")
+            name: f"ghcr.io/yuanyuexiang/beacon-{name}@sha256:" + "c" * 64 for name in ("api", "web", "gmail", "maps")
         },
         "compose_sha256": "compose",
         "gateway_sha256": "gateway",
@@ -36,7 +35,7 @@ def request():
 
 
 class FakeGateway(Gateway):
-    def __init__(self, root, *, failure=None, changed_schema=False):
+    def __init__(self, root, *, failure=None, changed_schema=False, retired=False):
         (root / "config").mkdir(parents=True)
         (root / "config/settings.json").write_text('{"domain":"beacon.example.test","min_free_bytes":0}')
         (root / "compose.yaml").write_text("services: {}")
@@ -45,6 +44,7 @@ class FakeGateway(Gateway):
         self.failure = failure
         self.schema = "f9496c930a01"
         self.changed_schema = changed_schema
+        self.retired = retired
         old = request()
         old.update(sha="a" * 40, run_number=1, run_id=11, release_dir="previous")
         old.pop("registry_token")
@@ -59,6 +59,8 @@ class FakeGateway(Gateway):
             raise DeploymentError("pull failed")
         if "migrate" in command and self.changed_schema:
             self.schema = "b293fd7bd071"
+        if command[:2] == ["docker", "ps"] and self.retired:
+            return "c0ffee0001\n"
         return ""
 
     def revision(self, _):
@@ -260,3 +262,18 @@ def test_infrastructure_upload_timeout_is_bounded_and_idempotent():
     assert result.count(option) == 1
     assert prepare_traefik(result) == result
     assert prepare_traefik(result.replace(option + "600s", option + "60s")) == result
+
+
+def test_retired_meta_image_is_rejected_and_containers_are_removed_before_backup(tmp_path):
+    body = request()
+    body["images"]["meta"] = "ghcr.io/yuanyuexiang/beacon-meta@sha256:" + "c" * 64
+    with pytest.raises(DeploymentError, match="四个镜像"):
+        validate_request(body, "compose", "gateway")
+    g = FakeGateway(tmp_path, retired=True)
+    assert g.deploy(g.body())["status"] == "deployed"
+    stop = g.calls.index(["docker", "stop", "--time", "180", "c0ffee0001"])
+    remove = g.calls.index(["docker", "rm", "c0ffee0001"])
+    assert stop < remove < g.calls.index(["backup"])
+    assert not any("meta-service" in c or "outreach-worker" in c for c in g.calls if "compose" in c)
+    assert not any("volume" in c and "rm" in c for c in g.calls)
+    assert "beacon-meta-data" not in gateway.VOLUMES

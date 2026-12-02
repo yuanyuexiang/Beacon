@@ -26,7 +26,7 @@ def test_sync_without_ai_preserves_manual_website_and_reuses_candidate(client, d
             return Place(
                 id=pid,
                 websiteUri="https://new.example.org",
-                internationalPhoneNumber="+44 1224 123456",
+                internationalPhoneNumber="+44 131 496 0456",
                 priceLevel="PRIVATE_PRICE",
             )
 
@@ -40,7 +40,7 @@ def test_sync_without_ai_preserves_manual_website_and_reuses_candidate(client, d
     assert lead.website == "https://old.example.org"
     assert "website_research" not in lead.raw and "google_places_link" not in lead.raw
     assert "PRIVATE_PRICE" not in str(lead.raw)
-    assert lead.raw["source_sync"]["candidates"][0]["phone"] == "+44 1224 123456"
+    assert lead.raw["source_sync"]["candidates"][0]["phone"] == "+44 131 496 0456"
     assert source_sync.fresh(lead, 30)
     source_sync.advance(db, batch, task)
     assert requests == ["search", "details"]
@@ -49,7 +49,7 @@ def test_sync_without_ai_preserves_manual_website_and_reuses_candidate(client, d
     monkeypatch.setattr(get_settings(), "deepseek_api_key", "fake")
     seen = []
 
-    def review(db, lead, url, op, pid=None):
+    def review(db, lead, url, op, pid=None, postcode_match=False):
         seen.append((url, pid))
         return "verified"
 

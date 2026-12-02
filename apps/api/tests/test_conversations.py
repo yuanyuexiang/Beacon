@@ -135,7 +135,7 @@ def test_unlinked_reply_and_arrival_watermark_and_manual_link(client, db):
     assert client.post(url + f"/events/{later.id}/link", json={"contact_id": wrong["id"]}).status_code == 422
 
 
-def test_reply_is_scoped_to_contact_and_customer_list_orders_recent_activity(client, db):
+def test_reply_pauses_whole_customer_and_customer_list_orders_recent_activity(client, db):
     lead, _, _ = _ready(client, db)
     contact = _elig(client, lead).json()
     second = ChannelEligibility(lead_id=lead, channel=Channel.facebook, contact_ref="https://facebook.com/test")
@@ -160,7 +160,8 @@ def test_reply_is_scoped_to_contact_and_customer_list_orders_recent_activity(cli
     )
     assert response.status_code == 200, response.text
     db.refresh(task)
-    assert task.status == TaskStatus.pending
+    # 2026-12-02：任一联系方式收到回复，同一门店其他联系方式的待发任务也暂停。
+    assert task.status == TaskStatus.paused
     rows = client.get("/api/communication/overview").json()["items"]
     assert rows[0]["id"] == lead and rows[0]["unread"] == 1
     assert rows[0]["last_message"] == "Yes, please send details"

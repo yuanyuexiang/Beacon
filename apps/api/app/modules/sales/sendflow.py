@@ -3,7 +3,6 @@
 import hashlib
 import json
 import uuid
-from datetime import timedelta
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, ConfigDict, Field
@@ -20,9 +19,6 @@ from app.modules.gmail import client as gmail_client
 from app.modules.gmail import service as gmail
 from app.modules.mobile import routes as mobile
 from app.modules.mobile.models import Execution
-from app.modules.outreach import service as social
-from app.modules.outreach.client import ProviderError
-from app.modules.outreach.models import ChannelAccount, Conversation
 from app.modules.sales import service, workbench
 from app.modules.sales.models import ChannelEligibility
 from app.modules.sales.preparation import Preparation
@@ -131,8 +127,7 @@ def snapshot(db: Session, d: Preparation, choice: MobileChoice | None = None, op
             gaps.append("已有更新的消息，请选择最新版本")
     if piece and not (piece.body_text or "").strip():
         gaps.append("请先起草消息")
-    social_context = None
-    sender, conversation_id, recipient = "", None, contact.contact_ref if contact else None
+    sender, recipient = "", contact.contact_ref if contact else None
     if d.channel == "email" and piece and not (piece.spec or {}).get("subject", "").strip():
         gaps.append("请填写邮件主题")
     if d.execution_mode == "gmail":
@@ -144,31 +139,7 @@ def snapshot(db: Session, d: Preparation, choice: MobileChoice | None = None, op
         except gmail_client.GmailServiceError:
             gaps.append("Gmail 服务暂不可用，请稍后重试")
     elif d.execution_mode == "social":
-        matches = list(
-            db.execute(
-                select(Conversation, ChannelAccount)
-                .join(ChannelAccount)
-                .where(
-                    Conversation.lead_id == d.lead_id,
-                    Conversation.eligibility_id == d.eligibility_id,
-                    ChannelAccount.platform == d.channel,
-                    ChannelAccount.connected.is_(True),
-                    ChannelAccount.sending_enabled.is_(True),
-                    Conversation.last_inbound_at > service.now() - timedelta(hours=24),
-                )
-            )
-        )
-        if len(matches) != 1:
-            gaps.append("请在沟通页选择唯一的已连接社媒会话")
-        else:
-            conv, account = matches[0]
-            conversation_id, sender, recipient = str(conv.id), account.label, conv.recipient_id
-            social_context = {
-                "account_id": str(account.id),
-                "sender_id": account.sender_id,
-                "auth_version": account.auth_version,
-                "mapping_version": conv.mapping_version,
-            }
+        gaps.append(workbench.META_RETIRED)
     mobile_context = None
     if choice and choice.device_id and d.execution_mode != "mobile":
         gaps.append("当前执行方式不是手机执行，请重新预览")
@@ -202,8 +173,6 @@ def snapshot(db: Session, d: Preparation, choice: MobileChoice | None = None, op
         "body": piece.body_text if piece else "",
         "mode": d.execution_mode,
         "from": sender,
-        "conversation_id": conversation_id,
-        "social_context": social_context,
         **({"mobile_context": mobile_context} if choice and choice.device_id else {}),
         "assigned_to": d.assigned_to,
         "follow_up_at": d.follow_up_at.isoformat() if d.follow_up_at else None,
@@ -243,8 +212,7 @@ def confirm(
     # Same lock ordering as the Gmail worker, before the per-lead lock.
     initial = load(db, identity)
     initial_mode = initial.execution_mode
-    lock_key = social.LOCK_KEY if initial_mode == "social" else gmail.LOCK_KEY
-    db.execute(text(f"select pg_advisory_xact_lock({lock_key})"))
+    db.execute(text(f"select pg_advisory_xact_lock({gmail.LOCK_KEY})"))
     d = load(db, identity, True)
     if d.execution_mode != initial_mode:
         raise HTTPException(409, "执行方式已变化，请重新预览")
@@ -272,8 +240,12 @@ def confirm(
     assert piece is not None and d.eligibility_id is not None
     try:
         recipient = db.get(ChannelEligibility, d.eligibility_id)
-        note = f"recipient-confirmed:{recipient.id}:{recipient.contact_ref}" if recipient else "用户确认完整发送预览"
-        content.decide(db, piece, ApprovalDecision.approved, op.username, note, commit=False)
+        note = (
+            f"{content.RECIPIENT_CONFIRMED}{recipient.id}:{recipient.contact_ref}"
+            if recipient
+            else "用户确认完整发送预览"
+        )
+        content.decide(db, piece, ApprovalDecision.approved, op.username, note, commit=False, final_confirmation=True)
         task = service.create_task(db, d.lead_id, d.eligibility_id, piece.id, op.username, commit=False)
         task.assigned_to, task.execution_mode, task.source_batch_id, task.follow_up_at = (
             d.assigned_to,
@@ -293,10 +265,6 @@ def confirm(
         if d.execution_mode == "gmail":
             delivery = gmail.preview(db, task.id, check["payload"]["subject"], op)
             gmail.approve(db, [delivery.id], op, False, {str(delivery.id): delivery.request_key})
-            return {"task_id": str(task.id), "status": "ready", "message": "已提交发送，请在沟通记录查看结果"}
-        if d.execution_mode == "social":
-            delivery_social = social.preview(db, task.id, uuid.UUID(check["payload"]["conversation_id"]), op)
-            social.approve(db, [delivery_social.id], {str(delivery_social.id): delivery_social.request_key}, False, op)
             return {"task_id": str(task.id), "status": "ready", "message": "已提交发送，请在沟通记录查看结果"}
         if d.execution_mode == "mobile" and body.device_id:
             device = mobile.operator_device(db, body.device_id, op)
@@ -327,6 +295,6 @@ def confirm(
                 "message": "消息已准备，请选择手机并确认执行；尚未发送",
             }
         return {"task_id": str(task.id), "status": "manual", "message": "已准备好，请打开联系入口并在完成后记录结果"}
-    except (content.ContentError, service.SalesError, gmail_client.GmailServiceError, ProviderError) as exc:
+    except (content.ContentError, service.SalesError, gmail_client.GmailServiceError) as exc:
         db.rollback()
         raise HTTPException(409, str(exc)) from None

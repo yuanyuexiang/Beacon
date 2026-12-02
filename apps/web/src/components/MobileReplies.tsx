@@ -52,7 +52,8 @@ export default function MobileReplies({ onChanged }: { onChanged: () => Promise<
         </Space> : <Space><span>{n.lead_name || "原门店记录"}</span>{!n.read && <Tag color="green">新回复</Tag>}<Button loading={busy[`read-${n.id}`]} onClick={() => act(`read-${n.id}`, async () => { await api(`/api/mobile/notifications/${n.id}/read`, json({})); if (n.lead_id) { setOpen(false); router.push(`/tasks?lead=${n.lead_id}`); } })}>查看沟通</Button></Space>}
       </Card>)}
       {!(tab === "pending" ? pending : linked).length && <Empty description={tab === "pending" ? "暂无待关联手机通知" : "暂无已回填手机回复"} />}
-      <Typography.Paragraph type="secondary" style={{ marginTop: 24 }}>更换社媒登录账号前，可解除自己的全部通知会话关联。已有回复会保留，后续通知重新确认。</Typography.Paragraph>
+      <Typography.Paragraph type="secondary" style={{ marginTop: 24 }}>待关联通知可能包含私人聊天，仅你本人可见，3 天后自动删除；不相关的通知请点“忽略”，正文会立即清除。</Typography.Paragraph>
+      <Typography.Paragraph type="secondary">更换社媒登录账号前，可解除自己的全部通知会话关联。已有回复会保留，后续通知重新确认。</Typography.Paragraph>
       <Button danger loading={busy.reset} onClick={() => act("reset", async () => { await api("/api/mobile/notification-threads/reset", json({})); })}>解除我的通知会话关联</Button>
     </Drawer>
   </>;

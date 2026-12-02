@@ -51,6 +51,9 @@ REQUIREMENTS: dict[str, list[dict[str, str]]] = {
         }
     ],
 }
+# 这些渠道的同意／筛查依据不能由最终预览里的“确认收件人”代替（2026-12-02 用户决定）。
+STRICT_CHANNELS = frozenset({"whatsapp", "phone"})
+
 SOCIAL = [
     {
         "key": "message_basis",

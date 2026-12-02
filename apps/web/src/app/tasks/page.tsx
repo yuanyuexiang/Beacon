@@ -18,7 +18,6 @@ import ConversationTimeline from "@/components/ConversationTimeline";
 import MobileReplies from "@/components/MobileReplies";
 import { MobileTask } from "@/components/MobileChannel";
 import GmailOutreach from "@/components/GmailOutreach";
-import SocialOutreach from "@/components/SocialOutreach";
 import ChannelConditions from "@/components/ChannelConditions";
 
 type Customer = { id:string; name:string; postcode:string|null; progress:Progress; last_message?:string; last_at?:string; unread?:number; assigned_to?:string };
@@ -51,7 +50,7 @@ function TasksInner() {
   const [suppression,setSuppression] = useState<Record<string,string>[]|null>(null);
   const [replyForm] = Form.useForm(), [sentForm] = Form.useForm();
   const working = useRef(new Set<string>()), generation = useRef(0), listGeneration = useRef(0);
-  const readWatermarks = useRef(new Set<string>()), eventKey = useRef<string | undefined>(undefined);
+  const readWatermarks = useRef(new Set<string>()), eventKey = useRef<{ key: string; sig: string } | undefined>(undefined);
   const [editing,setEditing] = useState(false);
   const navigate = useCallback((patch:Record<string,string|undefined>) => {
     const p=new URLSearchParams(sp.toString()); Object.entries(patch).forEach(([k,v]) => v ? p.set(k,v) : p.delete(k));
@@ -165,7 +164,7 @@ function TasksInner() {
       </Card>}
     </div>
     <Modal title={`记录 ${channelLabel(selected?.channel || "",selected?.contact_ref)} 回复`} open={replyOpen} onCancel={() => setReplyOpen(false)} footer={null} destroyOnHidden>
-      <p style={{overflowWrap:"anywhere"}}>{selected?.contact_ref}</p><Form form={replyForm} layout="vertical" onFinish={v => act(async () => {eventKey.current ||= `manual:${crypto.randomUUID()}`;await api(`/api/communication/conversations/${leadId}/${contactId}/reply`,json({event_key:eventKey.current,kind:v.kind,summary:v.summary,occurred_at:v.occurred_at?.toISOString() || null}));setReplyOpen(false);setNotice("已记录到当前联系方式会话");})}>
+      <p style={{overflowWrap:"anywhere"}}>{selected?.contact_ref}</p><Form form={replyForm} layout="vertical" onFinish={v => act(async () => {const occurred = v.occurred_at?.toISOString() || null, sig = JSON.stringify([v.kind, v.summary, occurred]);if (eventKey.current?.sig !== sig) eventKey.current = { key: `manual:${crypto.randomUUID()}`, sig };await api(`/api/communication/conversations/${leadId}/${contactId}/reply`,json({event_key:eventKey.current.key,kind:v.kind,summary:v.summary,occurred_at:occurred}));setReplyOpen(false);setNotice("已记录到当前联系方式会话");})}>
         <Form.Item name="kind" label="沟通结果" initialValue="reply"><Select options={[{value:"reply",label:"客户回复"},{value:"note",label:"沟通备注"},{value:"reject",label:"拒绝联系"},{value:"unsubscribe",label:"退订"},{value:"bounce",label:"退信／无效"}]} /></Form.Item>
         <Form.Item name="summary" label="回复原文／备注" rules={[{required:true}]}><Input.TextArea rows={5} maxLength={10000} /></Form.Item><Form.Item name="occurred_at" label="实际回复时间（可选）"><DatePicker showTime /></Form.Item><Button type="primary" htmlType="submit" loading={busy}>保存回复</Button>
       </Form>
@@ -176,7 +175,7 @@ function TasksInner() {
         <Form form={sentForm} layout="vertical" disabled={!canWrite || busy} style={{ marginTop: 20 }} onFinish={(v) => act(async () => { if (!confirmed) throw new Error("请先确认已经在平台实际发送"); await api(`/api/tasks/${manual.task_id}/sent`, json({ sent_at: v.sent_at.toISOString(), notes: v.notes })); setManual(undefined); setNotice("已记录人工发送，客户进展已更新"); })}><Form.Item name="sent_at" label="实际发送时间" rules={[{ required: true }]}><DatePicker showTime /></Form.Item><Form.Item name="notes" label="发送备注"><Input.TextArea maxLength={1500} /></Form.Item><Checkbox checked={confirmed} onChange={(e) => setConfirmed(e.target.checked)}>我已在平台实际发送，并核对收件人和内容</Checkbox><Button type="primary" htmlType="submit" disabled={!confirmed} loading={busy} style={{ marginLeft: 12 }}>记录已人工发送</Button></Form></>}
     </Modal>
     <Drawer title="接口预览与发送记录" width={1000} open={!!apiTask} onClose={() => setApiTask(undefined)} destroyOnHidden>
-      {apiTask?.channel === "email" ? <GmailOutreach tasks={[apiTask]} name={((id:string) => context?.lead.id===id ? context.lead.name : id)} onChanged={refresh} focusTaskId={apiTask.id} /> : apiTask && <SocialOutreach tasks={[apiTask]} name={((id:string) => context?.lead.id===id ? context.lead.name : id)} onChanged={refresh} focusTaskId={apiTask.id} />}
+      {apiTask?.channel === "email" ? <GmailOutreach tasks={[apiTask]} name={((id:string) => context?.lead.id===id ? context.lead.name : id)} onChanged={refresh} focusTaskId={apiTask.id} /> : apiTask && <Alert type="info" showIcon message="Meta API 已停用" description="社媒请改用手机执行或人工执行。若这条历史社媒发送的结果仍待核对，请由管理员在平台核对后结案，系统不会自动重发。" />}
     </Drawer>
     <Modal title="抑制名单" open={!!suppression} onCancel={() => setSuppression(null)} footer={null} width={850}><Table rowKey="id" dataSource={suppression || []} columns={[{ title: "客户", dataIndex: "lead_id" }, { title: "联系值", dataIndex: "contact_ref" }, { title: "原因", dataIndex: "reason" }, { title: "时间", dataIndex: "created_at" }]} /></Modal>
     <style>{`

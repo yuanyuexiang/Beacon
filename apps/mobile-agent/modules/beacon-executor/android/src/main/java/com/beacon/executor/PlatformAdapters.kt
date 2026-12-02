@@ -41,15 +41,30 @@ object PlatformAdapters {
     }
     visit(r, 0); return result
   }
-  fun click(n: AccessibilityNodeInfo): Boolean {
-    var node: AccessibilityNodeInfo? = n
-    repeat(4) { val current = node ?: return false; if (current.isClickable) return current.performAction(AccessibilityNodeInfo.ACTION_CLICK); node = current.parent }
-    return false
-  }
-  private fun clickableNode(n: AccessibilityNodeInfo): AccessibilityNodeInfo? {
+  // click() acts on clickableNode(), never on the label the caller picked: judge that node.
+  fun click(n: AccessibilityNodeInfo): Boolean = clickableNode(n)?.performAction(AccessibilityNodeInfo.ACTION_CLICK) ?: false
+  fun clickableNode(n: AccessibilityNodeInfo): AccessibilityNodeInfo? {
     var node: AccessibilityNodeInfo? = n
     repeat(4) { val current = node ?: return null; if (current.isClickable) return current; node = current.parent }
     return null
+  }
+  fun labels(n: AccessibilityNodeInfo): List<String> =
+    listOfNotNull(n.text?.toString(), n.contentDescription?.toString(), n.hintText?.toString()).map { it.trim() }.filter { it.isNotEmpty() }
+  // Everything a click on [n] acts on: its own and its descendants' text and descriptions.
+  fun subtreeLabels(n: AccessibilityNodeInfo): List<String> = (listOf(n) + flatten(n)).flatMap { labels(it) }.distinct()
+  // A private conversation is open (same composer rules as input(), but any match counts).
+  fun conversation(r: AccessibilityNodeInfo): Boolean {
+    val all = flatten(r)
+    val pkg = r.packageName?.toString()
+    val linkedin = pkg in packages["linkedin"].orEmpty() && ChannelPolicy.linkedinCompanyForm(all.map(::label))
+    val facebook = pkg in packages["facebook"].orEmpty()
+    val whatsapp = pkg in packages["whatsapp"].orEmpty()
+    return all.any {
+      (linkedin && it.isEditable) || ChannelPolicy.composer(id(it), it.isEditable) ||
+        NavigationPolicy.privateComposer(it.hintText?.toString().orEmpty(), id(it), it.isEditable) ||
+        (facebook && ChannelPolicy.facebookComposer(it.hintText?.toString() ?: "", it.contentDescription?.toString() ?: "", it.isEditable)) ||
+        (whatsapp && it.isEditable && id(it) == "entry")
+    }
   }
   private fun id(n: AccessibilityNodeInfo) = n.viewIdResourceName?.substringAfter(":id/")?.lowercase() ?: ""
   private fun label(n: AccessibilityNodeInfo) = (n.text?.toString()?.takeIf { it.isNotBlank() } ?: n.contentDescription?.toString())?.trim() ?: ""

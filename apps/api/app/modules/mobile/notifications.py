@@ -122,11 +122,15 @@ def record(
     db.commit()
 
 
+# 待关联通知可能来自私人聊天：只短期保留供本人确认，过期即删除（2026-12-02 由 7 天缩短为 3 天）。
+PENDING_RETENTION = timedelta(days=3)
+
+
 def clean(db: Session) -> None:
     now = service.now()
     db.execute(
         delete(ReplyNotification).where(
-            ((ReplyNotification.status == "pending") & (ReplyNotification.created_at < now - timedelta(days=7)))
+            ((ReplyNotification.status == "pending") & (ReplyNotification.created_at < now - PENDING_RETENTION))
             | ((ReplyNotification.status != "pending") & (ReplyNotification.created_at < now - timedelta(days=30)))
         )
     )
@@ -136,8 +140,11 @@ def clean(db: Session) -> None:
 def receive(body: NoticeIn, d: Device = Depends(device_auth), db: Session = Depends(get_db)):
     if body.channel not in PLATFORMS or not body.body.strip():
         raise HTTPException(422, "无效渠道或空通知")
-    if not service.now() - timedelta(days=7) <= body.occurred_at <= service.now() + timedelta(minutes=5):
+    if body.occurred_at > service.now() + timedelta(minutes=5):
         raise HTTPException(422, "通知时间超出接收范围")
+    if body.occurred_at < service.now() - PENDING_RETENTION:
+        # 超过保留期的通知不保存；仍返回成功，让手机清掉本机缓冲，避免后续通知卡在这条之后。
+        return {"id": None, "status": "expired"}
     prior = db.scalar(
         select(ReplyNotification).where(
             ReplyNotification.device_id == d.id, ReplyNotification.event_key == body.event_key

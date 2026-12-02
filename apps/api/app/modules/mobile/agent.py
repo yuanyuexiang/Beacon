@@ -29,6 +29,35 @@ class Decision(BaseModel):
     detail: str = Field(min_length=1, max_length=240)
 
 
+# Mirrors the device's NavigationPolicy.forbidden containment rules. The device stays authoritative
+# (it also judges the clickable ancestor it really taps); rejecting here lets the model choose again.
+_NAVIGATION_ENTRIES = {
+    "message", "send message", "发消息", "发送消息", "私信", "messenger", "在 messenger 中打开", "open in messenger",
+    "chat", "聊天", "more", "more options", "更多", "更多选项", "⋯", "…", "...",
+}  # fmt: skip
+_COMMENT_ENTRIES = {"comment", "comments", "评论", "条评论", "回复", "reply", "replies"}
+_FORBIDDEN_TAP = re.compile(
+    r"\b(send|unsend|publish|comment|(un)?follow|connect|invit|inmail|subscrib|purchas|delet|remov|block|report|suggest)"
+    r"|\b(post(ed|ing)?|repl(y|ies|ied)|(un)?like[sd]?|react(ion|ions|ed)?|call(s|ed|ing)?|voice|video|audio|buy"
+    r"|pay(ment|ments)?|shar(e|ed|ing)|wave[sd]?|faqs?)\b"
+    r"|\badd(ed)?\s+(as\s+(a\s+)?)?friends?\b|\bfriend\s+request|\b(log|sign)\s*out\b|\bswitch\s+(account|profile)"
+    r"|\bquick[\s_-]*repl|\bsmart[\s_-]*repl|\bice[\s_-]*breaker|\bfrequently\s+asked|\bget\s+started\b|\bsay\s+(hi|hello)\b"
+    r"|发送|发布|发帖|评论|回复|关注|回关|赞|表情回应|建立联系|邀请|加好友|加为好友|添加好友|好友请求|通话|语音|视频通话|视频聊天|视频电话"
+    r"|电话|拨打|呼叫|订阅|购买|付款|支付|退出登录|切换账号|切换帐号|快捷回复|快速回复|推荐回复|建议|常见问题|打招呼|挥手|开始使用"
+    r"|分享|转发|删除|移除|屏蔽|拉黑|举报|撤回",
+    re.IGNORECASE,
+)
+
+
+def forbidden_tap(text: str, public_comment: bool = False) -> bool:
+    value = text.strip()
+    if not value or value.lower() in _NAVIGATION_ENTRIES:
+        return False
+    if public_comment and re.sub(r"[\W\d_]", "", value.lower()) in _COMMENT_ENTRIES:
+        return False
+    return bool(_FORBIDDEN_TAP.search(value))
+
+
 def validate_screen(screen: Screen, snapshot: dict) -> None:
     if screen.package not in PACKAGES.get(snapshot["channel"], set()):
         raise ValueError("当前应用与任务渠道不一致")
@@ -86,6 +115,10 @@ def decide(screen: Screen, snapshot: dict, *, sending: bool = False) -> dict:
                             "Match numeric profile links by lead_name. Distinguish outgoing/incoming, "
                             "private/public fields. "
                             "Do not like, follow, call, pay, change accounts or edit/delete messages. "
+                            "Never tap call/voice/video, follow, connect/invite, add friend, like/react, share, "
+                            "quick-reply, suggested-reply or FAQ chips: they act or send without confirmation. "
+                            "Inside an open conversation only input, send, back, scroll or dismiss an overlay "
+                            "(Close/Not now); the device refuses any other tap there. "
                             "Public comments are allowed ONLY when job.action=public_comment; otherwise never comment. "
                             "If another channel (e.g. WhatsApp on Facebook) is offered, return alternate with its "
                             "node_id "
@@ -148,6 +181,14 @@ def decide(screen: Screen, snapshot: dict, *, sending: bool = False) -> dict:
             raise ValueError("输入目标不是输入框")
         if value.action in {"send", "tap"} and node and node.editable:
             raise ValueError("点击目标不能是输入框")
+        if value.action == "tap":
+            if node:
+                hits = [node]
+            else:
+                px, py = (value.x or 0) * screen.width / 1000, (value.y or 0) * screen.height / 1000
+                hits = [n for n in screen.nodes if n.bounds[0] <= px < n.bounds[2] and n.bounds[1] <= py < n.bounds[3]]
+            if any(forbidden_tap(n.text, public_comment) for n in hits):
+                raise ValueError("该控件可能通话、关注、点赞、邀请或发送快捷回复，不能作为导航点击")
         if value.action in {"input", "send"}:
             title = nodes.get(value.title_node_id) if value.title_node_id is not None else None
             if (

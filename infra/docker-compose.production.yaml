@@ -15,8 +15,6 @@ x-api-environment: &api-environment
   BEACON_RELEASE_SHA: ${BEACON_RELEASE_SHA:?release required}
   BEACON_GMAIL_SERVICE_URL: http://gmail-service:8090
   BEACON_GMAIL_SERVICE_TOKEN_FILE: /run/secrets/gmail_service_token
-  BEACON_META_SERVICE_URL: http://meta-service:8091
-  BEACON_META_SERVICE_TOKEN_FILE: /run/secrets/meta_service_token
 
 x-worker-environment: &worker-environment
   BEACON_DATABASE_URL: ${BEACON_DATABASE_URL:?database URL required}
@@ -24,8 +22,6 @@ x-worker-environment: &worker-environment
   BEACON_DATA_DIR: /data
   BEACON_GMAIL_SERVICE_URL: http://gmail-service:8090
   BEACON_GMAIL_SERVICE_TOKEN_FILE: /run/secrets/gmail_service_token
-  BEACON_META_SERVICE_URL: http://meta-service:8091
-  BEACON_META_SERVICE_TOKEN_FILE: /run/secrets/meta_service_token
 
 services:
   postgres:
@@ -51,7 +47,7 @@ services:
     command: ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--timeout-graceful-shutdown", "170"]
     depends_on:
       postgres: { condition: service_healthy }
-    secrets: [gmail_service_token, meta_service_token]
+    secrets: [gmail_service_token]
     volumes: ["data:/data"]
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request;urllib.request.urlopen('http://localhost:8000/api/health/db',timeout=5)"]
@@ -99,38 +95,15 @@ services:
       timeout: 7s
       retries: 18
 
-  meta-service:
-    <<: *service
-    image: ${META_IMAGE:?Meta image digest required}
-    environment:
-      META_SERVICE_TOKEN_FILE: /run/secrets/meta_service_token
-    secrets: [meta_service_token]
-    volumes: ["meta-data:/data"]
-    healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request;urllib.request.urlopen('http://localhost:8091/health',timeout=5)"]
-      interval: 10s
-      timeout: 7s
-      retries: 18
-
   gmail-worker:
     <<: *service
     image: ${API_IMAGE:?API image digest required}
     environment: *worker-environment
-    secrets: [gmail_service_token, meta_service_token]
+    secrets: [gmail_service_token]
     command: ["python", "-m", "app.modules.gmail.worker"]
     depends_on:
       api: { condition: service_healthy }
       gmail-service: { condition: service_healthy }
-
-  outreach-worker:
-    <<: *service
-    image: ${API_IMAGE:?API image digest required}
-    environment: *worker-environment
-    secrets: [gmail_service_token, meta_service_token]
-    command: ["python", "-m", "app.modules.outreach.worker"]
-    depends_on:
-      api: { condition: service_healthy }
-      meta-service: { condition: service_healthy }
 
   directory-worker:
     <<: *service
@@ -175,7 +148,7 @@ services:
     env_file: ["${BEACON_CONFIG_DIR:-/opt/beacon/config}/runtime.env"]
     environment: *api-environment
     command: ["alembic", "upgrade", "head"]
-    secrets: [gmail_service_token, meta_service_token]
+    secrets: [gmail_service_token]
     volumes: ["data:/data"]
     depends_on:
       postgres: { condition: service_healthy }
@@ -190,7 +163,6 @@ volumes:
   pgdata: { name: beacon-pgdata }
   data: { name: beacon-data }
   gmail-data: { name: beacon-gmail-data }
-  meta-data: { name: beacon-meta-data }
   maps-data: { name: beacon-maps-data }
 
 secrets:
@@ -198,5 +170,3 @@ secrets:
     file: ${BEACON_CONFIG_DIR:-/opt/beacon/config}/secrets/maps-worker-token
   gmail_service_token:
     file: ${BEACON_CONFIG_DIR:-/opt/beacon/config}/secrets/gmail-service-token
-  meta_service_token:
-    file: ${BEACON_CONFIG_DIR:-/opt/beacon/config}/secrets/meta-service-token

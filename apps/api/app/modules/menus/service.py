@@ -162,7 +162,7 @@ def run_analysis(
             a.error = r.note
         else:
             if asset.kind == AssetKind.image or (asset.kind == AssetKind.pdf and _pdf_has_no_text(data)):
-                pr = provider.analyze_image(data, {"media_type": asset.content_type})
+                pr = provider.analyze_image(data, {})  # 类型由 provider 按字节判定，不采信 Content-Type
             elif asset.kind == AssetKind.pdf:
                 pr = provider.analyze_text(_pdf_text(data), {})
             else:

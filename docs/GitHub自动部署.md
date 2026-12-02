@@ -131,3 +131,13 @@ D57（2026-10-15，本地已准备、服务器未发布）：新增 directory-wo
 上传完整 APK 同时受两层限制：Next 15 的 `experimental.middlewareClientMaxBodySize` 为 256 MB，Traefik HTTPS 入口 `--entrypoints.websecure.transport.respondingtimeouts.readtimeout=600s`。仅扩大前者仍会让超过一分钟的上传被公网网关中断。基础 Traefik 独立维护，应用 CI 不重建它；当前生产已在保留备份和发布锁／pending 检查后同步该参数。bootstrap 会幂等保留此设置，不需要更换手机 APK。
 
 排查时读取运行中的构建配置和网关 CLI，不能仅凭仓库配置判断已生效。2026-11-19 的无账号低速请求在修改前约 62 秒返回 502，API 尚在接收请求而非 APK 签名校验。不要为解决上传错误关闭包名、签名、权限或大小校验。超过十分钟仍需改善网络或另行设计分块上传。
+
+## 2026-12-02 停用 Meta 服务（需先同步服务器规范）
+
+本次删除了生产 Compose 中的 meta-service、outreach-worker、meta 镜像与令牌，固定 gateway 也随之改变（只接受 api、web、gmail、maps 四个镜像，并在部署时停止、删除遗留的 meta-service 与 outreach-worker 容器）。**推送 main 前，管理员必须先运行一次 bootstrap 同步服务器规范**，否则 CI 会在停止服务前因 hash 不一致拒绝部署（不会影响线上服务，但这批修复无法上线）：
+
+```bash
+uv run --project apps/api python infra/deploy/bootstrap_server.py --key Beacon.pem
+```
+
+同步后再推送。部署会运行迁移 d185a0010001（社媒历史记录退役，数据保留），`rollback_compatible_from` 为空，迁移后不自动回滚到旧版本。`beacon-meta-data` 数据卷保留在服务器上且不再进入备份；确认不需要后可由管理员手动删除。服务器上 `/opt/beacon/config/secrets/meta-service-token` 不再使用，可一并清理。

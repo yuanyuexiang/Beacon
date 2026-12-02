@@ -117,9 +117,15 @@ def test_events_idempotent_reply_pauses_reject_suppresses(client, db):
     assert r.status_code == 200 and r.json()["duplicate"] is False and r.json()["actions"][0]["action"] == "pause_task"
     assert client.get(f"/api/tasks?lead_id={lead_id}").json()[0]["status"] == "paused"
     r2 = client.post(
-        f"/api/leads/{lead_id}/events", json={"event_key": "mail:abc", "kind": "reply", "channel": "email"}
+        f"/api/leads/{lead_id}/events",
+        json={"event_key": "mail:abc", "kind": "reply", "channel": "email", "payload": {"summary": "asked for sample"}},
     )
     assert r2.json()["duplicate"] is True and r2.json()["id"] == r.json()["id"]
+    # 同键但内容不同（例如改成退订）不能被当作重复静默吞掉。
+    changed = client.post(
+        f"/api/leads/{lead_id}/events", json={"event_key": "mail:abc", "kind": "unsubscribe", "channel": "email"}
+    )
+    assert changed.status_code == 409, changed.text
     assert len(client.get(f"/api/leads/{lead_id}/events").json()) == 1
     # 负责人决定恢复
     assert (

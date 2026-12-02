@@ -122,6 +122,15 @@ def db(migrated_db: str) -> Iterator[Session]:
         eng.dispose()
 
 
+@pytest.fixture(autouse=True)
+def reset_throttles() -> Iterator[None]:
+    from app.core import throttle
+
+    throttle.clear_all()
+    yield
+    throttle.clear_all()
+
+
 @pytest.fixture
 def client(migrated_db: str) -> Iterator[TestClient]:
     from app.core import config as cfg_mod

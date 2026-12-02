@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import time
 import uuid
 from typing import Literal
 
@@ -154,6 +155,8 @@ def reply_advice(
 ):
     lead = lead_or_404(db, lead_id)
     digest = hashlib.sha256(f"{lead.id}:{body.channel}:{body.body.strip()}".encode()).hexdigest()
+    # 同一正文十分钟内的重复提交视为重试；之后客户再发相同文字仍是新的回复。
+    window = int(time.time() // 600)
     # 先登记收到回复，模型失败也不能让既有待发任务继续运行。不长期保存粘贴的正文。
     event, _ = service.record_event(
         db,
@@ -161,7 +164,7 @@ def reply_advice(
         {
             "kind": "reply",
             "channel": body.channel,
-            "event_key": "reply-assist:" + digest,
+            "event_key": f"reply-assist:{digest}:{window}",
             "payload": {"summary": "用户提供回复正文，等待核对 AI 建议", "body_sha256": digest},
         },
         op.username,

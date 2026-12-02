@@ -15,6 +15,28 @@ from app.modules.leads import auto_research, google_places
 from app.modules.leads.models import Lead
 
 VERSION = "website-review-3"
+# AI 依官网证据建立的 Google 关联：只记录来源，不等于人工确认门店身份（连锁共用官网时可能关联到其他分店）。
+AI_LINK_METHOD = "ai_evidence"
+AI_LINK_REVIEWER = "AI+官网证据"
+
+
+def postcode_matches(lead_postcode: str | None, place_address: str | None) -> bool:
+    """候选地点的地址是否包含门店登记邮编；只在内存中比较，不保存 Google 地址。"""
+    wanted = "".join((lead_postcode or "").split()).upper()
+    return bool(len(wanted) >= 5 and wanted in "".join((place_address or "").split()).upper())
+
+
+def human_place_link(link: dict | None) -> bool:
+    """Google 关联是否由人工核对确认；AI 建立的关联（含未带 method 的旧记录）不算。"""
+    link = link or {}
+    reviewer = link.get("reviewed_by")
+    return bool(
+        link.get("place_id")
+        and link.get("reviewed_at")
+        and reviewer
+        and reviewer != AI_LINK_REVIEWER
+        and link.get("method") != AI_LINK_METHOD
+    )
 
 
 def snapshot(lead: Lead) -> dict:
@@ -72,7 +94,16 @@ def _record(status: str, reason: str, url: str, **extra) -> dict:
     }
 
 
-def review(db: Session, lead: Lead, url: str, operator: Operator, place_id: str | None = None) -> str:
+def review(
+    db: Session,
+    lead: Lead,
+    url: str,
+    operator: Operator,
+    place_id: str | None = None,
+    place_postcode_match: bool = False,
+) -> str:
+    """place_postcode_match：候选 Google 地点地址与门店邮编一致时才自动建立关联；
+    连锁共用官网时，邮编不一致或缺失的候选只保留为来源，交给人工确认。"""
     original = snapshot(lead)
     before_type = (lead.raw or {}).get("operating_type")
     docs: list[dict] = []
@@ -213,12 +244,16 @@ def review(db: Session, lead: Lead, url: str, operator: Operator, place_id: str 
             locked.website_source = "官网原文 AI 核验（Google 优先）" if place_id else "官网原文 AI 核验"
             raw.pop("contacts_scan", None)
             raw["website_refresh_required"] = {"menus": True, "contacts": True, "changed_at": result["checked_at"]}
-        if place_id and not raw.get("google_places_link"):
+        if place_id and not raw.get("google_places_link") and not place_postcode_match:
+            result["place_link"] = "needs_review"
+            result["place_link_reason"] = "Google 候选地点的邮编与门店登记不一致或缺失，未自动关联，请人工核对分店"
+        if place_id and not raw.get("google_places_link") and place_postcode_match:
             raw["google_places_link"] = {
                 "place_id": place_id,
                 "version": uuid.uuid4().hex,
-                "reviewed_by": "AI+官网证据",
+                "reviewed_by": AI_LINK_REVIEWER,
                 "reviewed_at": result["checked_at"],
+                "method": AI_LINK_METHOD,
             }
             raw["google_places_revision"] = raw["google_places_link"]["version"]
     locked.raw = raw

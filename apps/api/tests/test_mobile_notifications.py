@@ -110,8 +110,9 @@ def test_device_and_operator_isolation_revocation_and_retention(client, db):
     assert client.get("/api/mobile/notifications?status=ignored").json()[0]["body"] == "（已忽略）"
     stale = push(client, headers, notice(2))
     row = db.get(ReplyNotification, uuid.UUID(stale["id"]))
-    row.created_at = service.now() - timedelta(days=8)
+    row.created_at = service.now() - timedelta(days=4)
     db.commit()
+    # 未关联通知只保留 3 天。
     assert client.get("/api/mobile/notifications").json() == []
     device.status = "revoked"
     db.commit()
@@ -125,11 +126,19 @@ def test_invalid_notifications_and_explicit_no_remember(client, db):
         == 422
     )
     assert client.post("/api/mobile/device/notifications", headers=headers, json=notice(body=" ")).status_code == 422
+    expired = client.post(
+        "/api/mobile/device/notifications",
+        headers=headers,
+        json=notice(occurred_at=(service.now() - timedelta(days=4)).isoformat()),
+    )
+    # 超过 3 天保留期：不保存，但返回成功，让手机丢弃本机缓冲。
+    assert expired.status_code == 200 and expired.json()["status"] == "expired"
+    assert client.get("/api/mobile/notifications").json() == []
     assert (
         client.post(
             "/api/mobile/device/notifications",
             headers=headers,
-            json=notice(occurred_at=(service.now() - timedelta(days=8)).isoformat()),
+            json=notice(occurred_at=(service.now() + timedelta(hours=1)).isoformat()),
         ).status_code
         == 422
     )

@@ -4,6 +4,7 @@ import csv
 import io
 import uuid
 from collections import defaultdict
+from datetime import UTC, datetime
 from decimal import Decimal
 
 from sqlalchemy import select
@@ -72,9 +73,25 @@ def per_lead_rows(db: Session, batch: Batch) -> list[dict]:
             )
             is not None
         )
-        allowed = [e for e in eligs if e.eligibility == Eligibility.allowed and e.contact_usable != "invalid"]
-        tasks = db.scalars(select(ManualTask).where(ManualTask.lead_id == lead.id)).all()
-        events = db.scalars(select(Event).where(Event.lead_id == lead.id)).all()
+        checked_at = datetime.now(UTC)
+        allowed = [
+            e
+            for e in eligs
+            if e.eligibility == Eligibility.allowed
+            and e.contact_usable != "invalid"
+            and not (e.review_due_at and e.review_due_at < checked_at)
+        ]
+        # 只统计属于本名单的触达：明确来源为本名单，或未记录来源且发生在名单建立之后。
+        tasks = [
+            t
+            for t in db.scalars(select(ManualTask).where(ManualTask.lead_id == lead.id)).all()
+            if t.source_batch_id == batch.id or (t.source_batch_id is None and t.created_at >= batch.created_at)
+        ]
+        events = [
+            e
+            for e in db.scalars(select(Event).where(Event.lead_id == lead.id)).all()
+            if e.recorded_at >= batch.created_at or e.kind in (EventKind.reject, EventKind.unsubscribe)
+        ]
         replies = [e for e in events if e.kind == EventKind.reply]
         intents = {str((e.payload or {}).get("intent") or "unknown") for e in replies}
         approved = (

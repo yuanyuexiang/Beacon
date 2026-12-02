@@ -409,7 +409,8 @@ def _execute(lead_id: uuid.UUID, run_id: str, operator_id: uuid.UUID) -> None:
                     content = text_of(r)
                     # 扫描件/图片暂存于内存，由现有视觉接口转录；不自动作为事实批准。
                     if len(content.strip()) < 50 and r.kind in {"pdf", "image"}:
-                        transcription = ai_runtime.MenuProvider().analyze_image(r.body, {"media_type": r.content_type})
+                        # 类型由 provider 按字节判定，不采信 HTTP Content-Type。
+                        transcription = ai_runtime.MenuProvider().analyze_image(r.body, {})
                         content = "\n".join(
                             str(i.get("name", "")) + " " + str(i.get("price_text", i.get("price", "")))
                             for i in transcription.items

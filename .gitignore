@@ -48,6 +48,12 @@ services/gmail/.venv/
 # Google OAuth client downloads contain private credentials.
 client_secret*.json
 apps/mobile-agent/modules/beacon-executor/android/build/*
+# Expo prebuild 生成的原生工程与签名材料不提交
+apps/mobile-agent/android/
+apps/mobile-agent/ios/
+*.jks
+*.keystore
+keystore.properties
 docs/images/
 docs/
 output/

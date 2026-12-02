@@ -19,7 +19,7 @@ from app.core.files import resolve_within, store_bytes
 from app.modules.content.models import Approval, ApprovalDecision, ContentKind, ContentPiece, ContentStatus
 from app.modules.leads.models import Lead
 from app.modules.menus import review as menu_review
-from app.modules.menus.models import MenuAnalysis
+from app.modules.menus.models import MenuAnalysis, MenuAsset
 from app.modules.menus.service import latest_analysis
 
 TEMPLATE_NAME = "partial_menu.html"
@@ -51,6 +51,16 @@ def _sha(obj: object) -> str:
 
 def source_hash(a: MenuAnalysis) -> str:
     return _sha({"items": a.items, "issues": a.issues, "version": a.version, "asset": str(a.asset_id)})
+
+
+# 由最终发送确认写入；普通审批不能使用，否则可绕过完整预览。
+RECIPIENT_CONFIRMED = "recipient-confirmed:"
+
+
+def _require_lead_analysis(db: Session, lead_id: uuid.UUID, a: MenuAnalysis) -> None:
+    asset = db.get(MenuAsset, a.asset_id)
+    if asset is None or asset.lead_id != lead_id:
+        raise ContentError("菜单分析不属于当前门店")
 
 
 def _require_reviewed_latest(db: Session, a: MenuAnalysis) -> None:
@@ -122,6 +132,7 @@ def _png(html_path, png_path, n_items: int) -> bool:
 def create_sample(
     db: Session, lead: Lead, a: MenuAnalysis, section: str, item_indexes: list[int] | None, by: str
 ) -> ContentPiece:
+    _require_lead_analysis(db, lead.id, a)
     _require_reviewed_latest(db, a)
     items = menu_review.active_items(a)
     if item_indexes is not None:
@@ -208,6 +219,7 @@ def check_claims(body: str, a: MenuAnalysis) -> None:
 def create_message(
     db: Session, lead: Lead, a: MenuAnalysis, sender_identity: str, opt_out_text: str, website: str | None, by: str
 ) -> ContentPiece:
+    _require_lead_analysis(db, lead.id, a)
     _require_reviewed_latest(db, a)
     if not sender_identity.strip() or not opt_out_text.strip():
         raise ContentError("必须提供发送身份与退出方式")
@@ -395,6 +407,11 @@ def source_still_valid(db: Session, piece: ContentPiece) -> tuple[bool, str | No
     a = db.get(MenuAnalysis, piece.analysis_id)
     if a is None:
         return False, "来源分析不存在"
+    asset = db.get(MenuAsset, a.asset_id)
+    if asset is None or asset.lead_id != piece.lead_id:
+        return False, "来源分析不属于当前门店"
+    if a.input_sha256 and asset.sha256 != a.input_sha256:
+        return False, "菜单源文件已重新获取，内容基于旧文件，请重新分析"
     latest = latest_analysis(db, a.asset_id)
     if latest is None or latest.id != a.id:
         return False, f"来源分析已更新到 v{latest.version if latest else '?'}，内容基于 v{a.version}"
@@ -404,8 +421,17 @@ def source_still_valid(db: Session, piece: ContentPiece) -> tuple[bool, str | No
 
 
 def decide(
-    db: Session, piece: ContentPiece, decision: ApprovalDecision, by: str, note: str | None, *, commit: bool = True
+    db: Session,
+    piece: ContentPiece,
+    decision: ApprovalDecision,
+    by: str,
+    note: str | None,
+    *,
+    commit: bool = True,
+    final_confirmation: bool = False,
 ) -> ContentPiece:
+    if (note or "").strip().startswith(RECIPIENT_CONFIRMED) and not final_confirmation:
+        raise ContentError("审批备注不能使用系统保留的收件人确认标记，请通过完整发送预览确认")
     ok, why = source_still_valid(db, piece)
     if decision == ApprovalDecision.approved and not ok:
         raise ContentError(f"源数据已变更，不能审批：{why}")

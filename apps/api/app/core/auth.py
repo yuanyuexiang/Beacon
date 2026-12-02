@@ -28,6 +28,10 @@ def hash_password(password: str) -> str:
     return "scrypt$" + base64.b64encode(salt).decode() + "$" + base64.b64encode(dk).decode()
 
 
+# 用户名不存在时也执行一次同等代价的校验，避免以响应时间判断账号是否存在。
+DUMMY_HASH = "scrypt$AAAAAAAAAAAAAAAAAAAAAA==$" + base64.b64encode(bytes(32)).decode()
+
+
 def verify_password(password: str, stored: str) -> bool:
     try:
         algo, salt_b64, dk_b64 = stored.split("$")
@@ -105,8 +109,13 @@ def current_operator(request: Request, db: Session = Depends(get_db)) -> Operato
     return op
 
 
+def route_path(request: Request) -> str:
+    # 与路由匹配使用同一来源；request.url 由 Host 头拼接，可被构造的 Host 改写。
+    return str(request.scope.get("path") or "").rstrip("/")
+
+
 def enforce_permissions(request: Request, op: Operator) -> None:
-    path = request.url.path.rstrip("/")
+    path = route_path(request)
     personal = path in {
         "/api/auth/me",
         "/api/auth/logout",
@@ -135,10 +144,8 @@ def enforce_permissions(request: Request, op: Operator) -> None:
             "/api/gmail/disconnect",
             "/api/gmail/policy",
         }
-        or path == "/api/outreach/app"
-        or path.startswith("/api/outreach/accounts")
     )
-    if admin_only and op.role != "admin":
+    if (admin_only or path.startswith("/api/outreach/legacy")) and op.role != "admin":
         raise HTTPException(403, "此操作需要管理员权限")
     if op.role == "member":
         if (
@@ -179,7 +186,11 @@ def bootstrap_operator(db: Session) -> Operator | None:
     if not s.bootstrap_operator or not s.bootstrap_password:
         return None
     op = Operator(
-        username=s.bootstrap_operator, password_hash=hash_password(s.bootstrap_password), is_active=True, role="admin"
+        username=s.bootstrap_operator,
+        password_hash=hash_password(s.bootstrap_password),
+        is_active=True,
+        role="admin",
+        must_change_password=True,
     )
     db.add(op)
     db.commit()

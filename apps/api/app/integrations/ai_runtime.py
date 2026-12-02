@@ -384,10 +384,19 @@ class MenuProvider:
         return self._call([{"type": "text", "text": "Transcribe this menu into JSON:\n" + text[:60000]}], "text")
 
     def analyze_image(self, image: bytes, meta: dict):
-        from app.integrations.llm import _pdf_pages_png, _sniff_media
+        from app.integrations.llm import ProviderResult, _pdf_pages, _sniff_media
 
-        media = meta.get("media_type") or _sniff_media(image)
-        images = [("image/png", b) for b in _pdf_pages_png(image)] if media == "application/pdf" else [(media, image)]
+        # 类型只按字节判定：声明为 application/octet-stream 或带参数的 PDF 也要先转页图。
+        media = _sniff_media(image)
+        notes: list[str] = []
+        if media == "application/pdf":
+            pages, notes = _pdf_pages(image)
+            images = [("image/png", b) for b in pages]
+        else:
+            images = [(media, image)]
+        if not images and notes:
+            # 页面尺寸超过渲染上限：不调用模型，明确交人工核对（不是 AI 不可用）。
+            return ProviderResult(engine=self.name, engine_version=self.model, notes="；".join(notes))
         if not images:
             raise ProviderUnavailable("PDF 无法渲染为图片")
         content = [
@@ -395,4 +404,7 @@ class MenuProvider:
             for m, b in images
         ]
         content.append({"type": "text", "text": "Transcribe menu and visible layout facts into JSON."})
-        return self._call(content, "image")
+        result = self._call(content, "image")
+        if notes:
+            result.notes = "；".join([*notes, *([result.notes] if result.notes else [])])
+        return result

@@ -12,7 +12,7 @@ from app.modules.sales import contact_ranking as ranking
 from app.modules.sales import contacts
 from tests.test_contacts import SITE, _lead_id, _web_transport
 
-TEXT = "Vesper Restaurant. Business enquiries: 0800 833551. Press office: 01224 348534. Booking: 020 7946 0123."
+TEXT = "Vesper Restaurant. Business enquiries: 0808 157 0551. Press office: 0131 496 0348. Booking: 020 7946 0123."
 
 
 def found():
@@ -27,7 +27,7 @@ def found():
                 "sources": [{"type": "website", "ref": SITE}],
                 "evidence": [{"page_url": SITE, "text": TEXT}],
             }
-            for value in ["+44800833551", "+441224348534", "+442079460123"]
+            for value in ["+448081570551", "+441314960348", "+442079460123"]
         ],
     }
 
@@ -58,7 +58,7 @@ def judge(monkeypatch):
                     continue
                 purpose = (
                     "media"
-                    if c["value"] == "+441224348534"
+                    if c["value"] == "+441314960348"
                     else "booking"
                     if c["value"] == "+442079460123"
                     else "general"
@@ -156,7 +156,7 @@ def test_single_and_batch_use_same_review_preserving_old_eligibility(client, db,
     lead_id = _lead_id(client, db)
     client.post(
         f"/api/leads/{lead_id}/eligibility",
-        json={"channel": "phone", "contact_ref": "+441224348534", "eligibility": "blocked"},
+        json={"channel": "phone", "contact_ref": "+441314960348", "eligibility": "blocked"},
     )
     response = client.post(f"/api/leads/{lead_id}/contact-review")
     assert response.status_code == 200, response.text
@@ -167,9 +167,9 @@ def test_single_and_batch_use_same_review_preserving_old_eligibility(client, db,
     db.commit()
     assert result["recorded"] == 2 and result["recommended"] == 1
     rows = {e["contact_ref"]: e for e in client.get(f"/api/leads/{lead_id}/eligibility").json()}
-    assert rows["+44800833551"]["eligibility"] == "unknown"
-    assert rows["+441224348534"]["eligibility"] == "blocked"
-    assert rows["+441224348534"]["recommendation"]["recommendation"] == "not_recommended"
+    assert rows["+448081570551"]["eligibility"] == "unknown"
+    assert rows["+441314960348"]["eligibility"] == "blocked"
+    assert rows["+441314960348"]["recommendation"]["recommendation"] == "not_recommended"
     assert rows["+442079460123"]["eligibility"] == "unknown"
 
 
@@ -179,7 +179,12 @@ def test_single_review_preserves_concurrent_manual_website(client, db, monkeypat
     scan = {
         "pages": [],
         "contacts": [
-            {"kind": "phone", "value": "+44800833551", "page_url": SITE, "evidence": [{"page_url": SITE, "text": TEXT}]}
+            {
+                "kind": "phone",
+                "value": "+448081570551",
+                "page_url": SITE,
+                "evidence": [{"page_url": SITE, "text": TEXT}],
+            }
         ],
     }
     monkeypatch.setattr(contacts, "scan_website", lambda *args: scan)
@@ -241,7 +246,12 @@ def test_suppression_added_during_ai_is_rechecked_before_collect(client, db, mon
     scan = {
         "pages": [],
         "contacts": [
-            {"kind": "phone", "value": "+44800833551", "page_url": SITE, "evidence": [{"page_url": SITE, "text": TEXT}]}
+            {
+                "kind": "phone",
+                "value": "+448081570551",
+                "page_url": SITE,
+                "evidence": [{"page_url": SITE, "text": TEXT}],
+            }
         ],
     }
     monkeypatch.setattr(contacts, "scan_website", lambda *args: scan)
@@ -329,7 +339,7 @@ def test_configured_request_error_is_not_reported_as_missing_key(monkeypatch):
     "kind,value,quote",
     [
         ("email", "secretary@club.test", "Club general enquiries: secretary@club.test"),
-        ("phone", "+441224702191", "Club telephone: 01224 702191"),
+        ("phone", "+441314960702", "Club telephone: 0131 496 0702"),
     ],
 )
 def test_same_page_quote_with_contact_value_can_confirm(monkeypatch, kind, value, quote):
@@ -373,7 +383,7 @@ def test_same_page_unrelated_quote_does_not_confirm(monkeypatch):
 def test_manual_confirmation_is_visible_and_survives_ai_retry(client, db, monkeypatch, judge):
     lead_id = _lead_id(client, db)
     result = client.post(
-        f"/api/leads/{lead_id}/contacts", json={"items": [{"channel": "phone", "contact_ref": "+44800833551"}]}
+        f"/api/leads/{lead_id}/contacts", json={"items": [{"channel": "phone", "contact_ref": "+448081570551"}]}
     )
     assert result.status_code == 200
     row = client.get(f"/api/leads/{lead_id}/eligibility").json()[0]

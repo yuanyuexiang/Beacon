@@ -35,4 +35,30 @@ class AgentPolicyTest {
     assertTrue(AgentPolicy.blocked("删除"))
     assertFalse(AgentPolicy.blocked("Message"))
   }
+  @Test fun actionVariantsAreBlockedOnTheClickedAncestor() {
+    // Labels of the node Android actually clicks: the model may pick an icon or a child text.
+    for (labels in listOf(
+      listOf("Voice call"), listOf("Audio call, button"), listOf("", "视频通话"), listOf("Follow back"),
+      listOf("Profile photo", "Invite Jane to connect"), listOf("Quick reply", "Opening hours?"),
+      listOf("常见问题", "营业时间？"), listOf("Jane Doe", "Like"), listOf("赞"), listOf("加好友"),
+      listOf("Send a like"), listOf("Send message request"), listOf("Get started")
+    )) assertFalse(labels.toString(), AgentPolicy.tapAllowed(labels, false, false, false))
+  }
+  @Test fun chipsInsideAConversationCannotBeTapped() {
+    // A FAQ or quick-reply chip's own text is just a question or a short answer.
+    for (labels in listOf(listOf("What are your opening hours?"), listOf("Yes"), listOf("Message"), emptyList<String>()))
+      assertFalse(labels.toString(), AgentPolicy.tapAllowed(labels, false, false, true))
+    assertTrue(AgentPolicy.tapAllowed(listOf("Not now"), false, false, true))
+    assertTrue(AgentPolicy.tapAllowed(listOf("以后再说"), false, false, true))
+    assertFalse(AgentPolicy.tapAllowed(listOf("Not now", "Voice call"), false, false, true))
+  }
+  @Test fun navigationTargetsRemainTappable() {
+    for (label in listOf("Message", "Messages", "Send message", "发消息", "发送消息", "私信", "Chat", "Open in Messenger",
+        "Search", "搜索", "Back", "返回", "More", "Posts", "About", "Videos", "视频", "Reels", "Calloway Bar & Grill"))
+      assertTrue(label, AgentPolicy.tapAllowed(listOf(label), false, false, false))
+    assertTrue(AgentPolicy.tapAllowed(emptyList(), false, false, false))
+    assertTrue(AgentPolicy.tapAllowed(listOf("12 comments"), true, false, false))
+    assertFalse(AgentPolicy.tapAllowed(listOf("12 comments"), false, false, false))
+    assertFalse(AgentPolicy.tapAllowed(listOf("Send message"), false, true, false))
+  }
 }

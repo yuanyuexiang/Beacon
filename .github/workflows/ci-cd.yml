@@ -79,7 +79,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        provider: [gmail, meta]
+        provider: [gmail]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { persist-credentials: false }
@@ -128,7 +128,6 @@ jobs:
           - { name: api, dockerfile: apps/api/Dockerfile }
           - { name: web, dockerfile: apps/web/Dockerfile }
           - { name: gmail, dockerfile: services/gmail/Dockerfile }
-          - { name: meta, dockerfile: services/meta/Dockerfile }
           - { name: maps, dockerfile: services/maps/Dockerfile }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

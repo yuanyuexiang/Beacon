@@ -83,6 +83,7 @@ def is_suppressed(db: Session, lead_id: uuid.UUID, contact_ref: str | None) -> S
 
 def recipient_confirmed(db: Session, elig: ChannelEligibility, piece: ContentPiece) -> bool:
     from app.modules.content.models import Approval, ApprovalDecision
+    from app.modules.content.service import RECIPIENT_CONFIRMED
 
     approval = db.scalar(
         select(Approval).where(Approval.content_id == piece.id).order_by(Approval.decided_at.desc()).limit(1)
@@ -91,7 +92,7 @@ def recipient_confirmed(db: Session, elig: ChannelEligibility, piece: ContentPie
         approval
         and approval.decision == ApprovalDecision.approved
         and approval.content_hash == piece.content_hash
-        and approval.note == f"recipient-confirmed:{elig.id}:{elig.contact_ref}"
+        and approval.note == f"{RECIPIENT_CONFIRMED}{elig.id}:{elig.contact_ref}"
     )
 
 
@@ -110,10 +111,13 @@ def check_can_contact(
         raise SalesError("消息生成渠道与所选联系方式不一致，请为当前渠道重新起草")
     if (content.spec or {}).get("recipient_id") and (content.spec or {})["recipient_id"] != str(elig.id):
         raise SalesError("消息面向的联系人已变化，请为当前联系人重新起草")
-    confirmed_recipient = recipient_confirmed(db, elig, content)
-    if elig.conditions and not confirmed_recipient:
-        from app.modules.sales import channel_conditions
+    from app.modules.sales import channel_conditions
 
+    # WhatsApp／电话仍须人工记录的同意或 TPS/CTPS 依据，最终确认不能代替。
+    confirmed_recipient = elig.channel.value not in channel_conditions.STRICT_CHANNELS and recipient_confirmed(
+        db, elig, content
+    )
+    if elig.conditions and not confirmed_recipient:
         gaps = channel_conditions.missing(elig.channel.value, elig.conditions)
         gaps += channel_conditions.content_missing(elig.conditions, str(content.id), content.content_hash)
         if gaps:
@@ -240,13 +244,18 @@ def open_task(db: Session, t: ManualTask, by: str) -> ManualTask:
 
 
 def check_gmail_in_flight(db: Session, t: ManualTask) -> None:
-    from app.modules.gmail.models import EmailDelivery
     from app.modules.mobile.models import Execution
-    from app.modules.outreach.models import OutreachDelivery
 
     mobile = db.scalar(select(Execution).where(Execution.task_id == t.id))
     if mobile and mobile.status in {"queued", "claimed", "sending", "unknown", "sent"}:
         raise SalesError("已有手机执行记录，请先在手机执行面板核对或取消")
+    check_other_than_mobile_in_flight(db, t)
+
+
+def check_other_than_mobile_in_flight(db: Session, t: ManualTask) -> None:
+    """手机执行前确认同一任务没有邮件或历史社媒发送在途／结果未知，避免两种方式各发一次。"""
+    from app.modules.gmail.models import EmailDelivery
+    from app.modules.outreach.models import OutreachDelivery
 
     social = db.scalar(select(OutreachDelivery).where(OutreachDelivery.task_id == t.id))
     if social and social.status in {"ready", "queued", "sending", "unknown", "sent"}:
@@ -306,15 +315,24 @@ def resume_task(db: Session, t: ManualTask, by: str, reason: str) -> ManualTask:
 # ---------- 事件与抑制 ----------
 
 
-def record_event(db: Session, lead_id: uuid.UUID, data: dict, by: str) -> tuple[Event, bool]:
+def record_event(db: Session, lead_id: uuid.UUID, data: dict, by: str, *, strict: bool = False) -> tuple[Event, bool]:
+    """strict 用于人工录入：同键不同内容视为冲突。自动同步（Gmail、手机通知）同键只记一次，
+    同一回复可能出现在同一线程的多封已发邮件下，不能因关联任务不同而中断同步。"""
     db.scalar(select(Lead).where(Lead.id == lead_id).with_for_update())
     existing = db.scalar(select(Event).where(Event.event_key == data["event_key"]))
+    kind = EventKind(data["kind"])
+    channel = Channel(data["channel"]) if data.get("channel") else None
     if existing is not None:
         if existing.lead_id != lead_id:
             raise SalesError("事件键已用于其他客户，请重新生成事件键")
+        # 同键同内容是重试，直接复用；人工录入时同键不同内容（如改成退订）不能被静默当成重复。
+        if strict and (
+            existing.kind != kind
+            or existing.channel != channel
+            or (existing.payload or {}) != (data.get("payload") or {})
+        ):
+            raise SalesError("事件键已用于不同的事件内容，请刷新后重新记录")
         return existing, False
-    kind = EventKind(data["kind"])
-    channel = Channel(data["channel"]) if data.get("channel") else None
     ev = Event(
         lead_id=lead_id,
         channel=channel,
@@ -333,20 +351,8 @@ def record_event(db: Session, lead_id: uuid.UUID, data: dict, by: str) -> tuple[
         select(ManualTask).where(ManualTask.lead_id == lead_id, ManualTask.status.in_(OPEN_STATUSES))
     ).all()
     if kind == EventKind.reply:
-        payload = ev.payload or {}
-        bound = payload.get("eligibility_id")
-        if not bound and payload.get("task_id"):
-            linked = db.scalar(
-                select(ManualTask).where(ManualTask.id == payload["task_id"], ManualTask.lead_id == lead_id)
-            )
-            bound = str(linked.eligibility_id) if linked else None
+        # 客户任一联系方式回复后，同一门店所有待发任务都暂停，由负责人核对后再决定（2026-12-02 用户决定）。
         for t in open_tasks:
-            if bound and str(t.eligibility_id) != bound:
-                continue
-            if not bound and payload.get("contact_ref"):
-                contact = db.get(ChannelEligibility, t.eligibility_id)
-                if not contact or contact.channel != channel or contact.contact_ref != payload["contact_ref"]:
-                    continue
             if t.status != TaskStatus.paused:
                 t.status, t.status_reason = TaskStatus.paused, f"收到人工回复（事件 {ev.event_key}），等待负责人决定"
                 actions.append({"action": "pause_task", "task_id": str(t.id)})

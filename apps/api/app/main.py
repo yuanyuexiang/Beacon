@@ -25,8 +25,6 @@ class OAuthAccessFilter(logging.Filter):
             if isinstance(path, str) and path.startswith(
                 (
                     "/api/gmail/oauth/callback",
-                    "/api/outreach/oauth/callback",
-                    "/api/outreach/webhook",
                     "/api/mobile/app-download/",
                 )
             ):
@@ -68,8 +66,9 @@ api = APIRouter(prefix="/api")
 @app.middleware("http")
 async def places_no_store(request: Request, call_next):
     response = await call_next(request)
+    path = str(request.scope.get("path") or "")
     if (
-        request.url.path.startswith(
+        path.startswith(
             (
                 "/api/mobile",
                 "/api/ai",
@@ -83,10 +82,10 @@ async def places_no_store(request: Request, call_next):
                 "/api/assignment",
             )
         )
-        or "/google-places" in request.url.path
-        or "/maps-menu" in request.url.path
-        or "/gmail" in request.url.path
-        or "/outreach" in request.url.path
+        or "/google-places" in path
+        or "/maps-menu" in path
+        or "/gmail" in path
+        or "/outreach" in path
     ):
         response.headers["Cache-Control"] = "no-store, private"
         response.headers["Pragma"] = "no-cache"
@@ -130,8 +129,7 @@ from app.modules.mobile.notifications import router as mobile_notifications_rout
 from app.modules.mobile.notifications import worker_router as mobile_notifications_worker_router  # noqa: E402
 from app.modules.mobile.routes import router as mobile_router  # noqa: E402
 from app.modules.mobile.routes import worker_router as mobile_worker_router  # noqa: E402
-from app.modules.outreach.routes import public_router as outreach_public_router  # noqa: E402
-from app.modules.outreach.routes import router as outreach_router  # noqa: E402
+from app.modules.outreach.legacy import router as legacy_social_router  # noqa: E402
 from app.modules.sales.routes import router as sales_router  # noqa: E402
 
 protected.include_router(mobile_app_router)
@@ -140,7 +138,7 @@ protected.include_router(mobile_router)
 protected.include_router(ai_router)
 protected.include_router(users_router)
 protected.include_router(avatars_router)
-protected.include_router(outreach_router)
+protected.include_router(legacy_social_router)
 protected.include_router(gmail_router)
 from app.modules.leads.policy import router as policy_router  # noqa: E402
 
@@ -189,7 +187,6 @@ def include_module_routers() -> None:
     app.include_router(mobile_worker_router)
     app.include_router(mobile_notifications_worker_router)
     app.include_router(gmail_callback_router)
-    app.include_router(outreach_public_router)
 
 
 include_module_routers()
@@ -217,8 +214,6 @@ async def validation_error(request: Request, exc: RequestValidationError):
         return JSONResponse(
             status_code=422, content={"detail": "账号信息格式无效：请检查字段；新密码或临时密码需为 8～128 个字符"}
         )
-    if request.url.path.startswith("/api/outreach"):
-        return JSONResponse(status_code=422, content={"detail": "配置格式无效，请核对字段及账号类型"})
     from fastapi.exception_handlers import request_validation_exception_handler
 
     return await request_validation_exception_handler(request, exc)

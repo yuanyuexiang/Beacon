@@ -18,7 +18,24 @@ object AgentPolicy {
   }
   fun draftSendControl(text: String, hasDraft: Boolean): Boolean = hasDraft &&
     Regex("(?i)send|post|publish|发送|发布").containsMatchIn(text)
-  fun blocked(text: String, publicComment: Boolean = false) = (NavigationPolicy.forbidden(text) && !(publicComment && text.trim().lowercase() in setOf("comment", "comments", "评论", "回复", "reply"))) || Regex(
-    "(?i)^(delete|remove|block|report|log out|switch account|pay|purchase|删除|移除|屏蔽|举报|退出登录|切换账号|付款|购买)$"
-  ).matches(text.trim())
+  // Public-comment jobs may open the comment entry ("Comment", "12 comments"), never post it.
+  private fun commentEntry(text: String) = NavigationPolicy.normalized(text).filterNot { it.isDigit() } in
+    setOf("comment", "comments", "评论", "条评论", "回复", "reply", "replies")
+  fun blocked(text: String, publicComment: Boolean = false) =
+    NavigationPolicy.forbidden(text) && !(publicComment && commentEntry(text))
+  private val dismissals = setOf(
+    "close", "dismiss", "notnow", "later", "maybelater", "skip", "cancel", "gotit", "nothanks", "ok", "okay", "back", "navigateup",
+    "关闭", "取消", "以后再说", "暂不", "稍后", "稍后再说", "跳过", "知道了", "我知道了", "好", "好的", "确定", "不用了", "返回", "向上导航"
+  )
+  /**
+   * A model-chosen tap. [labels] are the own and descendant texts of the node Android will actually
+   * click (the nearest clickable ancestor), not only the label the model picked. Inside an open
+   * conversation a tap may only dismiss an overlay: FAQ/quick-reply chips there send text nobody
+   * confirmed, and their own text is just a question. Input, send, back and scroll remain available.
+   */
+  fun tapAllowed(labels: List<String>, publicComment: Boolean, hasDraft: Boolean, conversation: Boolean): Boolean {
+    val values = labels.map { it.trim() }.filter { it.isNotEmpty() }
+    if (values.any { blocked(it, publicComment) || draftSendControl(it, hasDraft) }) return false
+    return !conversation || (values.isNotEmpty() && values.all { NavigationPolicy.normalized(it) in dismissals })
+  }
 }

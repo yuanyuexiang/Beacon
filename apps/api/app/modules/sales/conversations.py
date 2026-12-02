@@ -320,6 +320,7 @@ def record_reply(
             },
         },
         op.username,
+        strict=True,
     )
     db.commit()
     return {"id": str(event.id)}

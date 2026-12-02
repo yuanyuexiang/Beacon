@@ -22,6 +22,12 @@ SOURCE = browser.photo_url(VIEWER)
 _buffer = BytesIO()
 Image.new("RGB", (32, 32), "white").save(_buffer, format="PNG")
 IMAGE = _buffer.getvalue()
+HUMAN_LINK = {
+    "place_id": "ChIJtest",
+    "version": "v1",
+    "reviewed_by": "tester",
+    "reviewed_at": "2026-10-10T00:00:00+00:00",
+}
 
 
 @pytest.fixture
@@ -296,7 +302,7 @@ def test_mismatch_finish_records_comparison_and_specific_reason(client, db, setu
 def test_confirmed_place_keeps_different_source_data_and_history(client, db, setup):
     lead = db.get(Lead, uuid.UUID(setup))
     original = (lead.name, lead.address, lead.postcode)
-    lead.raw = {"google_places_link": {"place_id": "ChIJtest", "reviewed_at": datetime.now(UTC).isoformat()}}
+    lead.raw = {"google_places_link": HUMAN_LINK}
     db.commit()
     for index in range(2):
         run, job = start_claim(client, setup)
@@ -328,10 +334,61 @@ def test_confirmed_place_does_not_require_old_address(client, db, setup):
     lead = db.get(Lead, uuid.UUID(setup))
     lead.address = None
     lead.postcode = None
-    lead.raw = {"google_places_link": {"place_id": "ChIJtest", "reviewed_at": datetime.now(UTC).isoformat()}}
+    lead.raw = {"google_places_link": HUMAN_LINK}
     db.commit()
     _, job = start_claim(client, setup)
     assert job["confirmed_place"]
+
+
+AI_LINK = {
+    "place_id": "ChIJwrongbranch",
+    "version": "v1",
+    "reviewed_by": "AI+官网证据",
+    "reviewed_at": datetime.now(UTC).isoformat(),
+    "method": "ai_evidence",
+}
+
+
+@pytest.mark.parametrize(
+    "link",
+    [AI_LINK, {k: v for k, v in AI_LINK.items() if k != "method"}],  # 含未带 method 的旧 AI 记录
+    ids=["ai", "legacy-ai"],
+)
+def test_ai_created_place_link_still_requires_identity_match(client, db, setup, link):
+    from app.modules.leads import website_review
+
+    assert not website_review.human_place_link(link)
+    assert website_review.human_place_link(HUMAN_LINK)
+    lead = db.get(Lead, uuid.UUID(setup))
+    lead.raw = {"google_places_link": link}
+    db.commit()
+    run, job = start_claim(client, setup)
+    # 仍按 place_id 打开 Maps，但执行器与服务端都不跳过名称／地址／邮编比对。
+    assert "ChIJwrongbranch" in run["maps_url"] and job["confirmed_place"] is False
+    wrong = upload(client, job, observed_name="College Bar", observed_address="1 Union St, Aberdeen AB11 5BU")
+    assert wrong.status_code == 400 and "不匹配" in wrong.json()["detail"]
+    assert db.scalar(select(MenuAsset)) is None
+    assert upload(client, job).status_code == 200  # 同一分店照常导入
+    finished = client.post(
+        f"/api/internal/maps-menu/{setup}/{run['id']}/finish",
+        headers=AUTH,
+        json={
+            "lease": job["lease"],
+            "capture_status": "downloaded",
+            "observed_name": "College Bar",
+            "observed_address": "9 Alford Place, Aberdeen AB10 1YD",
+        },
+    ).json()
+    assert "AI" in finished["source_notice"] and "比对" in finished["source_notice"]
+
+
+def test_ai_created_place_link_does_not_waive_address_requirement(client, db, setup):
+    lead = db.get(Lead, uuid.UUID(setup))
+    lead.address = None
+    lead.raw = {"google_places_link": AI_LINK}
+    db.commit()
+    response = client.post(f"/api/leads/{setup}/maps-menu")
+    assert response.status_code == 400 and "地址" in response.json()["detail"]
 
 
 @pytest.mark.parametrize(

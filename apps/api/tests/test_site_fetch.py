@@ -83,3 +83,27 @@ def test_long_retry_after_defers_without_hammering(monkeypatch):
 
     assert entity.site_fetch(httpx.MockTransport(respond))("https://restaurant.example/").status == 429
     assert len(calls) == 1
+
+
+def test_total_deadline_is_not_retried_as_transient(monkeypatch):
+    import types
+
+    monkeypatch.setattr(get_settings(), "fetch_ip_check", False)
+    monkeypatch.setattr(entity.time, "sleep", lambda _: None)
+    clock = {"now": 0.0}
+    monkeypatch.setattr(fetcher, "time", types.SimpleNamespace(monotonic=lambda: clock["now"]))
+    calls = []
+
+    class Drip(httpx.SyncByteStream):
+        def __iter__(self):
+            while True:
+                clock["now"] += 14  # 每块都在单次读取超时以内
+                yield b"<"
+
+    def respond(request):
+        calls.append(request)
+        return httpx.Response(200, headers={"content-type": "text/html"}, stream=Drip())
+
+    with pytest.raises(fetcher.FetchDeadlineExceeded, match="总时限"):
+        entity.site_fetch(httpx.MockTransport(respond))("https://restaurant.example/")
+    assert len(calls) == 1

@@ -1,4 +1,4 @@
-"""Channel-scoped identities, inbound conversations and approved social deliveries."""
+"""Meta API 历史数据（2026-12-02 停用）：账号、会话与发送记录只读保留，供时间线展示与人工结案。"""
 
 import uuid
 from datetime import datetime

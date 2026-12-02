@@ -9,7 +9,7 @@ from playwright.async_api import async_playwright, expect
 
 ID = "11111111-1111-4111-8111-111111111111"
 lead = {"id": ID, "name": "Vesper Restaurant", "source_key": "fsa:1", "website": "https://vesper.test", "screening_class": "candidate", "entity_status": "unknown"}
-rows = [{"id": "email", "channel": "email", "contact_ref": "info@vesper.test", "contact_source": "官网", "contact_usable": "unknown", "eligibility": "unknown"}, {"id": "phone", "channel": "phone", "contact_ref": "+441224702191", "contact_source": "官网", "contact_usable": "unknown", "eligibility": "unknown"}]
+rows = [{"id": "email", "channel": "email", "contact_ref": "info@vesper.test", "contact_source": "官网", "contact_usable": "unknown", "eligibility": "unknown"}, {"id": "phone", "channel": "phone", "contact_ref": "+441314960702", "contact_source": "官网", "contact_usable": "unknown", "eligibility": "unknown"}]
 role = "admin"
 errors, writes = [], []
 

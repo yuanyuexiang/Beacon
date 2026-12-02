@@ -50,7 +50,8 @@ def needed(lead: Lead, settings: policy.Policy) -> bool:
 def verify_website(db: Session, lead: Lead, place: google.Place, operator: Operator) -> bool:
     if not place.websiteUri:
         return False
-    return website_review.review(db, lead, place.websiteUri, operator, place.id) == "verified"
+    match = website_review.postcode_matches(lead.postcode, place.formattedAddress)
+    return website_review.review(db, lead, place.websiteUri, operator, place.id, match) == "verified"
 
 
 def review_one(
@@ -81,7 +82,9 @@ def review_one(
         for candidate in ((lead.raw or {}).get("source_sync") or {}).get("candidates", []):
             if not candidate.get("website"):
                 continue
-            status = website_review.review(db, lead, candidate["website"], operator, candidate["place_id"])
+            status = website_review.review(
+                db, lead, candidate["website"], operator, candidate["place_id"], candidate.get("postcode_match") is True
+            )
             if status == "changed":
                 return status
             reason = ((lead.raw or {}).get("website_research") or {}).get("reason", "")
@@ -111,7 +114,8 @@ def review_one(
                 if not place.websiteUri:
                     continue
                 # 即便和 Overture 相同也必须核验，不能把“值存在”当成可靠性。
-                status = website_review.review(db, lead, place.websiteUri, operator, place.id)
+                match = website_review.postcode_matches(lead.postcode, place.formattedAddress)
+                status = website_review.review(db, lead, place.websiteUri, operator, place.id, match)
                 if status == "changed":
                     return status
                 reason = ((lead.raw or {}).get("website_research") or {}).get("reason", "")

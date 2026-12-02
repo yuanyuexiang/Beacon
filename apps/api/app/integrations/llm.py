@@ -3,6 +3,7 @@ AnthropicProvider 用结构化输出转录菜单（文本或图片），结果�
 模型不得修改审批、准入或销售状态；不推断过敏原/成分/利润；每条观察都必须带位置。"""
 
 import base64
+import math
 import os
 from dataclasses import dataclass, field
 from typing import Any, Protocol
@@ -189,7 +190,7 @@ class AnthropicProvider:
         return self._call([{"type": "text", "text": "Transcribe this menu text:\n\n" + text[:60000]}], "text")
 
     def analyze_image(self, image: bytes, meta: dict) -> ProviderResult:
-        media = meta.get("media_type") or _sniff_media(image)
+        media = _sniff_media(image)  # 只按字节判定；HTTP/上传声明的类型可能是 octet-stream 或带参数
         if media == "application/pdf":
             block: dict = {
                 "type": "document",
@@ -207,6 +208,8 @@ class AnthropicProvider:
 
 
 def _sniff_media(b: bytes) -> str:
+    """按魔数判定发给模型的类型，不采信 HTTP/上传的 Content-Type。
+    PDF 规范允许文件头前有少量字节，故图片魔数之后再在前 1024 字节内找 %PDF-。"""
     if b.startswith(b"%PDF"):
         return "application/pdf"
     if b.startswith(b"\x89PNG"):
@@ -215,6 +218,10 @@ def _sniff_media(b: bytes) -> str:
         return "image/gif"
     if b[:4] == b"RIFF" and b[8:12] == b"WEBP":
         return "image/webp"
+    if b.startswith(b"\xff\xd8\xff"):
+        return "image/jpeg"
+    if b"%PDF-" in b[:1024]:
+        return "application/pdf"
     return "image/jpeg"
 
 
@@ -304,12 +311,18 @@ class DeepSeekProvider:
         return self._call([{"type": "text", "text": "Transcribe this menu text into json:\n\n" + text[:60000]}], "text")
 
     def analyze_image(self, image: bytes, meta: dict) -> ProviderResult:
-        media = meta.get("media_type") or _sniff_media(image)
+        media = _sniff_media(image)  # 只按字节判定；HTTP/上传声明的类型可能是 octet-stream 或带参数
         images: list[tuple[str, bytes]] = []
+        render_notes: list[str] = []
         if media == "application/pdf":
-            images = [("image/png", b) for b in _pdf_pages_png(image, max_pages=4)]
+            pages, render_notes = _pdf_pages(image, max_pages=4)
+            images = [("image/png", b) for b in pages]
             if not images:
-                return ProviderResult(engine="deepseek", engine_version=self.model, notes="PDF 无法渲染为图片")
+                return ProviderResult(
+                    engine="deepseek",
+                    engine_version=self.model,
+                    notes="；".join(["PDF 无法渲染为图片", *render_notes]),
+                )
         else:
             images = [(media, image)]
         content: list[Any] = [
@@ -319,21 +332,58 @@ class DeepSeekProvider:
         content.append(
             {"type": "text", "text": "Transcribe this menu into json and list visible layout/typography observations."}
         )
-        return self._call(content, "image")
+        result = self._call(content, "image")
+        if render_notes:
+            result.notes = "；".join([*render_notes, *([result.notes] if result.notes else [])])
+        return result
 
 
-def _pdf_pages_png(data: bytes, max_pages: int = 4, resolution: int = 110) -> list[bytes]:
+# 单页渲染像素上限（约 16 MP，RGB 约 48 MB）。PDF 可以用很小的文件声明巨大的 MediaBox，
+# 不设上限时按 110 dpi 渲染会占用数 GB 内存。超限先降分辨率；降到 MIN_RENDER_DPI 仍超限则跳过该页。
+MAX_RENDER_PIXELS = 16_000_000
+MIN_RENDER_DPI = 50
+
+
+def _render_dpi(width_pt: float, height_pt: float, resolution: float) -> float | None:
+    """按页面尺寸（点，1/72 英寸）返回不超过像素上限的渲染分辨率；无法安全渲染时返回 None。"""
+    w, h = abs(width_pt), abs(height_pt)
+    if not (math.isfinite(w) and math.isfinite(h)):
+        return None
+    pixels = (w * resolution / 72) * (h * resolution / 72)
+    if pixels <= MAX_RENDER_PIXELS:
+        return resolution
+    scaled = math.floor(resolution * math.sqrt(MAX_RENDER_PIXELS / pixels) * 10) / 10  # 向下取整，渲染尺寸会向上取整
+    return scaled if scaled >= MIN_RENDER_DPI else None
+
+
+def _pdf_pages(data: bytes, max_pages: int = 4, resolution: int = 110) -> tuple[list[bytes], list[str]]:
+    """渲染前若干页为 PNG，返回（图片，需人工核对的说明）。尺寸按 MediaBox 与 CropBox 中较大者估算。"""
     from io import BytesIO
 
     import pdfplumber
 
     out: list[bytes] = []
+    notes: list[str] = []
     with pdfplumber.open(BytesIO(data)) as pdf:
-        for page in pdf.pages[:max_pages]:
+        for number, page in enumerate(pdf.pages[:max_pages], start=1):
+            boxes = [page.mediabox, page.cropbox]
+            width = max(abs(float(b[2]) - float(b[0])) for b in boxes)
+            height = max(abs(float(b[3]) - float(b[1])) for b in boxes)
+            dpi = _render_dpi(width, height, resolution)
+            size = f"{width:.0f}×{height:.0f} pt"
+            if dpi is None:
+                notes.append(f"PDF 第 {number} 页尺寸异常（{size}），超过渲染像素上限，未渲染，需人工核对")
+                continue
+            if dpi < resolution:
+                notes.append(f"PDF 第 {number} 页尺寸较大（{size}），已降至 {dpi:.0f} dpi 渲染，需人工核对")
             buf = BytesIO()
-            page.to_image(resolution=resolution).original.save(buf, format="PNG")
+            page.to_image(resolution=dpi).original.save(buf, format="PNG")
             out.append(buf.getvalue())
-    return out
+    return out, notes
+
+
+def _pdf_pages_png(data: bytes, max_pages: int = 4, resolution: int = 110) -> list[bytes]:
+    return _pdf_pages(data, max_pages, resolution)[0]
 
 
 def get_provider() -> MenuProvider:

@@ -455,7 +455,7 @@ def record_event(
 ):
     _lead(db, lead_id)
     try:
-        ev, created = service.record_event(db, lead_id, body.model_dump(), op.username)
+        ev, created = service.record_event(db, lead_id, body.model_dump(), op.username, strict=True)
     except (service.SalesError, IntegrityError):
         db.rollback()
         raise HTTPException(409, "事件键冲突，请核对当前客户或重新生成事件键") from None

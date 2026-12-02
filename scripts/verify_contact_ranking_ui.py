@@ -35,7 +35,7 @@ async def handle(route):
     elif path in [f"/api/leads/{ID}/assets", f"/api/leads/{ID}/content"]:
         data = []
     elif path == f"/api/leads/{ID}/eligibility":
-        data = [{"id": "stored", "channel": "phone", "contact_ref": "+441224348534", "contact_source": "官网", "contact_usable": "unknown", "eligibility": "blocked", "recommendation": {"recommendation": "not_recommended", "owner": "媒体办公室", "purpose": "media", "reason": "只接收媒体事务，不适合本次业务联系"}}]
+        data = [{"id": "stored", "channel": "phone", "contact_ref": "+441314960348", "contact_source": "官网", "contact_usable": "unknown", "eligibility": "blocked", "recommendation": {"recommendation": "not_recommended", "owner": "媒体办公室", "purpose": "media", "reason": "只接收媒体事务，不适合本次业务联系"}}]
     elif path.endswith("/auto-research"):
         data = {"configured": False, "run": None}
     elif path.endswith("/maps-menu"):
@@ -44,11 +44,11 @@ async def handle(route):
         data = {"configured": False, "link": None}
     elif path.endswith("/contact-review"):
         assert method == "POST"
-        data = {"notice": "推荐只表示业务相关，渠道准入另行核对。", "website": {"url": "https://vesper.test", "pages": [{"url": "https://vesper.test", "ok": True}]}, "ai": {"status": mode, "reason": "AI 已按官网证据判断归属和用途" if mode == "completed" else "AI 暂不可用，候选已保留"}, "candidates": [candidate("+44800833551", "recommended", "business", "门店经营团队", "官网明确公布商务联络用途"), candidate("+441224348534", "not_recommended", "media", "媒体办公室", "只接收媒体事务"), candidate("+442079460123", "backup", "booking", "订位专线", "仅用于订位，可作为备选"), candidate("+447700900123", "recommended", "general", "门店", "该号码已抑制", True)]}
+        data = {"notice": "推荐只表示业务相关，渠道准入另行核对。", "website": {"url": "https://vesper.test", "pages": [{"url": "https://vesper.test", "ok": True}]}, "ai": {"status": mode, "reason": "AI 已按官网证据判断归属和用途" if mode == "completed" else "AI 暂不可用，候选已保留"}, "candidates": [candidate("+448081570551", "recommended", "business", "门店经营团队", "官网明确公布商务联络用途"), candidate("+441314960348", "not_recommended", "media", "媒体办公室", "只接收媒体事务"), candidate("+442079460123", "backup", "booking", "订位专线", "仅用于订位，可作为备选"), candidate("+447700900123", "recommended", "general", "门店", "该号码已抑制", True)]}
     elif path.endswith("/contacts"):
         body = route.request.post_data_json
-        assert [c["contact_ref"] for c in body["items"]] == ["+44800833551"]
-        recorded.append("+44800833551")
+        assert [c["contact_ref"] for c in body["items"]] == ["+448081570551"]
+        recorded.append("+448081570551")
         data = {"created": 1, "skipped": 0}
     else:
         errors.append(path)
@@ -67,11 +67,11 @@ async def main():
         await expect(page.get_by_text("不推荐", exact=True)).to_be_visible()
         await page.get_by_role("button", name="查找联系方式", exact=True).click()
         modal = page.get_by_role("dialog", name="联系方式 · AI 推荐")
-        await expect(modal.get_by_role("link", name="+44800833551", exact=True)).to_be_visible()
-        await expect(modal.get_by_role("link", name="+441224348534", exact=True)).to_have_count(0)
+        await expect(modal.get_by_role("link", name="+448081570551", exact=True)).to_be_visible()
+        await expect(modal.get_by_role("link", name="+441314960348", exact=True)).to_have_count(0)
         await expect(modal.get_by_role("button", name="记录所选 1 项", exact=True)).to_be_enabled()
         await modal.get_by_role("button", name="查看全部候选（4）", exact=True).click()
-        await expect(modal.get_by_role("link", name="+441224348534", exact=True)).to_be_visible()
+        await expect(modal.get_by_role("link", name="+441314960348", exact=True)).to_be_visible()
         await expect(modal.get_by_text("订位专线", exact=False).first).to_be_visible()
         await modal.locator(".ant-table-row-expand-icon").first.click()
         await expect(modal.get_by_text("Vesper Restaurant · 门店经营团队 · business", exact=True)).to_be_visible()
@@ -84,7 +84,7 @@ async def main():
         await expect(modal.get_by_text("AI 暂不可用，候选已保留", exact=True)).to_be_visible()
         await expect(modal.get_by_role("button", name="记录所选 0 项", exact=True)).to_be_disabled()
         await modal.get_by_role("button", name="查看全部候选（4）", exact=True).click()
-        await expect(modal.get_by_role("link", name="+441224348534", exact=True)).to_be_visible()
+        await expect(modal.get_by_role("link", name="+441314960348", exact=True)).to_be_visible()
         role = "viewer"
         await page.reload()
         await expect(page.get_by_role("button", name="查找联系方式", exact=True)).to_be_disabled()

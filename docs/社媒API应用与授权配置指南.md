@@ -1,5 +1,7 @@
 # 社媒 API 应用与授权配置指南
 
+> **已停用（2026-12-02）**：调研确认无法通过 Meta API 主动触达客户，Meta API 方式及 `services/meta` 已删除，FB／INS 等社媒统一通过手机执行或人工执行。本文仅作历史参考，见 [决策记录](../plan/decisions.md)。
+
 核对日期：2026-10-23。适用项目：Beacon。范围：Facebook（FB）、Instagram（INS）、TikTok（TK）、LinkedIn（LIN）。
 
 本文说明如何准备账号、创建开发者应用、取得凭据及连接 Beacon。服务部署与维护另见[社媒渠道服务](社媒渠道服务.md)，选型依据见[社媒开发指南](../plan/social-channel-integration.md)。

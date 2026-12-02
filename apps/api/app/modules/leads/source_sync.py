@@ -68,7 +68,15 @@ def sync_one(db: Session, lead: Lead, op: Operator, workflow_id: str) -> None:
     saved = []
     for candidate in candidates[:2]:
         place = candidate if linked else client.enrichment_details(candidate.id)
-        saved.append({"place_id": place.id, "website": place.websiteUri, "phone": place.internationalPhoneNumber})
+        saved.append(
+            {
+                "place_id": place.id,
+                "website": place.websiteUri,
+                "phone": place.internationalPhoneNumber,
+                # 只保存比对结论，不保存 Google 地址。
+                "postcode_match": website_review.postcode_matches(lead.postcode, place.formattedAddress),
+            }
+        )
     current = google_places._lead(db, lead.id, lock=True)
     if google_places._fingerprint(current) != fingerprint:
         raise google.PlacesError("门店资料已变化，请重新同步", 409)
