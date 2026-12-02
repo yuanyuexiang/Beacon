@@ -9,12 +9,15 @@ from sqlalchemy import select
 from app.modules.mobile.models import Device, Execution
 from app.modules.sales import service
 from app.modules.sales.models import ManualTask
+from tests.test_channel_conditions import review
 from tests.test_sales import _elig, _ready
 
 
 def setup(client, db):
     lead, _, content = _ready(client, db)
     e = _elig(client, lead, channel="whatsapp", contact_ref="+447700900123").json()
+    reviewed = client.post(f"/api/leads/{lead}/contacts/{e['id']}/conditions", json=review("whatsapp"))
+    assert reviewed.status_code == 200, reviewed.text
     t = client.post(f"/api/leads/{lead}/tasks", json={"eligibility_id": e["id"], "content_id": content["id"]})
     assert t.status_code == 201, t.text
     code = client.post("/api/mobile/pairing").json()["code"]

@@ -5,6 +5,7 @@ import uuid
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
+import pytest
 from sqlalchemy import select
 
 from app.modules.content.models import ContentPiece
@@ -127,19 +128,33 @@ def test_refetched_menu_invalidates_existing_content(client, db):
     assert not ok and "重新获取" in (why or "")
 
 
-def test_whatsapp_requires_recorded_consent_even_after_recipient_confirmation(client, db, monkeypatch):
-    draft, calls = setup(client, db, monkeypatch, mode="manual")
+@pytest.mark.parametrize("channel", ["whatsapp", "phone"])
+@pytest.mark.parametrize("conditions", [None, {}])
+def test_legacy_allowed_contact_requires_channel_evidence(client, db, monkeypatch, channel, conditions):
+    draft, _ = setup(client, db, monkeypatch, mode="manual")
     contact = db.get(ChannelEligibility, draft["eligibility_id"])
-    contact.channel = Channel.whatsapp
+    contact.channel = Channel(channel)
     contact.contact_ref = "+447700900123"
-    contact.eligibility = Eligibility.unknown
-    db.get(Preparation, draft["id"]).channel = "whatsapp"
+    contact.eligibility = Eligibility.allowed
+    contact.conditions = conditions
+    db.get(Preparation, draft["id"]).channel = channel
     db.commit()
     base = f"/api/communication/drafts/{draft['id']}"
     preview = client.post(base + "/preview").json()
-    assert preview["issues"]
+    assert "尚未记录本渠道的联系依据" in str(preview["issues"])
     result = client.post(base + "/confirm", json={"preview_hash": preview["preview_hash"], "confirmed": True})
     assert result.status_code == 409
+    lead = draft["lead_id"]
+    task = client.post(
+        f"/api/leads/{lead}/tasks",
+        json={
+            "eligibility_id": draft["eligibility_id"],
+            "content_id": draft["content_id"],
+        },
+    )
+    assert task.status_code == 409 and "尚未记录本渠道的联系依据" in task.json()["detail"]
+    client.patch(f"/api/leads/{lead}", json={"screening_class": "candidate"})
+    assert client.get("/api/batches/b1/summary").json()["counts"]["E"] == 0
     assert not db.scalar(select(ManualTask.id))
 
 
@@ -162,7 +177,18 @@ def test_new_batch_does_not_inherit_previous_outreach(client, db):
     assert client.get("/api/batches/b1/summary").json()["counts"]["S"] == 1
     create_batch(client, "later")
     upload(client, "later", "fhrsid,name\n1,Test Restaurant\n")
-    assert client.get("/api/batches/later/summary").json()["counts"]["S"] == 0
+    for key, payload in [
+        ("linked", {"task_id": task.json()["id"], "intent": "positive"}),
+        ("by-contact", {"eligibility_id": contact["id"], "intent": "quote"}),
+    ]:
+        reply = client.post(
+            f"/api/leads/{lead}/events",
+            json={"event_key": key, "kind": "reply", "channel": "email", "payload": payload},
+        )
+        assert reply.status_code == 200, reply.text
+    for batch, expected in [("b1", 1), ("later", 0)]:
+        counts = client.get(f"/api/batches/{batch}/summary").json()["counts"]
+        assert [counts[key] for key in "SRPQ"] == [expected] * 4
 
 
 def test_gmail_request_never_received_is_settled_as_unsent(client, db, monkeypatch):
@@ -183,7 +209,7 @@ def test_gmail_request_never_received_is_settled_as_unsent(client, db, monkeypat
     assert gmail_service.reconcile(db, delivery)["status"] == "failed"
 
 
-def _legacy_delivery(client, db, monkeypatch, status="unknown"):
+def _legacy_delivery(client, db, monkeypatch, status="unknown", facebook=False):
     draft, _ = setup(client, db, monkeypatch, mode="manual")
     base = f"/api/communication/drafts/{draft['id']}"
     preview = client.post(base + "/preview").json()
@@ -216,6 +242,10 @@ def _legacy_delivery(client, db, monkeypatch, status="unknown"):
     db.add(delivery)
     task = db.get(ManualTask, task_id)
     task.execution_mode = "social"
+    if facebook:
+        contact = db.get(ChannelEligibility, task.eligibility_id)
+        task.channel = contact.channel = Channel.facebook
+        contact.contact_ref = "https://www.facebook.com/example"
     db.commit()
     return delivery, task
 
@@ -231,6 +261,28 @@ def test_legacy_social_unknown_is_settled_only_by_admin_with_evidence(client, db
     assert client.post(url, json=body).status_code == 409
     db.refresh(task)
     assert task.status in (TaskStatus.pending, TaskStatus.opened)
+    assert task.execution_mode == "manual"
+    assert client.post(f"/api/communication/tasks/{task.id}/manual-open").status_code == 200
+
+
+def test_legacy_social_unsent_can_continue_on_phone_without_losing_history(client, db, monkeypatch):
+    delivery, task = _legacy_delivery(client, db, monkeypatch, facebook=True)
+    url = f"/api/outreach/legacy/deliveries/{delivery.id}/resolve"
+    body = {"status": "not_sent", "reason": "已在 Facebook 收件箱核对，没有这条消息", "confirmed": True}
+    assert client.patch(f"/api/communication/tasks/{task.id}", json={"execution_mode": "mobile"}).status_code == 409
+    response = client.post(url, json={**body, "next_mode": "mobile"})
+    assert response.status_code == 200, response.text
+    db.refresh(task)
+    assert task.execution_mode == "mobile" and task.status == TaskStatus.pending
+    data = client.get(f"/api/communication/conversations/{task.lead_id}").json()
+    message = next(
+        message
+        for conversation in data["items"]
+        for message in conversation["messages"]
+        if message.get("task_id") == str(task.id)
+    )
+    assert message["status"] == "pending" and message["source"] == "mobile"
+    assert message["deliveries"][0]["status"] == "failed"
 
 
 def test_meta_execution_mode_is_rejected_and_migration_retires_unsent_deliveries(client, db, monkeypatch):

@@ -4,6 +4,7 @@ import pytest
 
 from app.modules.mobile.channels import destination
 from app.modules.sales.models import Event, ManualTask, TaskStatus
+from tests.test_channel_conditions import review
 from tests.test_mobile import enqueue, setup
 from tests.test_sales import _elig
 
@@ -193,16 +194,19 @@ def test_installed_platform_uses_current_app_account_without_manual_name(client,
     e.contact_ref = contact
     t.channel = Channel(platform)
     db.commit()
-    p = client.post(
-        f"/api/mobile/tasks/{tid}/preview", json={"device_id": device["device_id"], "preview_hash": "0" * 64}
-    )
+    url = f"/api/mobile/tasks/{tid}/preview"
+    request = {"device_id": device["device_id"], "preview_hash": "0" * 64}
+    if platform == "whatsapp":
+        blocked = client.post(url, json=request)
+        assert blocked.status_code == 409 and "尚未记录本渠道的联系依据" in blocked.json()["detail"]
+        reviewed = client.post(f"/api/leads/{t.lead_id}/contacts/{e.id}/conditions", json=review(platform))
+        assert reviewed.status_code == 200, reviewed.text
+    p = client.post(url, json=request)
     assert p.status_code == 200, p.text
     assert p.json()["payload"]["sender_mode"] == "current_app"
     assert p.json()["payload"]["sender"] == f"{label} 当前登录账号"
     heartbeat["installed"] = []
     assert client.post("/api/mobile/device/heartbeat", headers=headers, json=heartbeat).status_code == 200
-    missing = client.post(
-        f"/api/mobile/tasks/{tid}/preview", json={"device_id": device["device_id"], "preview_hash": "0" * 64}
-    )
+    missing = client.post(url, json=request)
     assert missing.status_code == 409
     assert f"手机尚未检测到 {label}" in missing.json()["detail"]

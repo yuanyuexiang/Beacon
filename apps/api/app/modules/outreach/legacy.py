@@ -14,6 +14,7 @@ from app.core.auth import current_operator
 from app.core.db import get_db
 from app.core.models import Operator
 from app.modules.outreach.models import OutreachDelivery
+from app.modules.sales import service, workbench
 from app.modules.sales.models import ManualTask, TaskStatus
 
 # 沿用原社媒发送锁，避免与历史流程的残留请求交错。
@@ -57,9 +58,12 @@ class Resolve(BaseModel):
     message_id: str | None = Field(default=None, max_length=256)
     reason: str = Field(min_length=10, max_length=1000)
     confirmed: Literal[True]
+    next_mode: Literal["manual", "mobile"] | None = None
 
     @model_validator(mode="after")
     def evidence(self):
+        if self.status == "sent" and self.next_mode is not None:
+            raise ValueError("只有确认未发出的任务可以切换执行方式")
         if self.status == "sent" and not self.sent_at:
             raise ValueError("确认已发送时须提供平台上的实际发送时间")
         if self.sent_at and self.sent_at > datetime.now(UTC):
@@ -78,12 +82,18 @@ def resolve(did: uuid.UUID, body: Resolve, db: Session = Depends(get_db), op: Op
     task = db.get(ManualTask, d.task_id)
     if task is None:
         raise HTTPException(404, "对应任务不存在")
+    workbench.lead_or_404(db, task.lead_id, lock=True)
+    db.refresh(task, with_for_update=True)
     if body.status == "sent":
         d.status, d.sent_at, d.platform_message_id = "sent", body.sent_at, body.message_id
         d.last_error, d.approval_token = None, None
         task.status, task.sent_at, task.sent_recorded_at = TaskStatus.sent_social, body.sent_at, datetime.now(UTC)
         task.sent_by = d.approved_by or op.username
     else:
+        if task.execution_mode == "social" and task.status in service.OPEN_STATUSES:
+            mode = body.next_mode or "manual"
+            workbench.check_mode(task.channel.value, mode)
+            task.execution_mode = mode
         d.status, d.last_error, d.approval_token = "failed", "管理员核对确认未发出（Meta API 已停用）", None
     audit.record(
         db,
@@ -91,7 +101,12 @@ def resolve(did: uuid.UUID, body: Resolve, db: Session = Depends(get_db), op: Op
         "resolve_legacy_social",
         "outreach_delivery",
         d.id,
-        after={"status": body.status, "message_id": body.message_id, "evidence": body.reason},
+        after={
+            "status": body.status,
+            "message_id": body.message_id,
+            "evidence": body.reason,
+            "execution_mode": task.execution_mode,
+        },
     )
     db.commit()
     return public(d)

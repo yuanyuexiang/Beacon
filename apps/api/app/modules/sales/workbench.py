@@ -401,7 +401,7 @@ def assess(
             lead = db.get(Lead, draft.lead_id)
             auto = admission.public(db, lead, elig) if lead else None
             blockers.append((auto or {}).get("reason") or "渠道准入尚未允许，请运行 AI 自动准入或补充证据")
-        if elig.conditions and not relaxed_recipient:
+        if not relaxed_recipient and channel_conditions.requires_record(elig.channel.value, elig.conditions):
             blockers.extend(channel_conditions.missing(elig.channel.value, elig.conditions))
             if piece:
                 blockers.extend(channel_conditions.content_missing(elig.conditions, str(piece.id), piece.content_hash))

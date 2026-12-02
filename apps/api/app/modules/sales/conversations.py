@@ -17,7 +17,7 @@ from app.modules.gmail.models import EmailDelivery
 from app.modules.mobile.models import Execution
 from app.modules.outreach.models import Conversation, OutreachDelivery
 from app.modules.sales import service, workbench
-from app.modules.sales.models import ChannelEligibility, Event, EventKind
+from app.modules.sales.models import ChannelEligibility, Event, EventKind, TaskStatus
 from app.modules.sales.preparation import ConversationRead
 
 router = APIRouter(prefix="/communication", tags=["communication"])
@@ -111,14 +111,16 @@ def project(db: Session, lead_id: uuid.UUID, operator: str, *, include_deleted: 
         piece = pieces.get(str(task.content_id))
         contact_key = str(task.eligibility_id) if str(task.eligibility_id) in rows else "unlinked"
         records = sorted(deliveries.get(key, []), key=lambda d: d["at"])
-        latest = records[-1] if records else None
+        social = social_rows.get(key)
+        active_social = bool(social and (task.execution_mode == "social" or task.status == TaskStatus.sent_social))
+        latest = next((record for record in reversed(records) if record["source"] != "meta" or active_social), None)
         # Provider payloads are immutable sending snapshots; use them when available.
         body, subject = piece.body_text if piece else "", (piece.spec or {}).get("subject", "") if piece else ""
         email = email_rows.get(key)
         if email:
             body, subject = email.payload.get("body", body), email.payload.get("subject", subject)
-        if key in social_rows:
-            body = social_rows[key].payload.get("text", body)
+        if social and active_social:
+            body = social.payload.get("text", body)
         if key in phone_rows:
             body = phone_rows[key].snapshot.get("body", body)
         rows[contact_key]["messages"].append(

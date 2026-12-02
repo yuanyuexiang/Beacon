@@ -13,6 +13,7 @@ from sqlalchemy.orm import Session
 from app.modules.content.models import ContentPiece, ContentStatus
 from app.modules.leads.models import Batch, BatchLead, Lead, ScreeningClass
 from app.modules.menus.models import FetchStatus, MenuAnalysis, MenuAsset
+from app.modules.sales import channel_conditions
 from app.modules.sales.models import (
     ChannelEligibility,
     CostEntry,
@@ -26,6 +27,7 @@ from app.modules.sales.models import (
 )
 
 POSITIVE_INTENTS = {"positive", "quote"}
+SENT_STATUSES = {TaskStatus.sent_manual, TaskStatus.sent_email, TaskStatus.sent_social}
 
 
 def _ratio(n: int, d: int) -> dict:
@@ -51,6 +53,53 @@ def _latest_reviewed_confirmed(db: Session, asset_ids: list[uuid.UUID]) -> set[u
         ):
             out.add(aid)
     return out
+
+
+def _sent_task_batches(db: Session, lead_id: uuid.UUID, tasks: list[ManualTask]) -> dict[str, uuid.UUID | None]:
+    # Older tasks without a recorded source only count when one batch can own them.
+    memberships = (
+        list(db.execute(select(Batch.id, Batch.created_at).join(BatchLead).where(BatchLead.lead_id == lead_id)))
+        if any(task.source_batch_id is None for task in tasks)
+        else []
+    )
+    result = {}
+    for task in tasks:
+        source = task.source_batch_id
+        if source is None:
+            possible = [batch_id for batch_id, created_at in memberships if created_at <= task.created_at]
+            source = possible[0] if len(possible) == 1 else None
+        result[str(task.id)] = source
+    return result
+
+
+def _reply_batch(
+    event: Event,
+    sent: list[ManualTask],
+    sources: dict[str, uuid.UUID | None],
+    contacts: dict[uuid.UUID, ChannelEligibility],
+) -> uuid.UUID | None:
+    payload = event.payload or {}
+    if task_id := payload.get("task_id"):
+        return sources.get(str(task_id))
+
+    reply_at = event.occurred_at or event.recorded_at
+    prior = [task for task in sent if (task.sent_at or task.created_at) <= reply_at]
+    if contact_id := payload.get("eligibility_id"):
+        prior = [task for task in prior if str(task.eligibility_id) == str(contact_id)]
+    elif contact_ref := payload.get("contact_ref"):
+        prior = [
+            task
+            for task in prior
+            if (event.channel is None or task.channel == event.channel)
+            and task.eligibility_id in contacts
+            and contacts[task.eligibility_id].contact_ref == contact_ref
+        ]
+    else:
+        # Preserve unambiguous replies through a different channel for historical events.
+        same_channel = [task for task in prior if task.channel == event.channel]
+        prior = same_channel or prior
+    candidates = {sources[str(task.id)] for task in prior}
+    return next(iter(candidates)) if len(candidates) == 1 else None
 
 
 def per_lead_rows(db: Session, batch: Batch) -> list[dict]:
@@ -80,19 +129,23 @@ def per_lead_rows(db: Session, batch: Batch) -> list[dict]:
             if e.eligibility == Eligibility.allowed
             and e.contact_usable != "invalid"
             and not (e.review_due_at and e.review_due_at < checked_at)
+            and (
+                e.channel.value not in channel_conditions.STRICT_CHANNELS
+                or not channel_conditions.missing(e.channel.value, e.conditions, checked_at)
+            )
         ]
-        # 只统计属于本名单的触达：明确来源为本名单，或未记录来源且发生在名单建立之后。
-        tasks = [
-            t
-            for t in db.scalars(select(ManualTask).where(ManualTask.lead_id == lead.id)).all()
-            if t.source_batch_id == batch.id or (t.source_batch_id is None and t.created_at >= batch.created_at)
+        sent = list(
+            db.scalars(select(ManualTask).where(ManualTask.lead_id == lead.id, ManualTask.status.in_(SENT_STATUSES)))
+        )
+        sources = _sent_task_batches(db, lead.id, sent)
+        tasks = [task for task in sent if sources[str(task.id)] == batch.id]
+        events = db.scalars(select(Event).where(Event.lead_id == lead.id)).all()
+        contacts = {contact.id: contact for contact in eligs}
+        replies = [
+            event
+            for event in events
+            if event.kind == EventKind.reply and _reply_batch(event, sent, sources, contacts) == batch.id
         ]
-        events = [
-            e
-            for e in db.scalars(select(Event).where(Event.lead_id == lead.id)).all()
-            if e.recorded_at >= batch.created_at or e.kind in (EventKind.reject, EventKind.unsubscribe)
-        ]
-        replies = [e for e in events if e.kind == EventKind.reply]
         intents = {str((e.payload or {}).get("intent") or "unknown") for e in replies}
         approved = (
             db.scalar(
@@ -122,18 +175,8 @@ def per_lead_rows(db: Session, batch: Batch) -> list[dict]:
                 and lead.screening_class == ScreeningClass.candidate
                 and bool(allowed)
                 and not suppressed,
-                "sent": any(
-                    t.status in (TaskStatus.sent_manual, TaskStatus.sent_email, TaskStatus.sent_social) for t in tasks
-                ),
-                "sent_channels": ",".join(
-                    sorted(
-                        {
-                            t.channel.value
-                            for t in tasks
-                            if t.status in (TaskStatus.sent_manual, TaskStatus.sent_email, TaskStatus.sent_social)
-                        }
-                    )
-                ),
+                "sent": bool(tasks),
+                "sent_channels": ",".join(sorted({task.channel.value for task in tasks})),
                 "replied": bool(replies),
                 "reply_channels": ",".join(sorted({e.channel.value for e in replies if e.channel})),
                 "positive": bool(intents & POSITIVE_INTENTS),

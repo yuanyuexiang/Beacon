@@ -18,6 +18,7 @@ import ConversationTimeline from "@/components/ConversationTimeline";
 import MobileReplies from "@/components/MobileReplies";
 import { MobileTask } from "@/components/MobileChannel";
 import GmailOutreach from "@/components/GmailOutreach";
+import LegacyMetaResolution from "@/components/LegacyMetaResolution";
 import ChannelConditions from "@/components/ChannelConditions";
 
 type Customer = { id:string; name:string; postcode:string|null; progress:Progress; last_message?:string; last_at?:string; unread?:number; assigned_to?:string };
@@ -104,6 +105,21 @@ function TasksInner() {
     const item=r.items[0];if(item.error) throw new Error(item.error);
     if(item.draft && request===generation.current) setDrafts(old => ({...old,[target]:item.draft!}));
   };
+  const apiMessage = apiTask ? conversation?.messages.find(message => message.task_id === apiTask.id) : undefined;
+  const legacyDelivery = apiMessage?.deliveries.find(delivery => delivery.source === "meta");
+  const awaitingLegacyResult = !!legacyDelivery && ["sending", "unknown"].includes(legacyDelivery.status);
+  const activeApiTask = apiTask && (context?.tasks.find(task => task.id === apiTask.id) ?? apiTask);
+  const legacyCanSwitch = activeApiTask?.execution_mode === "social" &&
+    ["pending", "opened", "paused"].includes(activeApiTask.status);
+  const legacySupportsPhone = !!activeApiTask && !!mobilePlatform(activeApiTask.channel,
+    context?.contacts.find(contact => contact.id === activeApiTask.eligibility_id)?.contact_ref);
+
+  const switchLegacyMode = (mode: "manual" | "mobile") => act(async () => {
+    if (!activeApiTask) return;
+    await api(`/api/communication/tasks/${activeApiTask.id}`, json({ execution_mode: mode }, "PATCH"));
+    setApiTask(undefined);
+    setNotice(mode === "mobile" ? "已切换为手机执行，请选择设备并重新确认。" : "已切换为人工执行。");
+  });
   const taskActions=(m:ConversationMessage) => {
     const task=context?.tasks.find(t => t.id===m.task_id);if(!task || !context) return null;
     const contact=context.contacts.find(c => c.id===task.eligibility_id);
@@ -174,8 +190,28 @@ function TasksInner() {
       {manual && <><Alert type="info" showIcon message="复制已审批文案，到平台人工发送；实际发送后再回填时间。" /><Typography.Paragraph style={{ whiteSpace: "pre-wrap", marginTop: 16 }}>{manual.text}</Typography.Paragraph><Space><Button disabled={busy} onClick={() => act(async () => { const fresh = await api<ManualPreview>(`/api/communication/tasks/${manual.task_id}/manual-open`, { method: "POST" }); setManual(fresh); await navigator.clipboard.writeText(fresh.text); setNotice("已复制已审批文案，尚未记录为发送"); })}>复制已审批文案</Button>{manual.url && <a href={manual.url} target="_blank" rel="noreferrer">打开 {channelLabel(manual.channel)} 联系入口 ↗</a>}</Space>
         <Form form={sentForm} layout="vertical" disabled={!canWrite || busy} style={{ marginTop: 20 }} onFinish={(v) => act(async () => { if (!confirmed) throw new Error("请先确认已经在平台实际发送"); await api(`/api/tasks/${manual.task_id}/sent`, json({ sent_at: v.sent_at.toISOString(), notes: v.notes })); setManual(undefined); setNotice("已记录人工发送，客户进展已更新"); })}><Form.Item name="sent_at" label="实际发送时间" rules={[{ required: true }]}><DatePicker showTime /></Form.Item><Form.Item name="notes" label="发送备注"><Input.TextArea maxLength={1500} /></Form.Item><Checkbox checked={confirmed} onChange={(e) => setConfirmed(e.target.checked)}>我已在平台实际发送，并核对收件人和内容</Checkbox><Button type="primary" htmlType="submit" disabled={!confirmed} loading={busy} style={{ marginLeft: 12 }}>记录已人工发送</Button></Form></>}
     </Modal>
-    <Drawer title="接口预览与发送记录" width={1000} open={!!apiTask} onClose={() => setApiTask(undefined)} destroyOnHidden>
-      {apiTask?.channel === "email" ? <GmailOutreach tasks={[apiTask]} name={((id:string) => context?.lead.id===id ? context.lead.name : id)} onChanged={refresh} focusTaskId={apiTask.id} /> : apiTask && <Alert type="info" showIcon message="Meta API 已停用" description="社媒请改用手机执行或人工执行。若这条历史社媒发送的结果仍待核对，请由管理员在平台核对后结案，系统不会自动重发。" />}
+    <Drawer title={apiTask?.execution_mode === "social" ? "Meta 历史发送记录" : "接口预览与发送记录"} width={1000} open={!!apiTask} onClose={() => setApiTask(undefined)} destroyOnHidden>
+      {apiTask?.execution_mode === "gmail" ?
+        <GmailOutreach tasks={[apiTask]} name={(id:string) => context?.lead.id===id ? context.lead.name : id}
+          onChanged={refresh} focusTaskId={apiTask.id} />
+      : apiTask && <>
+        <Alert type="info" showIcon message="Meta API 已停用" description={awaitingLegacyResult
+          ? "管理员在原平台核对后填写结果。确认未发出后，可选择后续执行方式。"
+          : "历史记录仍可查看，待处理任务可改用手机或人工执行。"} />
+        {awaitingLegacyResult && legacyDelivery && me?.role === "admin" &&
+          <LegacyMetaResolution key={legacyDelivery.id} deliveryId={legacyDelivery.id}
+            canSwitch={legacyCanSwitch} supportsPhone={legacySupportsPhone} onResolved={async () => {
+              setApiTask(undefined);
+              setNotice("历史发送结果已核对，请在当前会话查看任务。");
+              await refresh();
+            }} />}
+        {!awaitingLegacyResult && legacyCanSwitch && canWrite && legacyDelivery?.status !== "sent" &&
+          <Space wrap style={{ marginTop: 16 }}>
+            {error && <Alert type="error" showIcon message={error} />}
+            <Button disabled={busy} onClick={() => void switchLegacyMode("manual")}>改为人工执行</Button>
+            {legacySupportsPhone && <Button disabled={busy} onClick={() => void switchLegacyMode("mobile")}>改为手机执行</Button>}
+          </Space>}
+      </>}
     </Drawer>
     <Modal title="抑制名单" open={!!suppression} onCancel={() => setSuppression(null)} footer={null} width={850}><Table rowKey="id" dataSource={suppression || []} columns={[{ title: "客户", dataIndex: "lead_id" }, { title: "联系值", dataIndex: "contact_ref" }, { title: "原因", dataIndex: "reason" }, { title: "时间", dataIndex: "created_at" }]} /></Modal>
     <style>{`

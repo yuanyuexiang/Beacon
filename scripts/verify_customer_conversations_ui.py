@@ -48,6 +48,28 @@ async def main():
             "deliveries": [],
         },
     ]
+    legacy_task = {
+        "id": "legacy-meta-task",
+        "lead_id": f.ID,
+        "channel": "facebook",
+        "eligibility_id": "facebook1",
+        "execution_mode": "social",
+        "status": "pending",
+    }
+    legacy_delivery = {"id": "legacy-meta-delivery", "source": "meta", "status": "unknown"}
+    legacy_message = {
+        "id": "legacy-meta-message",
+        "task_id": legacy_task["id"],
+        "direction": "outbound",
+        "channel": "facebook",
+        "at": "2026-11-10T08:00:00Z",
+        "arrived_at": "2026-11-10T08:00:00Z",
+        "body": "Historical Facebook message",
+        "status": "unknown",
+        "source": "social",
+        "deliveries": [legacy_delivery],
+    }
+    messages["facebook1"].append(legacy_message)
     saved_identity = {"sender_identity":"tom\nCEO\nrick", "opt_out_text":"Please let me know if you would prefer not to hear from us again."}
     archived = set()
     for message in messages["email1"]:
@@ -58,7 +80,7 @@ async def main():
 
     def context():
         c = f.context()
-        c.update(contacts=contacts, tasks=[], drafts=[], contents=[])
+        c.update(contacts=contacts, tasks=[legacy_task], drafts=[], contents=[])
         c["lead"]["name"] = "Test Cafe"
         c["progress"] = {"status": "waiting_reply"}
         return c
@@ -134,6 +156,12 @@ async def main():
             value = {"items": []}
         elif path == f"/api/communication/leads/{f.ID}":
             value = context()
+        elif path == "/api/outreach/legacy/deliveries/legacy-meta-delivery/resolve":
+            assert method == "POST"
+            legacy_task["execution_mode"] = body["next_mode"]
+            legacy_message.update(status="pending", source=body["next_mode"])
+            legacy_delivery["status"] = "failed"
+            value = legacy_delivery
         elif path == f"/api/communication/conversations/{f.ID}":
             value = {
                 "items": [
@@ -361,6 +389,19 @@ async def main():
         await page.get_by_text(
             "Facebook · https://facebook.com/testcafe", exact=True
         ).click()
+        legacy = page.locator(".conversation-message").filter(has_text="Historical Facebook message")
+        await legacy.get_by_text("执行详情／截图", exact=True).click()
+        await legacy.get_by_role("button", name="查看发送进度", exact=True).click()
+        drawer = page.get_by_role("dialog")
+        await drawer.get_by_role("radio", name="未发出", exact=True).check()
+        await drawer.get_by_role("radio", name="手机执行", exact=True).check()
+        await drawer.get_by_role("textbox", name="核对依据").fill("已在 Facebook 会话核对，未发现这条消息。")
+        await drawer.get_by_role("checkbox", name="我已在原平台核对实际发送结果").check()
+        await drawer.get_by_role("button", name="保存核对结果", exact=True).click()
+        await expect(page.get_by_text("历史发送结果已核对，请在当前会话查看任务。", exact=True)).to_be_visible()
+        await expect(drawer).to_be_hidden()
+        await expect(legacy.get_by_role("button", name="查看发送进度", exact=True)).to_have_count(0)
+        await expect(legacy.get_by_role("button", name="手机执行／查看结果", exact=True)).to_be_visible()
         await page.get_by_role("button", name="写消息／继续草稿").click()
         await expect(page.get_by_role("radio", name="手机触达")).to_be_checked()
         await page.get_by_role("radio", name="人工触达").click()
@@ -420,6 +461,10 @@ async def main():
         assert not archived
         assert not errors, errors
         assert len([x for x in writes if x[0].endswith("/confirm")]) == 1
+        assert [body for path, body in writes if path.endswith("/resolve")] == [{
+            "status": "not_sent", "next_mode": "mobile", "confirmed": True,
+            "reason": "已在 Facebook 会话核对，未发现这条消息。",
+        }]
         assert all(not path.endswith("/send") for path, _ in writes)
         await browser.close()
     print(

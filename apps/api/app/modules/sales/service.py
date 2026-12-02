@@ -117,7 +117,7 @@ def check_can_contact(
     confirmed_recipient = elig.channel.value not in channel_conditions.STRICT_CHANNELS and recipient_confirmed(
         db, elig, content
     )
-    if elig.conditions and not confirmed_recipient:
+    if not confirmed_recipient and channel_conditions.requires_record(elig.channel.value, elig.conditions):
         gaps = channel_conditions.missing(elig.channel.value, elig.conditions)
         gaps += channel_conditions.content_missing(elig.conditions, str(content.id), content.content_hash)
         if gaps:

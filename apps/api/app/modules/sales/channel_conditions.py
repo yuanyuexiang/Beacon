@@ -86,6 +86,10 @@ class Review(BaseModel):
     confirmed: bool = False
 
 
+def requires_record(channel: str, record: dict | None) -> bool:
+    return channel in STRICT_CHANNELS or bool(record)
+
+
 def missing(channel: str, record: dict | None, at: datetime | None = None) -> list[str]:
     at = at or datetime.now(UTC)
     if not record:
@@ -149,7 +153,7 @@ def content_missing(record: dict | None, content_id: str, content_hash: str) -> 
 
 def public(row) -> dict:
     record = row.conditions
-    gaps = missing(row.channel.value, record) if record else []
+    gaps = missing(row.channel.value, record) if requires_record(row.channel.value, record) else []
     return {
         "version": VERSION,
         "purpose": "business_marketing",
