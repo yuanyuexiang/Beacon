@@ -30,7 +30,10 @@ def observe(purpose: str, model: str, version: str):
     except Exception as exc:
         row["status"] = "failed"
         row["error_type"] = type(exc).__name__
-        from app.integrations.llm import ProviderUnavailable
+        from app.integrations.llm import OutputInterrupted, ProviderUnavailable
+
+        if isinstance(exc, OutputInterrupted):
+            row.update(output_stop_reason=exc.reason, output_token_limit=exc.output_limit, usage=exc.usage)
 
         if isinstance(exc, ProviderUnavailable):
             row["error"] = str(exc)[:500]

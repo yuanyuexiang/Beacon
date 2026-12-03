@@ -50,6 +50,21 @@ class ProviderUnavailable(RuntimeError):
     pass
 
 
+class OutputInterrupted(ProviderUnavailable):
+    def __init__(self, reason: str, output_limit: int, usage: dict):
+        self.reason = reason
+        self.output_limit = output_limit
+        self.usage = usage
+        messages = {
+            "length": f"AI 达到输出或上下文上限（本次输出额度 {output_limit} tokens），请缩短输入后重试",
+            "filtered": "AI 服务拒绝返回本次内容，请检查输入资料",
+            "interrupted": "AI 服务中断了生成，请稍后重试",
+            "tool_call": "AI 返回了工具调用，请检查连接的模型和输出模式",
+            "unknown": "AI 服务未确认生成完成，请检查连接的接口协议",
+        }
+        super().__init__(messages[reason])
+
+
 # ---------- Anthropic ----------
 
 

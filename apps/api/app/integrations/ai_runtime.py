@@ -13,7 +13,7 @@ import httpx
 from pydantic import BaseModel
 
 from app.core.db import get_sessionmaker
-from app.integrations.llm import ProviderUnavailable
+from app.integrations.llm import OutputInterrupted, ProviderUnavailable
 from app.modules.ai import configuration as config
 from app.modules.ai.models import AIConfiguration
 
@@ -106,7 +106,27 @@ def safe_usage(raw: dict) -> dict:
         )
         if type(raw.get(k)) is int and raw[k] >= 0
     }
+    details = raw.get("completion_tokens_details") or raw.get("output_tokens_details")
+    reasoning = details.get("reasoning_tokens") if isinstance(details, dict) else None
+    if type(reasoning) is int and reasoning >= 0:
+        result["reasoning_tokens"] = reasoning
     return result
+
+
+def check_completion(reason: object, accepted: tuple[str, ...], output_limit: int, data: dict) -> None:
+    if reason in accepted:
+        return
+    if reason in ("length", "max_tokens", "max_output_tokens"):
+        outcome = "length"
+    elif reason in ("content_filter", "refusal"):
+        outcome = "filtered"
+    elif reason in ("failed", "cancelled", "aborted", "insufficient_system_resource"):
+        outcome = "interrupted"
+    elif reason in ("tool_calls", "function_call"):
+        outcome = "tool_call"
+    else:
+        outcome = "unknown"
+    raise OutputInterrupted(outcome, output_limit, safe_usage(data.get("usage") or {}))
 
 
 def available(purpose: str = "research") -> bool:
@@ -174,12 +194,13 @@ class Completion:
 
 
 class Client:
-    def __init__(self, value: dict, transport=None):
+    def __init__(self, value: dict, transport=None, *, purpose: str | None = None):
         self.value = value
         self.name, self.model = value["provider"], value["model"]
         self.connection_id = value.get("id", "environment")
         self.version = value.get("configuration_version", "environment")
         self._transport = transport
+        self.purpose = purpose
 
     def request(self, method: str, path: str, body: dict | None = None) -> dict:
         url = self.value["base_url"].rstrip("/") + "/" + path.lstrip("/")
@@ -284,8 +305,7 @@ class Client:
                     "tool_choice": {"type": "tool", "name": "structured_result"},
                 },
             )
-            if data.get("stop_reason") not in {"tool_use", "end_turn"}:
-                raise ProviderUnavailable("AI 输出被截断或未完成，请调整输出长度后重试")
+            check_completion(data.get("stop_reason"), ("tool_use", "end_turn"), max_tokens, data)
             block = next(
                 (
                     b
@@ -322,8 +342,11 @@ class Client:
                     }
                 }
             data = self.request("POST", "responses", body)
-            if data.get("status") != "completed":
-                raise ProviderUnavailable("AI 输出未完成或被截断，请检查模型及输出长度")
+            status = data.get("status")
+            if status != "completed":
+                details = data.get("incomplete_details")
+                reason = details.get("reason") if status == "incomplete" and isinstance(details, dict) else status
+                check_completion(reason, (), max_tokens, data)
             texts = [
                 b["text"]
                 for m in data.get("output", [])
@@ -336,14 +359,17 @@ class Client:
         body = {"model": self.model, "messages": messages, "max_tokens": max_tokens}
         if self.value.get("json_mode", True):
             body["response_format"] = {"type": "json_object"}
-        if self.name == "deepseek":
+        if self.name == "deepseek" or (
+            self.purpose == "writing"
+            and self.name == "custom"
+            and self.model.strip().casefold() in {"deepseek-flash", "deepseek-v4-flash"}
+        ):
             body["thinking"] = {"type": "disabled"}
         data = self.request("POST", "chat/completions", body)
         choice = (data.get("choices") or [{}])[0]
-        if choice.get("finish_reason") != "stop":
-            raise ProviderUnavailable("AI 输出未完成或被截断，请检查模型及输出长度")
+        check_completion(choice.get("finish_reason"), ("stop",), max_tokens, data)
         content = (choice.get("message") or {}).get("content")
-        if not isinstance(content, str) or not content:
+        if not isinstance(content, str) or not content.strip():
             raise ProviderUnavailable("AI 未返回有效文本结果，请检查模型能力")
         return Completion(content, safe_usage(data.get("usage") or {}))
 
@@ -352,7 +378,7 @@ def client(purpose: str = "research", transport=None) -> Client:
     value = selected(purpose)
     if not value:
         raise ProviderUnavailable("尚未配置真实 AI，请到设置 → AI 模型添加连接并选择默认模型")
-    return Client(value, transport)
+    return Client(value, transport, purpose=purpose)
 
 
 class MenuProvider:

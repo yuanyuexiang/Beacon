@@ -11,7 +11,8 @@ from sqlalchemy import select
 from app.core.config import get_settings
 from app.core.models import AuditLog
 from app.integrations import ai_runtime as runtime
-from app.integrations.llm import ProviderUnavailable
+from app.integrations.ai_observation import observe, recent
+from app.integrations.llm import OutputInterrupted, ProviderUnavailable
 from app.modules.ai.configuration import decrypt
 from app.modules.ai.models import AIConfiguration
 from app.modules.ai.routes import Probe
@@ -187,6 +188,63 @@ def test_provider_wire_contracts_and_sanitized_errors(protocol):
     with pytest.raises(ProviderUnavailable) as error:
         model.complete([{"role": "user", "content": "hi"}], Probe)
     assert "HTTP 401" in str(error.value) and SECRET not in str(error.value)
+
+
+@pytest.mark.parametrize(
+    ("purpose", "model", "disable_thinking"),
+    [
+        ("writing", "deepseek-v4-flash", True),
+        ("writing", "deepseek-flash", True),
+        ("writing", "other-model", False),
+        ("mobile", "deepseek-v4-flash", False),
+    ],
+)
+def test_compatible_deepseek_flash_disables_thinking_for_writing_only(monkeypatch, purpose, model, disable_thinking):
+    value = {**payload()["connections"][0], "model": model}
+    monkeypatch.setattr(runtime, "selected", lambda _: value)
+
+    def reply(request):
+        body = json.loads(request.content)
+        assert body.get("thinking") == ({"type": "disabled"} if disable_thinking else None)
+        return httpx.Response(
+            200,
+            json={
+                "choices": [{"finish_reason": "stop", "message": {"content": '{"value":"ok"}'}}],
+            },
+        )
+
+    answer = runtime.client(purpose, httpx.MockTransport(reply)).complete(
+        [{"role": "user", "content": "Return JSON."}], Probe
+    )
+    assert Probe.model_validate_json(answer.text).value == "ok"
+
+
+@pytest.mark.parametrize(
+    ("protocol", "fields", "reason"),
+    [
+        ("chat", {"choices": [{"finish_reason": "length", "message": {"content": SECRET}}]}, "length"),
+        ("chat", {"choices": [{"finish_reason": "content_filter"}]}, "filtered"),
+        ("chat", {"choices": [{"finish_reason": SECRET}]}, "unknown"),
+        ("responses", {"status": "incomplete", "incomplete_details": {"reason": "max_output_tokens"}}, "length"),
+        ("anthropic", {"stop_reason": "max_tokens"}, "length"),
+    ],
+)
+def test_interrupted_output_preserves_usage_without_raw_provider_data(db, protocol, fields, reason):
+    usage = {
+        "completion_tokens": 180,
+        "completion_tokens_details": {"reasoning_tokens": 180, "secret": SECRET},
+    }
+    model = runtime.Client(
+        payload(protocol=protocol)["connections"][0],
+        httpx.MockTransport(lambda _: httpx.Response(200, json={**fields, "usage": usage})),
+    )
+    with pytest.raises(OutputInterrupted) as error, observe("test_interruption", model.model, "test"):
+        model.complete([{"role": "user", "content": "Return JSON."}], Probe, 180)
+    assert error.value.reason == reason
+    row = recent()[0]
+    assert row["status"] == "failed" and row["output_stop_reason"] == reason
+    assert row["output_token_limit"] == 180 and row["usage"] == {"completion_tokens": 180, "reasoning_tokens": 180}
+    assert SECRET not in json.dumps(row)
 
 
 def test_routing_visual_checks_and_no_fallback(client, db):
