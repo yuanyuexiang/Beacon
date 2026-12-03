@@ -27,6 +27,13 @@ def test_canonical_platform_destinations(channel, value, platform):
     assert "ref=" not in target
 
 
+@pytest.mark.parametrize("prefix", ["pages", "p", "people"])
+def test_legacy_facebook_page_uses_numeric_homepage(prefix):
+    assert destination("facebook", f"https://www.facebook.com/{prefix}/test-shop/123456789/?ref=share") == destination(
+        "facebook", "https://facebook.com/123456789"
+    )
+
+
 @pytest.mark.parametrize(
     "value",
     [
@@ -36,6 +43,11 @@ def test_canonical_platform_destinations(channel, value, platform):
         "https://youtube.com/watch?v=123",
         "https://youtu.be/abc",
         "https://linkedin.com/posts/test",
+        "https://facebook.com/pages/test-shop/123456789/posts/42",
+        "https://facebook.com/pages/test-shop/missing-page-id",
+        "https://facebook.com/reel/123456789",
+        "https://fb.watch/abc",
+        "https://facebook.com.example.org/pages/test-shop/123456789",
         "file:///tmp/a",
         "https://x.com/intent",
     ],
@@ -171,6 +183,31 @@ def test_mobile_composer_prepares_task_without_provider_or_send(client, db):
     db.expire_all()
     task = db.get(ManualTask, response.json()["task_id"])
     assert task.execution_mode == "mobile" and task.sent_at is None
+
+
+def test_facebook_legacy_page_preview_and_phone_claim(client, db):
+    from tests.test_communication import prepare
+
+    tid, device, headers, heartbeat = social_task(client, db)
+    lead = str(db.get(ManualTask, tid).lead_id)
+    source = "https://www.facebook.com/pages/test-shop/123456789"
+    recipient = _elig(client, lead, channel="facebook", contact_ref=source).json()
+    draft = prepare(client, lead, channel="facebook", execution_mode="mobile", eligibility_id=recipient["id"])["draft"]
+    heartbeat["installed"].append("facebook")
+    assert client.post("/api/mobile/device/heartbeat", headers=headers, json=heartbeat).status_code == 200
+    url = f"/api/communication/drafts/{draft['id']}"
+    args = {"device_id": device["device_id"], "action": "direct_message"}
+    response = client.post(url + "/preview", json=args)
+    assert response.status_code == 200, response.text
+    preview = response.json()
+    target = "https://facebook.com/123456789"
+    assert preview["issues"] == [] and preview["payload"]["to"] == source
+    assert preview["payload"]["mobile_context"]["payload"]["target"] == target
+    response = client.post(url + "/confirm", json={**args, "preview_hash": preview["preview_hash"], "confirmed": True})
+    assert response.status_code == 200 and response.json()["status"] == "mobile_queued", response.text
+    claimed = client.post("/api/mobile/device/claim", headers=headers).json()["job"]
+    assert claimed["snapshot"]["target"] == target and claimed["snapshot"]["action"] == "direct_message"
+    assert db.get(ManualTask, response.json()["task_id"]).sent_at is None
 
 
 @pytest.mark.parametrize(

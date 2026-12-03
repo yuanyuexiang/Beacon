@@ -37,6 +37,11 @@ def destination(channel: str, value: str | None) -> tuple[str, str]:
         if not platform or channel not in {platform, "other_social"}:
             raise ValueError
         path = u.path.rstrip("/")
+        if platform == "facebook":
+            # Older page links and the numeric homepage identify the same Facebook account.
+            legacy_page = re.fullmatch(r"/(?:pages|p|people)/[A-Za-z0-9._%-]+/([0-9]+)", path)
+            if legacy_page:
+                path = "/" + legacy_page.group(1)
         valid = {
             "facebook": bool(re.fullmatch(r"/[A-Za-z0-9._-]+", path))
             and path.lower() not in {"/watch", "/reel", "/groups", "/share", "/login", "/messages"},
