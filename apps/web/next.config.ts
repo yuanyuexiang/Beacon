@@ -13,6 +13,15 @@ const nextConfig: NextConfig = {
     // 不再为每个未登录请求缓冲高达 256 MB。API 仍负责权限、大小与签名校验。
     middlewareClientMaxBodySize: "32mb",
   },
+  async redirects() {
+    return [{
+      source: "/settings",
+      has: [{ type: "query", key: "section", value: "(?:mobile|manual)" }],
+      missing: [{ type: "query", key: "gmail" }],
+      destination: "/devices",
+      permanent: false,
+    }];
+  },
   async rewrites() {
     return [{ source: "/api/:path*", destination: `${API}/api/:path*` }];
   },

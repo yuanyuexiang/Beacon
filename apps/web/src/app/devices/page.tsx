@@ -1,7 +1,7 @@
 "use client";
 import { Alert } from "antd";
 import MobileAppDownloads from "@/components/MobileAppDownloads";
-import MobileSettings from "@/components/MobileChannel";
+import MobileDevices from "@/components/MobileChannel";
 import { HeroBand } from "@/components/ui";
 import { useOperator } from "@/lib/auth";
 
@@ -12,6 +12,6 @@ export default function DevicesPage() {
   return <>
     <HeroBand kicker="MY DEVICES" title="我的手机" subtitle="绑定自己的手机，接收已确认的任务并回填处理结果。这里只管理当前登录账号的设备。" />
     <MobileAppDownloads />
-    <MobileSettings />
+    <MobileDevices />
   </>;
 }

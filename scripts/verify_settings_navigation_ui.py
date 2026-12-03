@@ -1,11 +1,13 @@
 """Settings navigation regression; mocked APIs, no credentials or sends."""
 import asyncio
 import json
+import os
 from pathlib import Path
 from urllib.parse import urlsplit
 from playwright.async_api import async_playwright, expect
 
 async def main():
+    base = os.environ.get("BEACON_UI_BASE", "http://localhost:3000").rstrip("/")
     requests = []
     errors = []
     profile = dict(version="v1", company="示例公司", services="菜单设计", proof="", constraints="")
@@ -26,20 +28,23 @@ async def main():
         page = await browser.new_page(viewport=dict(width=1600, height=1100))
         page.on("pageerror", lambda e: errors.append(str(e)))
         await page.route("**/api/**", handle)
-        await page.goto("http://localhost:3000/settings?section=profile")
+        await page.goto(base + "/settings?section=profile")
         await expect(page.get_by_label("公司／品牌介绍", exact=True)).to_have_value("示例公司")
         assert not any("gmail" in path or "outreach/status" in path for path, _ in requests)
         await page.get_by_label("公司／品牌介绍", exact=True).fill("保留中的草稿")
         nav = page.get_by_role("navigation", name="设置分类")
-        await nav.get_by_role("button", name="Gmail 未检查 邮箱授权、测试与发送", exact=True).click()
+        await expect(nav.get_by_text("手机设备", exact=True)).to_have_count(0)
+        await expect(nav.get_by_text("社媒触达说明", exact=True)).to_have_count(0)
+        await nav.get_by_role("button", name="邮件 · Gmail 未检查 邮箱授权、测试与发送", exact=True).click()
         await expect(page.get_by_text("demo@example.com", exact=True)).to_be_visible()
         assert sum(path == "/api/gmail/status" for path, _ in requests) == 1
+        await page.get_by_text("高级设置 · 可选发送限额", exact=True).click()
         await page.get_by_label("滚动 24 小时限额", exact=True).fill("9")
         await nav.get_by_role("button", name="我们的服务 未保存 AI 起草使用的真实服务资料", exact=True).click()
         await expect(page.get_by_label("公司／品牌介绍", exact=True)).to_have_value("保留中的草稿")
         await page.get_by_role("button", name="保存服务资料", exact=True).click()
         await expect(page.get_by_text("服务资料已保存", exact=True)).to_be_visible()
-        await nav.get_by_role("button", name="Gmail 未保存 邮箱授权、测试与发送", exact=True).click()
+        await nav.get_by_role("button", name="邮件 · Gmail 未保存 邮箱授权、测试与发送", exact=True).click()
         await expect(page.get_by_label("滚动 24 小时限额", exact=True)).to_have_value("9")
         assert sum(path == "/api/gmail/status" for path, _ in requests) == 1
         # Internal navigation must not silently discard modified settings.
@@ -49,15 +54,22 @@ async def main():
         Path("data/devchecks").mkdir(parents=True, exist_ok=True)
         await page.screenshot(path="data/devchecks/settings-three-columns.png", full_page=True)
         page.once("dialog", lambda d: d.accept())
-        await page.goto("http://localhost:3000/settings?gmail=connected")
+        await page.goto(base + "/settings?gmail=connected&section=mobile")
         await expect(page.get_by_text("demo@example.com", exact=True)).to_be_visible()
-        await expect(nav.get_by_role("button", name="Gmail 已连接 邮箱授权、测试与发送", exact=True)).to_have_attribute("aria-current", "page")
+        await expect(nav.get_by_role("button", name="邮件 · Gmail 已连接 邮箱授权、测试与发送", exact=True)).to_have_attribute("aria-current", "page")
         await page.set_viewport_size(dict(width=900, height=1000))
         await expect(nav).to_be_hidden()
-        await expect(page.get_by_role("combobox", name="设置分类", exact=True)).to_be_visible()
+        picker = page.get_by_role("combobox", name="设置分类", exact=True)
+        await picker.press("ArrowDown")
+        dropdown = page.locator(".ant-select-dropdown:visible")
+        await expect(dropdown).to_be_visible()
+        await expect(dropdown.get_by_text("手机设备", exact=True)).to_have_count(0)
+        await expect(dropdown.get_by_text("社媒触达说明", exact=True)).to_have_count(0)
+        await picker.press("Escape")
         await page.screenshot(path="data/devchecks/settings-narrow.png", full_page=True)
         assert not errors, errors
         assert not any(path.endswith("/send") for path, _ in requests)
+        assert not any(path.startswith("/api/mobile/") for path, _ in requests)
         await browser.close()
     print("PASS: lazy requests, drafts, leave guard, OAuth return, responsive navigation")
 

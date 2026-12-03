@@ -7,26 +7,23 @@ import OutreachProfileSettings from "@/components/OutreachProfileSettings";
 import LeadPolicySettings from "@/components/LeadPolicySettings";
 import PlacesSettings from "@/components/PlacesSettings";
 import GmailSettings from "@/components/GmailSettings";
-import MobileSettings from "@/components/MobileChannel";
 import { HeroBand } from "@/components/ui";
 import { SettingsState } from "@/components/SettingsState";
 
 const groups = [
   { title: "业务设置", items: [{ key: "profile", label: "我们的服务", note: "AI 起草使用的真实服务资料" }, { key: "screen", label: "客户筛选与准入", note: "筛选规则及自动准入策略" }, { key: "data", label: "数据补充", note: "来源查询与结果复用" }] },
   { title: "AI 设置", items: [{key: "ai", label: "AI 模型", note: "模型连接、用途分配与调用记录"}] },
-  { title: "触达方式与连接", items: [{ key: "gmail", label: "邮件 · Gmail", note: "邮箱授权、测试与发送" }, { key: "mobile", label: "手机设备", note: "WhatsApp、FB、INS 等共用设备" }, { key: "manual", label: "社媒触达说明", note: "平级渠道，手机或人工触达" }] },
+  { title: "触达方式与连接", items: [{ key: "gmail", label: "邮件 · Gmail", note: "邮箱授权、测试与发送" }] },
   { title: "帮助说明", items: [{ key: "guide", label: "操作指南", note: "从建立名单到沟通跟进" }, { key: "faq", label: "常见问题", note: "缺项、重试与授权" }, { key: "technical", label: "技术文档", note: "部署与接口参考" }] },
 ];
 const items = groups.flatMap(g => g.items);
 const valid = (key: string | null) => items.some(i => i.key === key);
 function Help({ section }: { section: string }) {
-  if (section === "manual") return <Card title="社媒触达说明"><Typography.Paragraph>WhatsApp、Facebook、Instagram、LinkedIn、TikTok、YouTube 和 X 是平级渠道，各自记录联系方式、任务和回复。</Typography.Paragraph><Typography.Paragraph>在线索详情选择联系方式后，可选“手机触达”或“人工触达”。手机触达共用已配对设备；人工触达可复制消息并打开对应平台，自行发送后记录结果，无需配置社媒 API。</Typography.Paragraph><Typography.Paragraph type="secondary">YouTube 默认查看联系入口；是否能发送私信取决于平台和目标账号。社媒统一通过手机或人工触达，不需要配置平台接口。</Typography.Paragraph></Card>;
   if (section === "technical") return <><AiObservations /><Card title="技术文档"><Typography.Paragraph>接口文档供开发与运维人员查阅；日常业务操作无需配置接口。</Typography.Paragraph><a href="/api/docs" target="_blank" rel="noreferrer">打开 API 接口文档 ↗</a><Typography.Paragraph style={{ marginTop: 20 }}>部署与授权手册随项目维护：docs/操作手册.md、docs/Gmail邮件服务.md。凭据由管理员在对应渠道配置。</Typography.Paragraph></Card></>;
   const rows = section === "faq" ? [
     ["没有菜单可以继续吗？", "可以上传其他渠道取得的菜单，也可以先生成询问菜单或负责人的消息。无需等待抓取成功。"],
     ["读取失败怎么办？", "展开任务中的具体原因，修复网络或来源问题后只重试未完成项。已有结果保留，名单可继续使用。"],
     ["AI 已确认，为何还不能发送？", "联系方式归属、渠道准入和内容确认分别检查。系统会列出缺项；AI 自动准入仅在证据与规则满足时生效，发送前仍须复查。"],
-    ["社媒需要配置接口吗？", "不需要。WhatsApp、Facebook、Instagram 等社媒统一通过已配对手机或人工触达；Meta API 方式已停用。"],
     ["连接成功会自动发送吗？", "不会。Gmail 邮件和手机触达都需在完整预览中确认；批量队列另有开关，未确认的内容不会因此自动发送。"],
   ] : [
     ["1 · 建立名单与同步", "从门店池选择地区与类型建立名单，先同步 Overture、Google 来源候选；随后按需对整批或所选门店执行 AI 核验与完善。"],
@@ -96,8 +93,7 @@ export default function SettingsPage() {
         {policyVisited && <div hidden={active !== "screen" && active !== "data"}><LeadPolicySettings section={active === "data" ? "data" : "screen"} /></div>}
         {visited.includes("ai") && <div hidden={active !== "ai"}><AiSettings /></div>}
         {visited.includes("gmail") && <div hidden={active !== "gmail"}><GmailSettings /></div>}
-        {visited.includes("mobile") && <div hidden={active !== "mobile"}><MobileSettings /></div>}
-        {active && ["manual", "guide", "faq", "technical"].includes(active) && <Help section={active} />}
+        {active && ["guide", "faq", "technical"].includes(active) && <Help section={active} />}
       </main>
     </div>
   </SettingsState.Provider>;

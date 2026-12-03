@@ -22,7 +22,7 @@ const resultHelp: Record<string, string> = {
 };
 const labels: Record<string, string> = { paired: "待运行检查", ready: "已就绪", revoked: "已解除", queued: "等待手机领取", claimed: "手机正在准备", sending: "发送中", sent: "已发送", unknown: "结果待核对", failed: "执行失败", cancelled: "已取消", needs_action: "需要手机处理", unavailable: "已完成 · 不可联系", request_submitted: "请求已提交，等待接受" };
 
-export default function MobileSettings() {
+export default function MobileDevices() {
   const { me } = useOperator();
   const writable = !!me && ["admin", "director", "member"].includes(me.role);
   const [devices, setDevices] = useState<Device[]>([]);
@@ -41,11 +41,10 @@ export default function MobileSettings() {
   let address = "";
   try { address = pairingServer(server); } catch { /* Wait for the reachable address. */ }
   async function action(key: string, fn: () => Promise<void>) { setBusy(old => ({ ...old, [key]: true })); try { await fn(); setError(undefined); } catch (e) { setError(String(e)); } finally { setBusy(old => ({ ...old, [key]: false })); } }
-  return <Card title="手机设备与执行" extra={<Button loading={busy.refresh} onClick={() => action("refresh", refresh)}>刷新手机</Button>}>
-    <Typography.Paragraph>将 Android 手机绑定到自己的账号。手机开启自动执行后，网页确认消息，手机自动领取并打开对应社媒执行，结果回到沟通工作台。</Typography.Paragraph>
-    <Alert type="info" showIcon message="WhatsApp、Facebook、Instagram、LinkedIn、TikTok、YouTube、X 共用手机设备，各渠道任务独立。WhatsApp 和 Facebook 已有实机测试，其他平台仍待验收；手机需保持解锁并主动连接。" style={{ marginBottom: 16 }} />
+  return <Card title="手机设备" extra={<Button loading={busy.refresh} onClick={() => action("refresh", refresh)}>刷新手机</Button>}>
+    <Typography.Paragraph>绑定后，让手机保持联网和解锁，并在 Beacon 开启执行。设备显示「在线 · 执行就绪」后即可领取已确认的任务。</Typography.Paragraph>
     {error && <Alert type="error" message={error} />}
-    <Typography.Paragraph type="secondary">在线表示 App 最近与服务通信；执行就绪还需要手机完成运行检查。本地优先使用同一局域网；云端直接联网，无需 USB。页面每 15 秒自动刷新。</Typography.Paragraph>
+    <Typography.Paragraph type="secondary">准备社媒消息时，可选择手机触达或人工触达。人工触达时，复制消息并在对应平台发送，再回到客户沟通记录结果。</Typography.Paragraph>
     {writable && <Button type="primary" loading={busy.pair} onClick={() => action("pair", async () => setPairing(await api("/api/mobile/pairing", json({}))))}>绑定新手机</Button>}
     {pairing && <Card size="small" style={{ marginTop: 12 }} title="用 Beacon 手机助手扫码配对">
       <Space align="start" wrap size="large">

@@ -877,9 +877,11 @@ D73 验证：邮件服务 20 项、API／登录 27 项、前端 25 项，mypy／
 - [x] 2026-12-02 代码审查修复（后端）：HTML 证据沙箱与 /api/files 目录白名单、登录与配对限速、权限按路由路径判断、引导管理员强制改密、收件人确认标记防伪造、WhatsApp／电话恢复 opt-in 与 TPS/CTPS 检查、回复暂停整个门店、人工事件键冲突返回 409、分析归属与菜单重抓后失效、Gmail 未收到请求可结案、手机执行前检查其他方式在途、名单汇总复核过期与名单归属、SSRF 连接固定到校验过的 IP（环境代理时沿用代理）、抓取总时限、线性解析、PDF 像素上限、视觉类型按字节识别、AI 建立的 Google 关联不跳过 Maps 比对。Docker 内 ruff／format／mypy 通过，后端 821 passed、3 skipped（PostgreSQL 17 测试库）；部署测试 19 passed（compose CLI 用例因容器无 docker 未跑），本机 validate.py 通过。
 - [x] 2026-12-02 前端与手机端：删除 Meta 设置与接口发送组件，证据 iframe 沙箱化，回复事件键随内容变化重新生成，Next 代理请求体上限 32 MB。Docker 内 web typecheck／lint（0 错误）／46 项 Vitest／build、mobile typecheck 通过。手机执行器：点击超时后可能已执行记为 unknown，AI 点击按实际点击节点与包含式禁止名单检查；纯 Kotlin 策略文件编译通过、57 项 JUnit 通过，PhoneService／PlatformAdapters 仅做语法检查。
 - [ ] Android 完整构建与真机验收：`:beacon-executor:testDebugUnitTest :app:assembleRelease` 尚未运行，超时与点击限制的真机行为待验证；界面回归脚本（scripts/verify_*_ui.py）本轮未运行。
-- [ ] 部署：管理员运行 bootstrap 同步 gateway 与生产 Compose 后再推送 main；之后确认遗留 meta 容器已移除，再决定是否删除 beacon-meta-data 数据卷与 meta-service-token。
+- [x] 2026-12-03 部署：管理员 bootstrap 已同步 gateway 与生产 Compose。提交 `0a748fa` 的 [GitHub Actions](https://github.com/yuanyuexiang/Beacon/actions/runs/46933219244) 通过，公网 Web／API 版本一致，数据库迁移到 `d185a0010001`，备份有校验清单且无挂起发布。已移除遗留 Meta 容器，保留 `beacon-meta-data` 数据卷。
 - [x] 2026-12-02 审查遗留三项：Google 自动关联加邮编比对（不保存 Google 地址）；抓取总时限维持默认；未关联手机通知保留 3 天、过期缓冲上传即丢弃并在手机与网页说明隐私范围。Docker 内后端 823 passed、3 skipped，ruff／format／mypy 通过；web typecheck／lint（0 错误）／46 项测试、mobile typecheck／lint 通过。
 
 - [x] 仪表盘商业状态改为「已触达，待复盘」或「未验证（无实际触达）」，有观测截止时间时单独显示日期。旧 API 兼容，已通过类型检查、Lint 和模拟浏览器切换批次验证。
 
 - [x] 2026-12-03 审查跟进：拦截缺少结构化依据的历史 WhatsApp／电话准入；修复批次回复、意向和报价归属；管理员可在会话内核对 Meta 历史结果，确认未发出的待处理任务可改用手机或人工。补充后端回归及模拟浏览器回归，无新增迁移。
+
+- [x] 2026-12-03 合并网页手机管理入口：设置移除手机设备与社媒触达说明，旧链接转到“我的手机”。设置宽窄屏、Gmail 回调、四角色手机页面与三角色 App 下载模拟回归通过。Web 类型检查、46 项测试和生产构建通过。

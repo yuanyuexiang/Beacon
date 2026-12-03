@@ -52,7 +52,7 @@ Docker 全套（已实测）：`cp infra/.env.example infra/.env && docker compo
 - `pnpm --filter beacon-web typecheck`、`lint`、`test`（Vitest）、`build`（Next 生产构建）。
 - 名单流程界面回归：仓库根目录 `uv run --project apps/api --extra maps-worker python scripts/verify_list_workflows_ui.py`（需 localhost:3000 和本机 Chrome；全部 API 使用模拟数据，不写真实名单，截图在 `data/devchecks/`）。
 - 门店池后台：`cd apps/api && uv run python -m app.modules.directory.worker`；Compose 服务 `directory-worker`。界面回归：仓库根目录 `uv run --project apps/api --extra maps-worker python scripts/verify_directory_ui.py`（模拟 API，不写真实数据）。
-- 页面（管理系统布局：左侧导航 + 顶部面包屑，导航按角色显示）：`/login`、`/`（仪表盘）、`/directory`（FSA 门店池，member 不可见）、`/leads`（批次与线索：建名单／完善／追加、筛选、导入、导出）、`/leads/[id]`（单家销售工作区：销售准备、菜单资料、来源与历史）、`/tasks`（客户沟通：客户列表与联系人会话、消息确认、回复）、`/devices`（我的手机：配对、设备、App 下载，viewer 不可见）、`/settings`（管理员：我们的服务、客户筛选与准入、数据补充、AI 模型、Gmail、手机设备、社媒触达说明、操作指南等分类，`?section=` 定位）、`/users`（管理员／销售总监用户管理）、`/account`（个人账号、密码、头像与英文署名）、`/privacy`、`/terms`（公开说明页）。
+- 页面（管理系统布局：左侧导航 + 顶部面包屑，导航按角色显示）：`/login`、`/`（仪表盘）、`/directory`（FSA 门店池，member 不可见）、`/leads`（批次与线索：建名单／完善／追加、筛选、导入、导出）、`/leads/[id]`（单家销售工作区：销售准备、菜单资料、来源与历史）、`/tasks`（客户沟通：客户列表与联系人会话、消息确认、回复）、`/devices`（我的手机：配对、设备、App 下载与执行提示，viewer 不可见）、`/settings`（管理员：我们的服务、客户筛选与准入、数据补充、AI 模型、Gmail、操作指南等分类，`?section=` 定位）、`/users`（管理员／销售总监用户管理）、`/account`（个人账号、密码、头像与英文署名）、`/privacy`、`/terms`（公开说明页）。
 
 文档工作可使用：
 

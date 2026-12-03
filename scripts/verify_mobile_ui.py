@@ -1,4 +1,4 @@
-"""Phone settings regression with mocked APIs; never pairs a real device or sends."""
+"""My Devices regression with mocked APIs; never pairs a real device or sends."""
 import asyncio
 import json
 import os
@@ -19,6 +19,8 @@ async def main():
         calls.append(path)
         if path == "/api/auth/me":
             data = dict(id="tester", username="tester", role=role, must_change_password=False)
+        elif path == "/api/mobile/app":
+            data = dict(current=None, previous=None, drafts=[], max_bytes=256 * 1024**2)
         elif path == "/api/mobile/devices": data = [] if device.get("removed") else [device]
         elif path == "/api/mobile/devices/mock-device" and route.request.method == "DELETE":
             device["removed"] = True
@@ -36,12 +38,16 @@ async def main():
         await page.route("**/api/**", handle)
         await page.goto(base + "/devices")
         if role == "viewer":
+            await page.goto(base + "/settings?section=mobile")
+            assert urlsplit(page.url).path == "/devices"
             await expect(page.get_by_text("只读账号不能绑定或执行手机任务。", exact=True)).to_be_visible()
             assert "/api/mobile/devices" not in calls
             await browser.close()
             print("PASS: viewer cannot bind or load devices")
             return
         await expect(page.get_by_role("link", name="我的手机", exact=True)).to_be_visible()
+        await expect(page.get_by_text("下载手机 App", exact=True)).to_be_visible()
+        await expect(page.get_by_text("设备显示「在线 · 执行就绪」", exact=False)).to_be_visible()
         await expect(page.get_by_text("验证手机", exact=True)).to_be_visible()
         await page.get_by_role("button", name="绑定新手机", exact=True).click()
         await expect(page.get_by_text("123456", exact=True)).to_be_visible()
@@ -64,12 +70,16 @@ async def main():
         await page.get_by_role("button", name=re.compile(r"^删\s*除$"), exact=True).click()
         await page.get_by_role("button", name="删除设备", exact=True).click()
         await expect(page.get_by_text("验证手机", exact=True)).to_have_count(0)
+        for section in ("mobile", "manual"):
+            await page.goto(base + "/settings?section=" + section)
+            assert urlsplit(page.url).path == "/devices"
+            await expect(page.get_by_role("button", name="绑定新手机", exact=True)).to_be_visible()
         if role in {"member", "director"}:
-            await page.goto(base + "/settings?section=mobile")
+            await page.goto(base + "/settings")
             await expect(page.get_by_text("此页面仅限管理员使用", exact=True)).to_be_visible()
         assert not errors, errors
         assert not any(path.endswith("/send") for path in calls)
         await browser.close()
-    print("PASS: mobile pairing UI, revoke, responsive layout, no external sends")
+    print("PASS: My Devices, legacy links, pairing, revoke, responsive layout; mocked APIs")
 
 asyncio.run(main())
