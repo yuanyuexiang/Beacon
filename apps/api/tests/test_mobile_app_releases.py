@@ -24,8 +24,9 @@ from tests.test_users import session
 def apk(payload=b"first"):
     buffer = io.BytesIO()
     with zipfile.ZipFile(buffer, "w") as archive:
-        archive.writestr("AndroidManifest.xml", b"manifest")
-        archive.writestr("classes.dex", payload)
+        # ZipInfo uses a fixed default timestamp. Passing only a name would use the wall clock.
+        archive.writestr(zipfile.ZipInfo("AndroidManifest.xml"), b"manifest")
+        archive.writestr(zipfile.ZipInfo("classes.dex"), payload)
     return buffer.getvalue()
 
 
@@ -60,7 +61,8 @@ def token_for(data):
 
 def test_upload_needs_explicit_publish_and_signed_download_is_pinned(client, db, setup_release):
     assert client.get("/api/mobile/app").json()["current"] is None
-    response = upload(client)
+    uploaded_bytes = apk()
+    response = upload(client, uploaded_bytes)
     assert response.status_code == 201, response.text
     first = response.json()
     assert client.get(f"/api/files/mobile-apps/{first['sha256']}.apk").status_code == 404
@@ -71,17 +73,17 @@ def test_upload_needs_explicit_publish_and_signed_download_is_pinned(client, db,
     # A phone with no browser session can download only this published APK.
     client.cookies.clear()
     downloaded = client.get(link)
-    assert downloaded.status_code == 200 and downloaded.content == apk()
+    assert downloaded.status_code == 200 and downloaded.content == uploaded_bytes
     assert downloaded.headers["content-type"] == "application/vnd.android.package-archive"
     assert "attachment" in downloaded.headers["content-disposition"]
     assert "no-store" in downloaded.headers["cache-control"]
     assert downloaded.headers["x-checksum-sha256"] == first["sha256"]
     partial = client.get(link, headers={"Range": "bytes=0-3"})
-    assert partial.status_code == 206 and partial.content == apk()[:4]
+    assert partial.status_code == 206 and partial.content == uploaded_bytes[:4]
     assert client.get(link + "x").status_code == 403
     assert client.get(link.replace(first["id"], str(uuid.uuid4()), 1)).status_code == 403
     assert client.get("/api/mobile/app").status_code == 401
-    assert client.post("/api/mobile/app/uploads", content=apk()).status_code == 401
+    assert client.post("/api/mobile/app/uploads", content=uploaded_bytes).status_code == 401
 
 
 @pytest.mark.parametrize("role", ["member", "director", "viewer"])
@@ -103,7 +105,8 @@ def test_role_permissions(client, db, setup_release, role):
 
 def test_signature_pin_conflicts_and_rollback(client, db, setup_release):
     metadata = setup_release
-    first = upload(client).json()
+    first_apk = apk()
+    first = upload(client, first_apk).json()
     assert publish(client, first).status_code == 200
     old_link = client.post("/api/mobile/app/download-link").json()["path"]
     metadata.update(version_code=2, version_name="1.1.0")
@@ -112,7 +115,7 @@ def test_signature_pin_conflicts_and_rollback(client, db, setup_release):
     assert publish(client, second, first["id"]).status_code == 200
     catalog = client.get("/api/mobile/app").json()
     assert catalog["current"]["id"] == second["id"] and catalog["previous"]["id"] == first["id"]
-    assert client.get(old_link).content == apk()  # an issued QR never changes its file underneath the user
+    assert client.get(old_link).content == first_apk  # an issued QR never changes its file underneath the user
     assert publish(client, first, second["id"]).status_code == 409
     assert publish(client, first, second["id"], rollback=True).status_code == 200
     assert client.get("/api/mobile/app").json()["current"]["id"] == first["id"]
@@ -154,7 +157,8 @@ def test_oversized_empty_invalid_upload_and_missing_file_preserve_current(client
 
 
 def test_duplicate_upload_does_not_duplicate_release(client, db, setup_release):
-    first, second = upload(client).json(), upload(client).json()
+    same_apk = apk()
+    first, second = upload(client, same_apk).json(), upload(client, same_apk).json()
     assert first["id"] == second["id"]
     assert len(list(db.scalars(select(AuditLog).where(AuditLog.action == "mobile_app_uploaded")))) == 1
 
