@@ -8,7 +8,7 @@ from sqlalchemy import select
 
 from app.integrations import fetcher, research_judge
 from app.integrations.google_places import Place
-from app.integrations.llm import ProviderUnavailable
+from app.integrations.llm import OutputInterrupted
 from app.modules.leads import auto_research as workflow
 from app.modules.leads.models import Lead
 from app.modules.menus.models import MenuAsset
@@ -184,7 +184,7 @@ def test_menu_invalid_quote_retained_for_review_without_asset(client, db, setup,
     assert not list(db.scalars(select(MenuAsset)))
 
 
-def test_judge_json_and_finish_reason(monkeypatch):
+def test_judge_json_and_finish_reason(monkeypatch, migrated_db):
     from app.core.config import get_settings
 
     s = get_settings()
@@ -210,8 +210,10 @@ def test_judge_json_and_finish_reason(monkeypatch):
     judge.provider._transport = httpx.MockTransport(
         lambda _: httpx.Response(200, json={"choices": [{"finish_reason": "length"}]})
     )
-    with pytest.raises(ProviderUnavailable, match="未完成"):
+    with pytest.raises(OutputInterrupted) as error:
         judge.judge({}, [])
+    assert error.value.reason == "length"
+    assert error.value.output_limit == seen[0]["max_tokens"]
 
 
 def test_group_link_discovers_branch_but_does_not_select_social(client, db, setup, monkeypatch):
