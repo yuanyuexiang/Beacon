@@ -29,14 +29,24 @@ pnpm --filter beacon-mobile exec expo prebuild --platform android
 pnpm --filter beacon-mobile android
 ```
 
-原生服务来自 `modules/beacon-executor/`，Expo autolinking 自动发现；原生更改需重建 APK。Expo Go 无法运行此模块。开发安装后可用 `pnpm --filter beacon-mobile start` 启动 Metro；独立安装测试用 release 构建：
+原生服务来自 `modules/beacon-executor/`，Expo autolinking 自动发现；原生更改需重建 APK。Expo Go 无法运行此模块。开发安装后可用 `pnpm --filter beacon-mobile start` 启动 Metro；正式分发使用下方的通用 Release APK。
+
+## Android 正式签名
+
+当前版本为 1.0.1，构建号 2。更新时同步 `app.json` 的 `expo.version`、`expo.android.versionCode` 和 `package.json` 的版本。前台展示及心跳读取应用配置，后台服务读取已安装应用的版本。执行协议仍为 3。
+
+- 生成目录 `android/` 不提交。Expo 插件 [withReleaseSigning.js](plugins/withReleaseSigning.js) 在 prebuild 时移除 Release 的模板调试签名并应用 [签名配置](plugins/android-release.gradle)。缺少正式密钥或口令时 Release 构建失败。
+- 本机 PKCS#12 密钥库为 `~/.config/beacon/android-release/beacon-release.p12`，别名为 `beacon-release`。macOS 钥匙串中的服务为 `com.beacon.mobile.android.release`，账户同别名。其他受控构建环境可通过 `BEACON_ANDROID_STORE_PASSWORD` 提供口令。密钥库与口令须分别安全备份，后续更新复用同一证书。不要将密钥或口令放进项目、日志或安装包。
+- 在仓库根目录运行下列命令。保留四种默认架构。签名验证使用 Android SDK Build Tools 的 `apksigner`，确认签名摘要与已登记的正式证书一致。
 
 ```sh
+pnpm --filter beacon-mobile exec expo prebuild --platform android --no-install
 cd apps/mobile-agent/android
-./gradlew :beacon-executor:testDebugUnitTest :app:assembleRelease -PreactNativeArchitectures=arm64-v8a
+./gradlew --no-configuration-cache :beacon-executor:testDebugUnitTest :app:assembleRelease
+apksigner verify --verbose --print-certs app/build/outputs/apk/release/app-release.apk
 ```
 
-生成目录 `android/` 不提交，发布签名需另行配置受控密钥；模板默认的调试签名仅供内部验证，不作为正式分发签名。Android 禁止系统备份设备凭据和执行日志。
+2026-12-16 正式证书 SHA-256 为 `036bccb24ab07939f3f23624dcf9ac8842f7ede795deda2454e699ab564984c9`。APK 文件摘要随构建改变。工作台允许已登记的 1.0.0 开发证书一次性切换到该正式证书，须由管理员[核对并确认发布](../../docs/操作手册.md#首次切换正式签名)。旧签名手机无法直接覆盖安装，先处理未结算任务及未同步回复，再卸载重装并重新配对。Android 已禁止系统备份设备凭据和执行日志。
 
 ## 连接本机 Beacon
 

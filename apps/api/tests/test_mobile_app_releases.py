@@ -3,10 +3,12 @@
 import base64
 import io
 import json
+import os
 import subprocess
 import time
 import uuid
 import zipfile
+from pathlib import Path
 
 import pytest
 from fastapi import HTTPException
@@ -133,6 +135,102 @@ def test_pending_apk_signed_before_first_publish_is_rechecked(client, db, setup_
     assert publish(client, other, first["id"]).status_code == 409
 
 
+def legacy_release(client, metadata):
+    metadata.update(signer_sha256=releases.LEGACY_DEBUG_SIGNER, development_signature=True)
+    first = upload(client).json()
+    assert publish(client, first).status_code == 200
+    metadata.update(
+        version_code=2, version_name="1.0.1", signer_sha256=releases.RELEASE_SIGNER, development_signature=False
+    )
+    return first
+
+
+def test_migration_requires_explicit_confirmation_and_permanently_changes_pin(client, db, setup_release):
+    first = legacy_release(client, setup_release)
+    old_link = client.post("/api/mobile/app/download-link").json()["path"]
+    new_bytes = apk(b"new")
+    base = start(client, len(new_bytes))
+    assert client.put(base + "/chunks?offset=0", content=new_bytes).status_code == 200
+    response = client.post(base + "/finish")
+    assert response.status_code == 201, response.text
+    second = response.json()
+    assert upload(client, new_bytes).json()["id"] == second["id"]
+    catalog = client.get("/api/mobile/app").json()
+    assert catalog["drafts"][0]["requires_signer_migration"] is True
+    assert not catalog["legacy_reinstall_required"]
+    confirmation = {"confirm_signer_migration": second["signer_sha256"]}
+    assert publish(client, second, first["id"]).status_code == 409
+    assert publish(client, second, first["id"], confirm_signer_migration="f" * 64).status_code == 409
+    assert publish(client, second, first["id"], rollback=True, **confirmation).status_code == 409
+    assert publish(client, second, **confirmation).status_code == 409
+    member = make_operator(db, "migration-member")
+    member.role = "director"
+    db.commit()
+    assert publish(session(member), second, first["id"], **confirmation).status_code == 403
+    assert client.get("/api/mobile/app").json()["current"]["id"] == first["id"]
+    assert client.get(old_link).content == apk()
+
+    assert publish(client, second, first["id"], **confirmation).status_code == 200
+    assert publish(client, second, first["id"], **confirmation).status_code == 409
+    assert publish(client, second, second["id"], **confirmation).status_code == 409
+    catalog = client.get("/api/mobile/app").json()
+    assert catalog["current"]["id"] == second["id"]
+    assert catalog["legacy_reinstall_required"] and catalog["previous"] is None and not catalog["drafts"]
+    assert client.get(old_link).status_code == 403
+    assert client.get(client.post("/api/mobile/app/download-link").json()["path"]).content == new_bytes
+    assert publish(client, first, second["id"], rollback=True).status_code == 409
+    assert publish(client, first, second["id"]).status_code == 409
+    assert releases.artifact(first).read_bytes() == apk()
+    assert releases.publications(db)[0]["signer_migration"] == {
+        "from_release_id": first["id"],
+        "from_sha256": first["signer_sha256"],
+        "to_sha256": second["signer_sha256"],
+    }
+    setup_release.update(version_code=3)
+    third = upload(client, apk(b"third")).json()
+    assert publish(client, third, second["id"]).status_code == 200
+    assert client.get("/api/mobile/app").json()["previous"]["id"] == second["id"]
+    assert publish(client, second, third["id"], rollback=True).status_code == 200
+    assert len([p for p in releases.publications(db) if p.get("signer_migration")]) == 1
+    for signer in [releases.LEGACY_DEBUG_SIGNER, "c" * 64]:
+        setup_release.update(signer_sha256=signer, version_code=4)
+        assert upload(client, apk(b"wrong signer")).status_code == 409
+
+
+def test_migration_rechecks_artifact_and_version_under_publish_lock(client, db, setup_release):
+    first = legacy_release(client, setup_release)
+    for changes in ({"version_code": 1}, {"signer_sha256": "b" * 64}, {"development_signature": True}):
+        original = dict(setup_release)
+        setup_release.update(changes)
+        assert upload(client, apk(b"invalid")).status_code == 409
+        setup_release.update(original)
+    second = upload(client, apk(b"new")).json()
+    confirm = {"confirm_signer_migration": second["signer_sha256"]}
+    releases.artifact(second).write_bytes(apk(b"bad"))
+    assert publish(client, second, first["id"], **confirm).status_code == 409
+    assert upload(client, apk(b"new")).json()["id"] == second["id"]
+    setup_release.update(signer_sha256="e" * 64)
+    assert publish(client, second, first["id"], **confirm).status_code == 409
+    assert len(releases.publications(db)) == 1
+    setup_release.update(signer_sha256=releases.LEGACY_DEBUG_SIGNER, development_signature=True)
+    old_key_update = upload(client, apk(b"legacy")).json()
+    assert publish(client, old_key_update, first["id"]).status_code == 200
+    assert publish(client, second, first["id"], **confirm).status_code == 409
+    assert publish(client, second, old_key_update["id"], **confirm).status_code == 409
+    assert not client.get("/api/mobile/app").json()["legacy_reinstall_required"]
+
+
+def test_migration_cannot_replace_any_other_key_or_publish_an_unrelated_draft(client, db, setup_release):
+    setup_release.update(development_signature=True)
+    first = upload(client).json()
+    setup_release.update(signer_sha256=releases.RELEASE_SIGNER, version_code=2, development_signature=False)
+    candidate = upload(client, apk(b"new")).json()
+    assert publish(client, first).status_code == 200
+    assert upload(client, apk(b"new")).status_code == 409
+    assert publish(client, candidate, first["id"], confirm_signer_migration=releases.RELEASE_SIGNER).status_code == 409
+    assert not client.get("/api/mobile/app").json()["drafts"]
+
+
 def test_oversized_empty_invalid_upload_and_missing_file_preserve_current(client, db, setup_release, monkeypatch):
     first = upload(client).json()
     assert publish(client, first).status_code == 200
@@ -219,19 +317,7 @@ def test_android_tool_failures_are_not_accepted(monkeypatch):
         apktools.output(["apksigner", "verify", "bad.apk"])
 
 
-@pytest.mark.parametrize("segmented", [False, True])
-def test_built_release_apk_stream_upload_publish_and_download(client, db, monkeypatch, tmp_path, segmented):
-    """Opt-in local integration: real Android tools and real bytes, isolated test DB/data only."""
-    import hashlib
-    import os
-    from pathlib import Path
-
-    value = os.environ.get("BEACON_TEST_APK")
-    if not value:
-        pytest.skip("Set BEACON_TEST_APK for the real built APK integration")
-    path = Path(value)
-    login(client, db)
-    monkeypatch.setattr(get_settings(), "data_dir", tmp_path)
+def upload_file(client, path, segmented):
     if segmented:
         from app.modules.mobile import apk_uploads
 
@@ -252,7 +338,21 @@ def test_built_release_apk_stream_upload_publish_and_download(client, db, monkey
                 headers={"Content-Type": "application/vnd.android.package-archive"},
             )
     assert response.status_code == 201, response.text
-    item = response.json()
+    return response.json()
+
+
+@pytest.mark.parametrize("segmented", [False, True])
+def test_built_release_apk_stream_upload_publish_and_download(client, db, monkeypatch, tmp_path, segmented):
+    """Opt-in local integration: real Android tools and real bytes, isolated test DB/data only."""
+    import hashlib
+
+    value = os.environ.get("BEACON_TEST_APK")
+    if not value:
+        pytest.skip("Set BEACON_TEST_APK for the real built APK integration")
+    path = Path(value)
+    login(client, db)
+    monkeypatch.setattr(get_settings(), "data_dir", tmp_path)
+    item = upload_file(client, path, segmented)
     assert item["package"] == "com.beacon.mobile"
     assert client.get("/api/mobile/app").json()["current"] is None
     assert publish(client, item).status_code == 200
@@ -262,6 +362,27 @@ def test_built_release_apk_stream_upload_publish_and_download(client, db, monkey
     assert downloaded.status_code == 200
     assert len(downloaded.content) == path.stat().st_size == item["size"]
     assert hashlib.sha256(downloaded.content).hexdigest() == item["sha256"]
+
+
+def test_real_legacy_apk_to_signed_release(client, db, monkeypatch, tmp_path):
+    """Use both original files in an isolated database, including the administrator's chunked upload."""
+    legacy, new = os.environ.get("BEACON_TEST_LEGACY_APK"), os.environ.get("BEACON_TEST_APK")
+    if not legacy or not new:
+        pytest.skip("Set BEACON_TEST_LEGACY_APK and BEACON_TEST_APK for a real certificate migration")
+    login(client, db)
+    monkeypatch.setattr(get_settings(), "data_dir", tmp_path)
+    first = upload_file(client, Path(legacy), segmented=False)
+    assert first["development_signature"] and first["signer_sha256"] == releases.LEGACY_DEBUG_SIGNER
+    assert publish(client, first).status_code == 200
+    old_link = client.post("/api/mobile/app/download-link").json()["path"]
+    second = upload_file(client, Path(new), segmented=True)
+    assert not second["development_signature"] and second["signer_sha256"] == releases.RELEASE_SIGNER
+    assert publish(client, second, first["id"]).status_code == 409
+    assert client.get(old_link, headers={"Range": "bytes=0-3"}).status_code == 206
+    assert publish(client, second, first["id"], confirm_signer_migration=second["signer_sha256"]).status_code == 200
+    assert publish(client, first, second["id"], rollback=True).status_code == 409
+    assert client.get(old_link).status_code == 403
+    assert client.get(client.post("/api/mobile/app/download-link").json()["path"]).content == Path(new).read_bytes()
 
 
 def start(client, size):
@@ -328,11 +449,9 @@ def test_segmented_upload_expiry_and_active_limit(client, db, setup_release, mon
 
 def test_built_apk_through_real_next_http_proxy(client, db, monkeypatch, tmp_path):
     """Opt-in real HTTP: Next rewrite -> Uvicorn -> Android tools -> signed download."""
-    import os
     import shutil
     import socket
     import threading
-    from pathlib import Path
 
     import httpx
     import uvicorn

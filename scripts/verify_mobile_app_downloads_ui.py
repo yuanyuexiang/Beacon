@@ -15,6 +15,7 @@ async def verify(browser, role):
     first = dict(id="first", version_name="1.0.0", version_code=1, size=110 * 1024**2, sha256="a" * 64,
                  signer_sha256="c" * 64, uploaded_at="2026-11-18T08:00:00Z", notes="当前稳定版本")
     second = dict(first, id="second", version_code=2, version_name="1.1.0", sha256="b" * 64)
+    signed = dict(first, id="signed", version_code=3, version_name="1.2.0", sha256="e" * 64, signer_sha256="d" * 64)
     current, previous, drafts = first, None, []
     calls, errors = [], []
     uploaded = b""
@@ -29,6 +30,7 @@ async def verify(browser, role):
             data = dict(id="user", username="tester", role=role, must_change_password=False)
         elif path == "/api/mobile/app":
             data = dict(current=current, previous=previous, drafts=drafts if role=="admin" else [],
+                        legacy_reinstall_required=current["id"]=="signed",
                         max_bytes=256*1024**2, server="https://beacon.example", validator_available=True)
         elif path == "/api/mobile/app/uploads/start":
             assert role=="admin"
@@ -42,13 +44,18 @@ async def verify(browser, role):
             if uploaded == b"bad":
                 await route.fulfill(status=422, content_type="application/json", body=json.dumps({"detail":"APK 签名校验失败"}))
                 return
-            drafts = [second]
-            data = second
+            drafts = [dict(signed, requires_signer_migration=True) if uploaded == b"signed" else second]
+            data = drafts[0]
         elif path.endswith("/publish"):
             assert role=="admin"
             body=request.post_data_json
             assert body["expected_current_id"]==current["id"]
-            previous,current=current,dict(first if body["rollback"] else second,notes=body["notes"])
+            if path.endswith("/signed/publish"):
+                assert body["confirm_signer_migration"] == signed["signer_sha256"] and not body["rollback"]
+                previous,current=None,dict(signed,notes=body["notes"])
+            else:
+                assert "confirm_signer_migration" not in body
+                previous,current=current,dict(first if body["rollback"] else second,notes=body["notes"])
             drafts=[]
             data={"ok":True}
         elif path == "/api/mobile/app/download-link":
@@ -94,14 +101,14 @@ async def verify(browser, role):
         await page.get_by_role("textbox",name="App 更新说明",exact=True).fill("修复任务结束后返回 App")
         await page.get_by_role("button",name="发布此版本",exact=True).click()
         await expect(page.get_by_text("发布这个安装包？",exact=True).last).to_be_visible()
-        await page.locator(".ant-modal-confirm").get_by_role("button",name="发布此版本",exact=True).click()
+        await page.get_by_role("dialog").get_by_role("button",name="发布此版本",exact=True).click()
         await expect(page.get_by_text("安装包已发布",exact=True)).to_be_visible()
         assert current["id"]=="second" and current["notes"]=="修复任务结束后返回 App"
         await page.get_by_role("button",name="回退到上一版本",exact=True).click()
-        await page.locator(".ant-modal-confirm").get_by_role("button",name="确认回退",exact=True).click()
+        await page.get_by_role("dialog").get_by_role("button",name="确认回退",exact=True).click()
         await expect(page.get_by_text("已回退下载版本",exact=True)).to_be_visible()
         assert current["id"]=="first"
-        await expect(page.locator(".ant-modal-confirm")).to_have_count(0)
+        await expect(page.get_by_role("dialog")).to_have_count(0)
     else:
         await expect(page.get_by_text("安装包管理 · 仅管理员",exact=True)).to_have_count(0)
         assert not any("/uploads/" in path or path.endswith("/publish") for path,_ in calls)
@@ -113,6 +120,36 @@ async def verify(browser, role):
     await expect(page.get_by_text("1.0.0 · 构建 1",exact=True)).to_have_count(1)
     assert await page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
     await page.screenshot(path=str(folder/f"{role}-narrow.png"),full_page=False)
+    if role == "admin":
+        await page.get_by_label("选择 Android APK", exact=True).set_input_files(
+            {"name":"release.apk","mimeType":"application/vnd.android.package-archive","buffer":b"signed"}
+        )
+        await page.get_by_role("button",name=re.compile("上传并校验$")).click()
+        migrate = page.get_by_role("button", name="核对并切换签名")
+        await migrate.click()
+        dialog = page.get_by_role("dialog", name="切换正式签名并发布？")
+        confirm = dialog.get_by_role("button", name="确认换签并发布")
+        await expect(confirm).to_be_disabled()
+        for release in (first, signed):
+            await expect(dialog.get_by_text(release["signer_sha256"], exact=True)).to_be_visible()
+        await expect(dialog.get_by_text(re.compile("卸载会清除"))).to_be_visible()
+        await dialog.get_by_role("checkbox").check()
+        await expect(confirm).to_be_enabled()
+        await page.screenshot(path=str(folder/"signature-confirm.png"), animations="disabled")
+        await dialog.get_by_role("button", name=re.compile("取.*消")).click()
+        await expect(dialog).to_have_count(0)
+        assert current["id"]=="first" and not any(p.endswith("/signed/publish") for p,_ in calls)
+        await migrate.click()
+        await expect(confirm).to_be_disabled()
+        await dialog.get_by_role("checkbox").check()
+        await confirm.click()
+        await expect(page.get_by_text("已切换正式签名并发布，旧签名下载链接已失效")).to_be_visible()
+        await expect(page.get_by_text(re.compile("仅旧开发签名版用户需要重装"))).to_be_visible()
+        await expect(page.get_by_role("button",name="回退到上一版本")).to_have_count(0)
+        await expect(migrate).to_have_count(0)
+        assert current["id"] == "signed"
+        assert await page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+        print("PASS: one-time signature migration requires fresh confirmation, invalidates legacy rollback")
     assert not errors,errors
     await page.close()
     print(f"PASS: {role} app downloads, separate pairing QR, upload/publish permissions, responsive layout")

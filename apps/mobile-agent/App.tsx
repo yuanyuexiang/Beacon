@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { Alert, AppState, BackHandler, Keyboard, Image, Pressable, ScrollView, StatusBar, StyleSheet, Text, TextInput, View } from 'react-native';
+import { expo } from './app.json';
 import Ionicons from '@expo/vector-icons/Ionicons';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { router, useLocalSearchParams } from 'expo-router';
@@ -108,7 +109,7 @@ export default function App() {
   }, []);
   async function action(key: string, fn: () => Promise<void>) { if (busy) return; Keyboard.dismiss(); setBusy(key); setNotice(''); try { await fn(); inspect(); } catch (e) { const message = e instanceof Error ? e.message : String(e); setNotice(message.replace(/^[\s\S]*Caused by:\s*(?:java\.lang\.[A-Za-z]+Exception:\s*)?/, '')); if (key === 'pair') Alert.alert('未能配对', message); } finally { setBusy(''); } }
   const heartbeat = useCallback(async (active: boolean, phoneLabel = savedLabel) => {
-    const response = await call('/heartbeat', { label: phoneLabel.trim() || Executor.status().deviceName, account, accounts: Object.fromEntries(Object.entries({ ...accounts, ...(account ? { whatsapp: account } : {}) }).filter(([, value]) => value.trim())), installed: Executor.status().installed, ready: active, accessibility: Executor.status().accessibility, unlocked: Executor.status().unlocked, app_version: '0.4.0', protocol: 3 });
+    const response = await call('/heartbeat', { label: phoneLabel.trim() || Executor.status().deviceName, account, accounts: Object.fromEntries(Object.entries({ ...accounts, ...(account ? { whatsapp: account } : {}) }).filter(([, value]) => value.trim())), installed: Executor.status().installed, ready: active, accessibility: Executor.status().accessibility, unlocked: Executor.status().unlocked, app_version: expo.version, protocol: 3 });
     if (Executor.connectionPaused()) return response;
     setConnected(true); setConnectionError(''); setConnectedAt(new Date().toLocaleTimeString());
     setPending(response.pending_count || 0);
@@ -298,7 +299,7 @@ export default function App() {
         </View>}
         {panel === 'permissions' && <View style={styles.card}><Text style={styles.heading}>运行检查</Text><Text style={styles.small}>{paired ? '✓ 已配对' : '○ 尚未配对'}</Text><Text style={styles.small}>{status?.accessibility ? '✓ 无障碍已开启并连接' : status?.accessibilityEnabled ? '○ 无障碍已开启，等待系统连接' : '○ 无障碍尚未开启'}</Text>{status?.accessibilityEnabled && !status?.accessibility && <Text style={styles.caption}>权限已开启，无需重复授权。请退出手机自动化检查工具并稍候；仍未恢复时，可在系统设置关闭再开启“Beacon 手机执行”。连接状态会自动刷新。</Text>}<Text style={styles.small}>{status?.unlocked ? '✓ 手机已解锁' : '○ 请解锁手机'}</Text><Text style={styles.small}>已安装渠道：{status?.installed?.map(channelLabel).join('、') || '尚未检测到'}</Text>{button('打开无障碍设置', 'permissions', () => Executor.permissions(), true)}{paired && button('开启自动执行', 'start', start)}<Text style={styles.caption}>完成检查不会领取或发送任务。</Text></View>}
         {panel === 'notifications' && (paired ? <ReplyNotifications /> : <View style={styles.card}><Text style={styles.small}>请先绑定手机，再设置回复通知。</Text>{button('绑定手机', 'go-pair', () => setPanel('connection'), true)}</View>)}
-        {panel === 'about' && <View style={styles.card}><Image source={require('./assets/brand/logo.png')} style={{width:80,height:52,alignSelf:'center'}} resizeMode="contain" accessibilityLabel="小当家" /><Text style={styles.heading}>Beacon 手机助手</Text><Text style={styles.small}>版本 1.0.0 · 社媒执行终端</Text><Text style={styles.small}>消息在网页准备并确认，手机按任务核对目标后执行。执行记录与客户回复回到 Beacon。</Text><Text style={styles.small}>账号名称由资料页识别后确认，或手动记录，不代表持续监控登录身份。平台安装与真实收发能力分别验收。</Text><Text style={styles.copyright}>© {new Date().getFullYear()} 南京小当家文化咨询有限公司</Text></View>}
+        {panel === 'about' && <View style={styles.card}><Image source={require('./assets/brand/logo.png')} style={{width:80,height:52,alignSelf:'center'}} resizeMode="contain" accessibilityLabel="小当家" /><Text style={styles.heading}>Beacon 手机助手</Text><Text style={styles.small}>版本 {expo.version} · 社媒执行终端</Text><Text style={styles.small}>消息在网页准备并确认，手机按任务核对目标后执行。执行记录与客户回复回到 Beacon。</Text><Text style={styles.small}>账号名称由资料页识别后确认，或手动记录，不代表持续监控登录身份。平台安装与真实收发能力分别验收。</Text><Text style={styles.copyright}>© {new Date().getFullYear()} 南京小当家文化咨询有限公司</Text></View>}
       </>}
       {tab === '记录' && <>
         <View style={styles.filters}>{['全部', '已完成', '需处理'].map(f => <Pressable accessibilityRole="button" accessibilityState={{selected:recordFilter === f}} key={f} onPress={() => setRecordFilter(f)} style={[styles.filter,recordFilter === f && styles.selectedFilter]}><Text style={[styles.filterText,recordFilter === f && {color:RED}]}>{f}</Text></Pressable>)}</View>

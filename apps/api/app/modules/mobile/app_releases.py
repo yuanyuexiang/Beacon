@@ -32,6 +32,9 @@ router = APIRouter(prefix="/mobile/app", tags=["mobile-app"])
 public_router = APIRouter(prefix="/api/mobile/app-download", tags=["mobile-app"])
 MAX_BYTES = 256 * 1024**2
 LINK_SECONDS = 15 * 60
+# Public certificate fingerprints from the distributed 1.0.0 APK and the dedicated release key.
+LEGACY_DEBUG_SIGNER = "fac61745dc0903786fb9ede62a962b399f7348f0bb6f899b8332667591033b9c"
+RELEASE_SIGNER = "036bccb24ab07939f3f23624dcf9ac8842f7ede795deda2454e699ab564984c9"
 logger = logging.getLogger(__name__)
 
 
@@ -74,11 +77,49 @@ def publications(db: Session) -> list[dict]:
     )
 
 
-def release(db: Session, identity: str) -> dict:
-    item = next((r for r in uploads(db) if r["id"] == identity), None)
-    if not item:
-        raise HTTPException(404, "安装包不存在")
-    return item
+class ReleaseHistory:
+    """Only the first publication or an explicit migration can establish a signing certificate."""
+
+    def __init__(self, db: Session):
+        self.history = publications(db)
+        self.items = {r["id"]: r for r in uploads(db)}
+        self.published_ids = {p["release_id"] for p in self.history}
+        self.current = self.version(self.history[0]) if self.history else None
+        migration = next((p for p in self.history if p.get("signer_migration")), None)
+        self.migrated = migration is not None
+        self.pinned = self.version(migration or self.history[-1])["signer_sha256"] if self.history else None
+
+    def version(self, publication: dict) -> dict:
+        return {**self.items[publication["release_id"]], **publication}
+
+    def previous(self) -> dict | None:
+        if self.current:
+            for p in self.history:
+                if p["release_id"] != self.current["id"]:
+                    item = self.version(p)
+                    return item if self.matches(item) else None
+        return None
+
+    def matches(self, item: dict) -> bool:
+        return not self.pinned or hmac.compare_digest(self.pinned, item["signer_sha256"])
+
+    def can_migrate(self, item: dict) -> bool:
+        return (
+            not self.migrated
+            and self.pinned == LEGACY_DEBUG_SIGNER
+            and self.current is not None
+            and self.current["signer_sha256"] == LEGACY_DEBUG_SIGNER
+            and item["package"] == apktools.PACKAGE
+            and item["signer_sha256"] == RELEASE_SIGNER
+            and not item.get("development_signature")
+            and item["version_code"] > self.current["version_code"]
+        )
+
+    def check_signer(self, item: dict) -> None:
+        if not self.matches(item) and not self.can_migrate(item):
+            if self.pinned == LEGACY_DEBUG_SIGNER and item["signer_sha256"] == RELEASE_SIGNER:
+                raise HTTPException(409, "切换正式签名需要更高构建号的正式安装包")
+            raise HTTPException(409, "签名与已发布版本不一致，无法覆盖安装，请使用原签名密钥重新构建")
 
 
 def artifact(item: dict) -> Path:
@@ -88,36 +129,22 @@ def artifact(item: dict) -> Path:
     return path
 
 
-def pinned_signer(db: Session) -> str | None:
-    history = publications(db)
-    return release(db, history[-1]["release_id"])["signer_sha256"] if history else None
-
-
-def check_signer(db: Session, item: dict) -> None:
-    pinned = pinned_signer(db)
-    if pinned and not hmac.compare_digest(pinned, item["signer_sha256"]):
-        raise HTTPException(409, "签名与已发布版本不一致，无法覆盖安装；请使用原签名密钥重新构建")
-
-
 @router.get("")
 def catalog(db: Session = Depends(get_db), op: Operator = Depends(current_operator)):
-    all_uploads = {r["id"]: r for r in uploads(db)}
-    history = publications(db)
-    versions: list[dict] = []
-    for publication in history:
-        if not any(r["id"] == publication["release_id"] for r in versions):
-            versions.append({**all_uploads[publication["release_id"]], **publication})
-    published_ids = {p["release_id"] for p in history}
+    releases = ReleaseHistory(db)
+    drafts = []
+    if op.role == "admin":
+        for item in releases.items.values():
+            if item["id"] in releases.published_ids:
+                continue
+            migration = releases.can_migrate(item)
+            if releases.matches(item) or migration:
+                drafts.append({**item, "requires_signer_migration": migration})
     return {
-        "current": versions[0] if versions else None,
-        "previous": versions[1] if len(versions) > 1 else None,
-        "drafts": sorted(
-            [r for r in all_uploads.values() if r["id"] not in published_ids],
-            key=lambda r: r["uploaded_at"],
-            reverse=True,
-        )
-        if op.role == "admin"
-        else [],
+        "current": releases.current,
+        "previous": releases.previous(),
+        "drafts": sorted(drafts, key=lambda r: r["uploaded_at"], reverse=True),
+        "legacy_reinstall_required": releases.migrated,
         "max_bytes": MAX_BYTES,
         "server": get_settings().mobile_public_url,
         "validator_available": apktools.available() if op.role == "admin" else None,
@@ -157,13 +184,14 @@ async def upload(request: Request, db: Session = Depends(get_db), op: Operator =
 async def save_upload(temporary: Path, size: int, checksum: str, db: Session, op: Operator):
     info = await run_in_threadpool(apktools.inspect, temporary)
     db.execute(text("SELECT pg_advisory_xact_lock(71801801)"))
-    check_signer(db, info)
-    existing = next((r for r in uploads(db) if r["sha256"] == checksum), None)
+    releases = ReleaseHistory(db)
+    releases.check_signer(info)
+    existing = next((r for r in releases.items.values() if r["sha256"] == checksum), None)
     destination = directory() / (checksum + ".apk")
     # Atomic replace also repairs a missing file from an incomplete backup restore.
     os.replace(temporary, destination)
     if existing:
-        return {**existing, "already_published": any(p["release_id"] == existing["id"] for p in publications(db))}
+        return {**existing, "already_published": existing["id"] in releases.published_ids}
     identity = str(uuid.uuid4())
     item = {
         **info,
@@ -239,6 +267,7 @@ class PublishIn(BaseModel):
     expected_current_id: uuid.UUID | None = Field(...)
     notes: str = Field(default="", max_length=3000)
     rollback: bool = False
+    confirm_signer_migration: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
 
 
 @router.post("/{identity}/publish")
@@ -247,32 +276,53 @@ def publish(
 ):
     admin(op)
     db.execute(text("SELECT pg_advisory_xact_lock(71801801)"))
-    history = publications(db)
-    current = history[0]["release_id"] if history else None
-    if (str(body.expected_current_id) if body.expected_current_id else None) != current:
+    releases = ReleaseHistory(db)
+    current = releases.current
+    if (str(body.expected_current_id) if body.expected_current_id else None) != (current["id"] if current else None):
         raise HTTPException(409, "当前发布版本已变化，请刷新后重新确认")
-    item = release(db, str(identity))
-    check_signer(db, item)
-    artifact(item)
+    item = releases.items.get(str(identity))
+    if not item:
+        raise HTTPException(404, "安装包不存在")
+    releases.check_signer(item)
+    migrating = releases.can_migrate(item)
+    if migrating:
+        if body.rollback or body.confirm_signer_migration != item["signer_sha256"]:
+            raise HTTPException(409, "请单独确认切换正式签名，旧签名手机需卸载重装并重新配对")
+    elif body.confirm_signer_migration is not None:
+        raise HTTPException(409, "当前版本无需切换签名，请刷新后重新确认")
     if body.rollback:
-        previous = next((p["release_id"] for p in history if p["release_id"] != current), None)
-        if str(identity) != previous:
-            raise HTTPException(409, "只能回退到上一发布版本")
-    elif current and item["version_code"] < release(db, current)["version_code"]:
+        previous = releases.previous()
+        if not previous or str(identity) != previous["id"]:
+            raise HTTPException(409, "只能回退到相同签名的上一发布版本")
+    elif current and item["version_code"] < current["version_code"]:
         raise HTTPException(409, "不能将旧版本作为更新发布，请使用回退操作")
+    path = artifact(item)
+    with path.open("rb") as stream:
+        if hashlib.file_digest(stream, "sha256").hexdigest() != item["sha256"]:
+            raise HTTPException(409, "安装包内容已变化，请重新上传")
+    publication = {
+        "release_id": str(identity),
+        "notes": body.notes.strip(),
+        "rollback": body.rollback,
+        "published_at": datetime.now(UTC).isoformat(),
+        "published_by": op.username,
+    }
+    if migrating and current:
+        verified = apktools.inspect(path)
+        if not releases.can_migrate(verified) or verified["version_code"] != item["version_code"]:
+            raise HTTPException(409, "签名或构建号复核失败，请重新上传")
+        publication["signer_migration"] = {
+            "from_release_id": current["id"],
+            "from_sha256": current["signer_sha256"],
+            "to_sha256": verified["signer_sha256"],
+        }
     audit.record(
         db,
         op,
         "mobile_app_published",
         "mobile_app",
         identity,
-        after={
-            "release_id": str(identity),
-            "notes": body.notes.strip(),
-            "rollback": body.rollback,
-            "published_at": datetime.now(UTC).isoformat(),
-            "published_by": op.username,
-        },
+        after=publication,
     )
     db.commit()
     return {"ok": True}
@@ -286,11 +336,11 @@ def token_signature(value: str) -> str:
 def download_link(db: Session = Depends(get_db), op: Operator = Depends(current_operator)):
     if op.role not in {"admin", "director", "member"}:
         raise HTTPException(403, "只读账号不能获取安装包下载链接")
-    history = publications(db)
-    if not history:
+    current = ReleaseHistory(db).current
+    if not current:
         raise HTTPException(404, "管理员尚未发布安装包")
-    identity = history[0]["release_id"]
-    artifact(release(db, identity))
+    identity = current["id"]
+    artifact(current)
     expires = int(time.time()) + LINK_SECONDS
     payload = (
         base64.urlsafe_b64encode(
@@ -337,9 +387,12 @@ def download(identity: uuid.UUID, token: str, db: Session = Depends(get_db)):
             raise ValueError()
     except (ValueError, TypeError, KeyError) as exc:
         raise HTTPException(403, "下载链接已失效，请回到“我的手机”重新获取") from exc
-    if not any(p["release_id"] == str(identity) for p in publications(db)):
+    releases = ReleaseHistory(db)
+    if str(identity) not in releases.published_ids:
         raise HTTPException(404, "安装包尚未发布")
-    item = release(db, str(identity))
+    item = releases.items[str(identity)]
+    if not releases.matches(item):
+        raise HTTPException(403, "安装包签名已更换，请回到“我的手机”重新获取下载链接")
     return FileResponse(
         artifact(item),
         media_type="application/vnd.android.package-archive",

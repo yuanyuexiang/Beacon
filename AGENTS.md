@@ -6,6 +6,10 @@ Beacon 是餐厅菜单销售线索工具。T0/T1 技术探索已完成（`plan/e
 
 当前工作台、迁移 `d186a0010001` 与验收边界见[五轮优化说明](plan/workbench-optimization.md)。可选独立名单进程为 `cd apps/api && uv run python -m app.modules.leads.worker`，采用时关闭 API 内的名单线程。默认部署不变。专项验证为 `cd apps/api && uv run pytest tests/test_communication.py tests/test_assignment.py tests/test_conversations.py tests/test_mobile.py tests/test_mobile_notifications.py tests/test_workflow_worker.py -q`。浏览器回归按说明使用全模拟接口。
 
+Android 正式包的签名与版本见[手机助手构建说明](apps/mobile-agent/README.md#android-正式签名)。在 `apps/mobile-agent/android` 运行 `apksigner verify --verbose --print-certs app/build/outputs/apk/release/app-release.apk` 核对正式证书。
+
+分发换签验收在 `apps/api` 运行 `uv run pytest tests/test_mobile_app_releases.py -q`。设置可用的 `JAVA_HOME`，并将 `BEACON_TEST_LEGACY_APK`、`BEACON_TEST_APK` 分别指向旧版和正式版 APK 的绝对路径，可追加两份真实文件的隔离测试。只允许已登记的旧开发证书一次性切换至指定正式证书，操作见[管理员换签说明](docs/操作手册.md#首次切换正式签名)。
+
 - `欧洲餐厅菜单设计与印刷获客系统方案.md`：主要产品方案。
 - `plan/roadmap.md`：验证阶段、开发顺序与实施边界。
 - `plan/validation.md`：抽样、证据、渠道准入、指标与阶段判定条件。

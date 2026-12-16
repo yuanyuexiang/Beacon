@@ -1,0 +1,32 @@
+// The production key lives outside the project. Release builds must fail if it is missing.
+def aliasName = 'beacon-release'
+def keyFile = new File(System.getProperty('user.home'), '.config/beacon/android-release/beacon-release.p12')
+def password = providers.environmentVariable('BEACON_ANDROID_STORE_PASSWORD').orNull
+if (!password && keyFile.isFile() && new File('/usr/bin/security').isFile()) {
+    def lookup = providers.exec {
+        commandLine '/usr/bin/security', 'find-generic-password', '-s', 'com.beacon.mobile.android.release',
+            '-a', aliasName, '-w'
+        ignoreExitValue = true
+    }
+    if (lookup.result.get().exitValue == 0) {
+        password = lookup.standardOutput.asText.get().trim()
+    }
+}
+def releaseKey = android.signingConfigs.create('beaconRelease') {
+    storeType 'PKCS12'
+    storeFile keyFile
+    keyAlias aliasName
+    storePassword password
+    keyPassword password
+}
+android.buildTypes.release.signingConfig = releaseKey
+
+// Gradle otherwise permits an unsigned build when a signing property is absent.
+def hasReleasePassword = !!password
+tasks.matching { it.name == 'preReleaseBuild' }.configureEach {
+    doFirst {
+        if (!keyFile.isFile() || !hasReleasePassword) {
+            throw new GradleException('缺少 Beacon Release 密钥或口令，请检查手机助手构建说明。')
+        }
+    }
+}

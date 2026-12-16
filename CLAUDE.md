@@ -51,6 +51,8 @@ actionlint .github/workflows/ci-cd.yml
 - **后台执行**：名单流水线是 API 进程 lifespan 内的线程（`modules/leads/worker.py`，测试中由 `BEACON_WORKFLOW_WORKER_ENABLED=false` 关闭）；`directory-worker`、`gmail-worker` 是用 API 镜像起的独立进程（`python -m app.modules.<x>.worker`）。`services/gmail` 是持有 Gmail 凭据的独立 HTTP 服务，API 通过 `BEACON_*_SERVICE_URL` + token 文件调用；`services/maps` 是 Playwright Chrome + Xvfb 执行器，主动连 API 领取任务。
 - **Web（`apps/web/`）**：Next.js 15 App Router + Ant Design；`next.config.ts` 把 `/api/*` 重写到后端以保持同源 cookie，所有请求走 `src/lib/api.ts`。可测试的纯逻辑放在 `src/lib/*.ts`，Vitest 测试在 `apps/web/tests/`；页面在 `src/app/`，大组件在 `src/components/`。
 - **手机端（`apps/mobile-agent/`）**：Expo + 本地原生模块 `modules/beacon-executor`（Android 无障碍／通知监听执行），通过 API `mobile` 模块配对与领取任务；`android/` 由 prebuild 生成、不提交。改 Expo API 前先读该目录的 `AGENTS.md`，原生构建见其 `README.md`。
+- Android 正式包的签名与版本见[手机助手构建说明](apps/mobile-agent/README.md#android-正式签名)。在 `apps/mobile-agent/android` 运行 `apksigner verify --verbose --print-certs app/build/outputs/apk/release/app-release.apk` 核对正式证书。
+- 分发换签验收在 `apps/api` 运行 `uv run pytest tests/test_mobile_app_releases.py -q`。设置可用的 `JAVA_HOME`，并将 `BEACON_TEST_LEGACY_APK`、`BEACON_TEST_APK` 分别指向旧版和正式版 APK 的绝对路径，可追加两份真实文件的隔离测试。只允许已登记的旧开发证书一次性切换至指定正式证书，操作见[管理员换签说明](docs/操作手册.md#首次切换正式签名)。
 
 ### 改数据模型时的连带修改
 
