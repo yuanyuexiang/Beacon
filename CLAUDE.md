@@ -6,6 +6,8 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## 当前状态与依据
 
+当前工作台、迁移 `d186a0010001` 与验收边界见[五轮优化说明](plan/workbench-optimization.md)。可选独立名单进程为 `cd apps/api && uv run python -m app.modules.leads.worker`，采用时关闭 API 内的名单线程。默认部署不变。专项验证为 `cd apps/api && uv run pytest tests/test_communication.py tests/test_assignment.py tests/test_conversations.py tests/test_mobile.py tests/test_mobile_notifications.py tests/test_workflow_worker.py -q`。浏览器回归按说明使用全模拟接口。
+
 Beacon 是英国餐厅菜单设计与印刷业务的获客工作台：FSA 名单 → 网站／联系方式补全 → 菜单获取与分析 → 人工核对 → AI 起草 → 预览确认后经 Gmail、手机执行器或人工触达 → 回复与会话跟进。T0/T1 技术探索（`plan/exploration.md`）、V 第一批（`plan/validation-report-v1.md`）、DeepSeek 转录评测（`plan/model-eval-v1.md`）已完成；之后功能持续扩展，已有经用户逐次授权的真实发送和回复测试（见 `plan/mobile-multichannel.md`、`plan/mobile-notifications.md`）。研究脚本在 `scripts/`，受控数据在 `data/`（已忽略，不提交）。
 
 先阅读 `AGENTS.md`、`欧洲餐厅菜单设计与印刷获客系统方案.md`、`plan/roadmap.md`、`plan/development.md`、`plan/validation.md`。**`plan/decisions.md` 是决策的完整记录，`plan/tasks.md` 是任务状态**：开始/完成跟踪任务时更新 tasks.md，新确定的设计选择写入 decisions.md，不再在本文件追加 D 条目。本文件只摘录仍有效的边界；与 decisions.md 最新条目或代码冲突时，以后者为准，并顺手修正本文件。功能操作见 `docs/操作手册.md`、`docs/客户沟通工作台.md`（`docs/` 已整体加入 .gitignore：仓库中只有早前已跟踪的文件，新增文档默认不会被提交）。
@@ -91,7 +93,7 @@ actionlint .github/workflows/ci-cd.yml
 各条详细范围以 `plan/decisions.md` 对应条目为准。
 
 - **真实发送**：开发和测试默认不向真实客户或平台发送；真实发送、真实平台测试须用户逐次明确授权并指定目标与原文，不擅自选择测试目标。用户接受方案方向不等于授权代发营销消息。
-- **Gmail（D47/D73）**：独立容器持有凭据，网页 OAuth（PKCE、管理员会话绑定）；发送与批量队列默认暂停，重新连接后暂停发送并让旧预览失效。见 `docs/Gmail邮件服务.md`。
+- **Gmail（D47/D73）**：独立容器持有凭据，网页 OAuth（PKCE、管理员会话绑定）；已确认邮件可由后台直接执行，可暂停待执行邮件。变更邮箱须重新确认，未知结果须先对账。见 `docs/Gmail邮件服务.md`。
 - **Meta API 已停用（2026-12-02）**：调研确认无法通过 Meta API 主动触达客户，FB／INS 等社媒全部走手机执行或人工执行。`services/meta`、outreach 接口与 worker、设置页入口已删除；历史社媒表保留只读，结果未知的历史记录由管理员经 `/api/outreach/legacy/deliveries/{id}/resolve` 人工结案。不要重新引入 Meta 发送路径。
 - **手机执行（2026-11-05 起）**：网页最终预览确认后入队；手机由用户开启工作模式后自动领取、执行并回填，锁屏、断网、未知结果或权限阻塞时暂停，进程重启不自动恢复发送。模型不能改写已确认的消息；通知监听默认关闭、按渠道开启，会上传所选渠道全部单聊通知，未关联的服务端只留 3 天。代码或模拟通过不代表各平台实机通过，验收记录见 `plan/mobile-*.md`。
 - **Maps 菜单（D43/D46/D50）**：仅单家手动触发，专用浏览器会话（不复制日常 Chrome、不自动登录、不存密码），最多菜单区前 5 张，核对名称／地址／邮编；服务器匿名会话可能 limited_view，未证明采集成功。命令见操作手册 D46/D50。

@@ -271,6 +271,11 @@ def sync_replies(db: Session) -> dict:
     if not deliveries:
         return {"checked": 0, "replies": 0}
     result = client.call("POST", "/replies", {"message_ids": [row.gmail_message_id for row in deliveries]})
+    failed = set(result.get("failed_message_ids", []))
+    for row in deliveries:
+        if row.gmail_message_id in failed:
+            row.checked_at = now()
+            row.last_error = "回复同步暂时失败，已安排下轮重试"
     new = 0
     by_message = {row.gmail_message_id: row for row in deliveries}
     for thread in result.get("results", []):
@@ -308,8 +313,9 @@ def sync_replies(db: Session) -> dict:
             )
             new += int(created)
         delivery.checked_at = now()
+        delivery.last_error = None
     db.commit()
-    return {"checked": len(deliveries), "replies": new}
+    return {"checked": len(deliveries) - len(failed), "replies": new, "failed": len(failed)}
 
 
 def tick(db: Session) -> None:

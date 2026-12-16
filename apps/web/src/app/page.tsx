@@ -7,6 +7,8 @@ import { api } from "@/lib/api";
 import { BRAND, Bars, HeroBand, StatCard } from "@/components/ui";
 import { formatRatio, type Ratio } from "@/lib/format";
 
+import Today from "@/components/Today";
+
 type Batch = { batch_key: string; region: string | null; country: string; candidate_count: number | null; source_version: string | null; created_at: string; sampling_method: string | null };
 type Summary = { batch_key: string; observation_until?: string | null; counts: Record<string, number>; ratios: Record<string, Ratio>; by_channel: Record<string, { sent: number; replied: number }>; costs: Record<string, { minutes: number; entries: number; amount_by_currency: Record<string, string> }>; unit_costs: Record<string, unknown> };
 
@@ -54,6 +56,7 @@ export default function Dashboard() {
           {b && <span>建立于 {b.created_at.slice(0, 10)}</span>}
         </div>}
       </HeroBand>
+      <Today />
       {!s ? <Card><Empty description="没有批次。先到「批次与线索」用 FSA 建立候选。" /></Card> : (
         <>
           <Row gutter={[16, 16]}>

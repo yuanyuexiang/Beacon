@@ -5,14 +5,18 @@ import shutil
 import uuid
 from typing import Any
 
-from sqlalchemy import delete, func, select
+from fastapi import HTTPException
+from sqlalchemy import delete, func, select, text
 from sqlalchemy.orm import Session
 
 from app.core.files import resolve_within
 from app.modules.content.models import ContentPiece
+from app.modules.gmail.models import EmailDelivery
 from app.modules.leads.models import Batch, BatchLead, ImportRun, Lead
 from app.modules.leads.runs import BatchRun
 from app.modules.menus.models import MenuAnalysis, MenuAsset
+from app.modules.mobile.models import Execution
+from app.modules.outreach.models import OutreachDelivery
 from app.modules.sales.models import ChannelEligibility, CostEntry, Event, ManualTask, Suppression, TaskStatus
 
 
@@ -38,7 +42,13 @@ def preview(db: Session, batch: Batch) -> dict[str, Any]:
         return int(db.scalar(select(func.count()).select_from(model).where(*where)) or 0)
 
     assets = select(MenuAsset.id).where(MenuAsset.lead_id.in_(doomed))
+    tasks = select(ManualTask.id).where(ManualTask.lead_id.in_(doomed))
+    unresolved = sum(
+        n(model, model.task_id.in_(tasks), model.status.in_(["sending", "unknown"]))
+        for model in (Execution, EmailDelivery, OutreachDelivery)
+    )
     return {
+        "unresolved_deliveries": unresolved,
         "batch_key": batch.batch_key,
         "leads_in_batch": len(doomed) + kept_shared + kept_suppressed,
         "leads_deleted": len(doomed),
@@ -63,7 +73,14 @@ def preview(db: Session, batch: Batch) -> dict[str, Any]:
 
 def delete_batch(db: Session, batch: Batch) -> dict[str, Any]:
     """删除批次及只属于它的门店数据。调用方负责审计与提交；提交后再调用 remove_files 清理文件。"""
+    # 与手机确认、邮件 worker 保持相同锁序。先锁门店再重新判断共享与拒收。
+    for key in (1801105, 470012, 480012):
+        db.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": key})
+    members = select(BatchLead.lead_id).where(BatchLead.batch_id == batch.id)
+    db.scalars(select(Lead.id).where(Lead.id.in_(members)).order_by(Lead.id).with_for_update()).all()
     result = preview(db, batch)
+    if result["unresolved_deliveries"]:
+        raise HTTPException(409, "此名单有发送中或结果未知的记录，请先在客户沟通中核对后再删除")
     doomed, _, _ = _split(db, batch)
     db.execute(delete(CostEntry).where(CostEntry.batch_id == batch.id))
     db.execute(delete(ImportRun).where(ImportRun.batch_id == batch.id))

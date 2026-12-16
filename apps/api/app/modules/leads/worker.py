@@ -80,3 +80,17 @@ def run(stop: threading.Event) -> None:
             # 不打印可能包含网页/凭据的异常内容；检查点在下一轮恢复。
             logging.warning("名单后台调度失败，稍后从检查点恢复")
         stop.wait(1 if worked else 5)
+
+
+def main() -> None:
+    """可选独立进程，接到停止信号后让当前工作块完成检查点。"""
+    import signal
+
+    stop = threading.Event()
+    for sig in (signal.SIGINT, signal.SIGTERM):
+        signal.signal(sig, lambda *_: stop.set())
+    run(stop)
+
+
+if __name__ == "__main__":
+    main()

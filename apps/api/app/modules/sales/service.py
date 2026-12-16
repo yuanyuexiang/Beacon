@@ -7,7 +7,7 @@
 import uuid
 from datetime import UTC, datetime
 
-from sqlalchemy import or_, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
 from app.modules.content import service as content_service
@@ -77,7 +77,11 @@ def upsert_eligibility(db: Session, lead_id: uuid.UUID, data: dict, by: str) -> 
 def is_suppressed(db: Session, lead_id: uuid.UUID, contact_ref: str | None) -> Suppression | None:
     conds = [(Suppression.scope == SuppressionScope.lead) & (Suppression.lead_id == lead_id)]
     if contact_ref:
-        conds.append((Suppression.scope == SuppressionScope.contact) & (Suppression.contact_ref == contact_ref))
+        value = contact_ref.strip()
+        match = Suppression.contact_ref == value
+        if "@" in value and "://" not in value:
+            match = func.lower(func.trim(Suppression.contact_ref)) == value.lower()
+        conds.append((Suppression.scope == SuppressionScope.contact) & match)
     return db.scalar(select(Suppression).where(or_(*conds)).limit(1))
 
 
@@ -327,7 +331,8 @@ def record_event(db: Session, lead_id: uuid.UUID, data: dict, by: str, *, strict
             raise SalesError("事件键已用于其他客户，请重新生成事件键")
         # 同键同内容是重试，直接复用；人工录入时同键不同内容（如改成退订）不能被静默当成重复。
         if strict and (
-            existing.kind != kind
+            existing.occurred_at != data.get("occurred_at")
+            or existing.kind != kind
             or existing.channel != channel
             or (existing.payload or {}) != (data.get("payload") or {})
         ):
@@ -389,13 +394,38 @@ def record_event(db: Session, lead_id: uuid.UUID, data: dict, by: str, *, strict
         q = select(ChannelEligibility).where(ChannelEligibility.lead_id == lead_id)
         if channel:
             q = q.where(ChannelEligibility.channel == channel)
-        if cref:
-            q = q.where(ChannelEligibility.contact_ref == cref)
+        if contact_id := (ev.payload or {}).get("eligibility_id"):
+            try:
+                q = q.where(ChannelEligibility.id == uuid.UUID(str(contact_id)))
+            except ValueError as exc:
+                raise SalesError("退信联系记录标识无效") from exc
+        elif isinstance(cref, str) and cref.strip():
+            if channel == Channel.email:
+                q = q.where(func.lower(func.trim(ChannelEligibility.contact_ref)) == cref.strip().lower())
+            else:
+                q = q.where(ChannelEligibility.contact_ref == cref)
+        elif task_id := (ev.payload or {}).get("task_id"):
+            try:
+                q = q.where(
+                    ChannelEligibility.id.in_(
+                        select(ManualTask.eligibility_id).where(
+                            ManualTask.lead_id == lead_id, ManualTask.id == uuid.UUID(str(task_id))
+                        )
+                    )
+                )
+            except ValueError as exc:
+                raise SalesError("退信任务标识无效") from exc
+        else:
+            # 老记录可能只标记渠道。存在多个候选时不能批量判无效。
+            unique = list(db.scalars(q.with_only_columns(ChannelEligibility.id).limit(2)))
+            q = q.where(ChannelEligibility.id.in_(unique if channel and len(unique) == 1 else []))
+        invalid = set()
         for e in db.scalars(q).all():
+            invalid.add(e.id)
             e.contact_usable = ContactUsable.invalid
             actions.append({"action": "contact_invalid", "eligibility_id": str(e.id)})
         for t in open_tasks:
-            if channel is None or t.channel == channel:
+            if t.eligibility_id in invalid:
                 t.status, t.status_reason = TaskStatus.cancelled, f"退信/无效（事件 {ev.event_key}）"
                 actions.append({"action": "cancel_task", "task_id": str(t.id)})
     ev.actions = actions

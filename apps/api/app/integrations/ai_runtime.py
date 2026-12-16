@@ -53,7 +53,9 @@ def workflow_scope(fn):
         if not task.params.get("ai_revision"):
             task.params = {**task.params, "ai_revision": revision(db)}
             db.commit()
-        with scope(task.params["ai_revision"]):
+        from app.integrations.ai_observation import track_workflow
+
+        with scope(task.params["ai_revision"]), track_workflow(task.params.get("ai_usage")):
             return fn(db, batch, task, *args, **kwargs)
 
     return wrapped

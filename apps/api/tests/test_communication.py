@@ -225,3 +225,111 @@ def test_read_draft_rechecks_current_admission_without_creating_task(client, db)
     other.role = "member"
     db.commit()
     assert session(other).get(endpoint).status_code == 404
+
+
+def test_auto_selected_contact_reuses_draft_in_batch(client, db):
+    lead = setup_lead(client, db)
+    contact = _elig(client, lead).json()
+    draft = prepare(client, lead)["draft"]
+    assert draft["eligibility_id"] == contact["id"]
+    assert prepare(client, lead)["draft"]["id"] == draft["id"]
+    assert prepare(client, lead, eligibility_id=contact["id"])["draft"]["id"] == draft["id"]
+
+
+def test_list_query_budget_and_revision(client, db):
+    from sqlalchemy import event
+
+    from app.modules.leads.models import Batch, Lead
+    from app.modules.sales import overview, summary
+    from app.modules.sales.models import Event, EventKind
+
+    setup_lead(client, db)
+    upload(client, "b1", "fhrsid,name\n" + "".join(f"{i},Cafe {i}\n" for i in range(10, 41)))
+    before = client.get("/api/communication/revision").json()
+    stamp = datetime.now(UTC)
+    for lid in db.scalars(select(Lead.id)):
+        db.add(
+            Event(
+                lead_id=lid,
+                kind=EventKind.note,
+                channel="email",
+                event_key=f"note:{lid}",
+                payload={},
+                recorded_by="tester",
+                recorded_at=stamp,
+                occurred_at=stamp,
+            )
+        )
+    db.commit()
+    after = client.get("/api/communication/revision").json()
+    assert "revision" in after and after != before and client.get("/api/communication/revision").json() == after
+    op = db.scalar(select(Operator).where(Operator.username == "tester"))
+    batch = db.scalar(select(Batch).where(Batch.batch_key == "b1"))
+    sql = []
+
+    def record(conn, cursor, statement, *args):
+        sql.append(statement)
+
+    engine = db.get_bind()
+    event.listen(engine, "before_cursor_execute", record)
+    try:
+        assert len(overview.overview(db=db, op=op, page_size=30)["items"]) == 30
+        assert len(sql) <= 20
+        sql.clear()
+        assert len(summary.per_lead_rows(db, batch)) >= 30
+        assert len(sql) <= 12
+    finally:
+        event.remove(engine, "before_cursor_execute", record)
+
+
+def test_today_matches_filtered_customers_and_new_reply(client, db):
+    from datetime import timedelta
+
+    from app.modules.sales.models import ManualTask
+
+    lid, _, _ = _ready(client, db)
+    contact = _elig(client, lid).json()["id"]
+    task = activate(client, prepare(client, lid)["draft"]["id"])
+    path = "/api/communication"
+
+    def check(focus, expected):
+        counts = client.get(path + "/today").json()
+        rows = client.get(f"{path}/overview?focus={focus}&page_size=1").json()
+        assert counts[focus] == rows["total"] == expected
+        if expected:
+            assert rows["items"][0]["focus_contact"] == contact
+
+    t = db.get(ManualTask, uuid.UUID(task["task_id"]))
+    t.follow_up_at = datetime.now(UTC) - timedelta(days=1)
+    db.commit()
+    check("pending", 1)
+    check("due", 1)
+    check("unread", 0)
+    assert client.post(f"/api/communication/tasks/{t.id}/manual-open").status_code == 200
+    assert client.post(f"/api/tasks/{t.id}/sent", json={"sent_at": datetime.now(UTC).isoformat()}).status_code == 200
+    db.refresh(t)
+    t.sent_at = datetime.now(UTC) - timedelta(days=8)
+    db.commit()
+    check("stale", 1)
+    check("waiting", 1)
+    assert (
+        client.post(
+            f"/api/leads/{lid}/events",
+            json={
+                "kind": "reply",
+                "channel": "email",
+                "event_key": "abc:reply",
+                "payload": {"eligibility_id": contact},
+            },
+        ).status_code
+        == 200
+    )
+    check("unread", 1)
+    check("waiting", 0)
+    check("stale", 0)
+    conv = client.get(f"{path}/conversations/{lid}").json()["items"][0]
+    assert (
+        client.put(f"{path}/conversations/{lid}/{contact}/read", json={"through": conv["read_through"]}).status_code
+        == 200
+    )
+    check("unread", 0)

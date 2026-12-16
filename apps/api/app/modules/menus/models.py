@@ -4,7 +4,7 @@ import enum
 import uuid
 from datetime import datetime
 
-from sqlalchemy import DateTime, Enum, ForeignKey, Integer, String, Text, UniqueConstraint
+from sqlalchemy import DateTime, Enum, ForeignKey, Index, Integer, String, Text, UniqueConstraint
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -113,3 +113,6 @@ class AnalysisCorrection(UUIDPk, Base):
     corrected_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
 
     analysis: Mapped[MenuAnalysis] = relationship(back_populates="corrections")
+
+
+Index("ix_menu_asset_lead_id_updated_at", MenuAsset.lead_id, MenuAsset.updated_at)

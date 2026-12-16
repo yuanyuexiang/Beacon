@@ -7,6 +7,7 @@ import Button from "@/components/AccessButton";
 import { phoneStatusLabel, MOBILE_ACTIONS, MOBILE_LABELS, mobilePlatform, phoneUnavailableReason, ExecutionPhone } from "@/lib/mobile-channels";
 import { MobileTask } from "./MobileChannel";
 import ChannelConditions from "./ChannelConditions";
+import { QUICK_REPLIES } from "@/lib/desk";
 import { api, json } from "@/lib/api";
 import { Assignee, Draft, MODES, taskLink } from "@/lib/communication";
 import { channelLabel } from "@/lib/format";
@@ -113,6 +114,10 @@ export default function MessageComposer({ draft, assignees, returnTo, sender, op
           {!phoneLoading && !phones.length && <Typography.Paragraph type="secondary">尚未找到当前账号绑定的手机。<Link href="/devices">配对或管理手机</Link></Typography.Paragraph>}
         </Form.Item>}
         {draft.channel === "email" && <Form.Item label="主题"><Input aria-label="邮件主题" value={subject} disabled={(!piece && !conversation) || busy || readOnly} maxLength={200} onChange={e => { dirty.current=true; edits.current.subject=e.target.value; setSubject(e.target.value); setIssues([]); }} /></Form.Item>}
+        {conversation && <Select<string> aria-label="常用短语" placeholder="插入常用短语" value={undefined} style={{width:170,marginBottom:8}} options={QUICK_REPLIES} disabled={busy || readOnly || !!body.trim()} onChange={value => {
+          if(edits.current.body.trim()) return;
+          dirty.current=true; edits.current.body=value; setBody(value); setIssues([]);
+        }} />}
         <Form.Item label="消息正文"><Input.TextArea aria-label="文案内容" value={body} rows={conversation ? 4 : 9} disabled={(!piece && !conversation) || busy || readOnly} placeholder={conversation ? "直接填写消息，或让 AI 根据当前会话起草" : "点击 AI 起草，根据门店和菜单资料生成消息后可直接修改"} onChange={e => { dirty.current=true; edits.current.body=e.target.value; setBody(e.target.value); setIssues([]); }} /></Form.Item>
       </Form>
       <Collapse ghost size="small" style={{marginBottom:8}} items={[{key:"identity",label:"查看发件署名与官网",children:<><Typography.Paragraph style={{whiteSpace:"pre-wrap"}}>{sender || "尚未配置署名"}</Typography.Paragraph><Typography.Paragraph type="secondary">署名来自个人账号和公司资料，不由 AI 自动改名。个人职务留空会沿用公司默认职务。</Typography.Paragraph><Space><Link href="/account">修改我的署名</Link>{me?.role === "admin" && <Link href="/settings?section=profile">修改品牌与官网</Link>}</Space></>}]} />

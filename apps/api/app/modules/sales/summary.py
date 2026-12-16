@@ -8,12 +8,14 @@ from datetime import UTC, datetime
 from decimal import Decimal
 
 from sqlalchemy import select
-from sqlalchemy.orm import Session
+from sqlalchemy.dialects.postgresql import distinct_on
+from sqlalchemy.orm import Session, load_only
 
 from app.modules.content.models import ContentPiece, ContentStatus
 from app.modules.leads.models import Batch, BatchLead, Lead, ScreeningClass
 from app.modules.menus.models import FetchStatus, MenuAnalysis, MenuAsset
 from app.modules.sales import channel_conditions
+from app.modules.sales.models import SENT as SENT_STATUSES
 from app.modules.sales.models import (
     ChannelEligibility,
     CostEntry,
@@ -23,11 +25,9 @@ from app.modules.sales.models import (
     ManualTask,
     Suppression,
     SuppressionScope,
-    TaskStatus,
 )
 
 POSITIVE_INTENTS = {"positive", "quote"}
-SENT_STATUSES = {TaskStatus.sent_manual, TaskStatus.sent_email, TaskStatus.sent_social}
 
 
 def _ratio(n: int, d: int) -> dict:
@@ -41,27 +41,22 @@ def _ratio(n: int, d: int) -> dict:
 
 def _latest_reviewed_confirmed(db: Session, asset_ids: list[uuid.UUID]) -> set[uuid.UUID]:
     """返回“最新分析版本已审核且至少一个已确认问题”的 asset_id 集合。"""
-    out: set[uuid.UUID] = set()
-    for aid in asset_ids:
-        a = db.scalar(
-            select(MenuAnalysis).where(MenuAnalysis.asset_id == aid).order_by(MenuAnalysis.version.desc()).limit(1)
-        )
-        if (
-            a
-            and a.review_state == "reviewed"
-            and any(i.get("confirmed") is True and not i.get("deleted") for i in (a.issues or []))
-        ):
-            out.add(aid)
-    return out
-
-
-def _sent_task_batches(db: Session, lead_id: uuid.UUID, tasks: list[ManualTask]) -> dict[str, uuid.UUID | None]:
-    # Older tasks without a recorded source only count when one batch can own them.
-    memberships = (
-        list(db.execute(select(Batch.id, Batch.created_at).join(BatchLead).where(BatchLead.lead_id == lead_id)))
-        if any(task.source_batch_id is None for task in tasks)
-        else []
+    # 每个文件仅取最新版本，避免把历史审核结果算入本次统计。
+    latest = (
+        select(MenuAnalysis.asset_id, MenuAnalysis.review_state, MenuAnalysis.issues)
+        .where(MenuAnalysis.asset_id.in_(asset_ids))
+        .ext(distinct_on(MenuAnalysis.asset_id))
+        .order_by(MenuAnalysis.asset_id, MenuAnalysis.version.desc())
     )
+    return {
+        a.asset_id
+        for a in db.execute(latest)
+        if a.review_state == "reviewed"
+        and any(i.get("confirmed") is True and not i.get("deleted") for i in a.issues or [])
+    }
+
+
+def _sent_task_batches(memberships: list, tasks: list[ManualTask]) -> dict[str, uuid.UUID | None]:
     result = {}
     for task in tasks:
         source = task.source_batch_id
@@ -104,29 +99,72 @@ def _reply_batch(
 
 def per_lead_rows(db: Session, batch: Batch) -> list[dict]:
     members = db.scalars(
-        select(BatchLead).where(BatchLead.batch_id == batch.id).order_by(BatchLead.sample_order.nulls_last())
+        select(Lead)
+        .join(BatchLead)
+        .where(BatchLead.batch_id == batch.id)
+        .options(load_only(Lead.id, Lead.name, Lead.source_key, Lead.screening_class, Lead.entity_status, Lead.website))
+        .order_by(BatchLead.sample_order.nulls_last(), Lead.id)
     ).all()
-    rows = []
-    for m in members:
-        lead = db.get(Lead, m.lead_id)
-        assert lead is not None
-        assets = db.scalars(select(MenuAsset).where(MenuAsset.lead_id == lead.id)).all()
-        fetched = [a for a in assets if a.fetch_status == FetchStatus.fetched]
-        confirmed_assets = _latest_reviewed_confirmed(db, [a.id for a in fetched])
-        eligs = db.scalars(select(ChannelEligibility).where(ChannelEligibility.lead_id == lead.id)).all()
-        suppressed = (
-            db.scalar(
-                select(Suppression)
-                .where(Suppression.scope == SuppressionScope.lead, Suppression.lead_id == lead.id)
-                .limit(1)
-            )
-            is not None
+    ids = [lead.id for lead in members]
+    if not ids:
+        return []
+    by_asset: dict[uuid.UUID, list[MenuAsset]] = defaultdict(list)
+    by_contact: dict[uuid.UUID, list[ChannelEligibility]] = defaultdict(list)
+    by_task: dict[uuid.UUID, list[ManualTask]] = defaultdict(list)
+    by_event: dict[uuid.UUID, list[Event]] = defaultdict(list)
+    memberships: dict[uuid.UUID, list] = defaultdict(list)
+    for asset in db.scalars(
+        select(MenuAsset)
+        .where(MenuAsset.lead_id.in_(ids))
+        .options(load_only(MenuAsset.lead_id, MenuAsset.kind, MenuAsset.fetch_status))
+    ):
+        by_asset[asset.lead_id].append(asset)
+    reviewed = _latest_reviewed_confirmed(
+        db, [a.id for group in by_asset.values() for a in group if a.fetch_status == FetchStatus.fetched]
+    )
+    for eligibility in db.scalars(select(ChannelEligibility).where(ChannelEligibility.lead_id.in_(ids))):
+        by_contact[eligibility.lead_id].append(eligibility)
+    for task in db.scalars(select(ManualTask).where(ManualTask.lead_id.in_(ids), ManualTask.status.in_(SENT_STATUSES))):
+        by_task[task.lead_id].append(task)
+    legacy = [k for k, items in by_task.items() if any(t.source_batch_id is None for t in items)]
+    if legacy:
+        for lead_id, bid, created in db.execute(
+            select(BatchLead.lead_id, Batch.id, Batch.created_at).join(Batch).where(BatchLead.lead_id.in_(legacy))
+        ):
+            memberships[lead_id].append((bid, created))
+    for ev in db.scalars(select(Event).where(Event.lead_id.in_(ids))):
+        by_event[ev.lead_id].append(ev)
+    approved_ids = set(
+        db.scalars(
+            select(ContentPiece.lead_id)
+            .distinct()
+            .where(ContentPiece.lead_id.in_(ids), ContentPiece.status == ContentStatus.approved)
         )
-        checked_at = datetime.now(UTC)
+    )
+    blocked = set(
+        db.scalars(
+            select(Suppression.lead_id).where(Suppression.scope == SuppressionScope.lead, Suppression.lead_id.in_(ids))
+        )
+    )
+    blocked_contacts = {
+        v.strip().lower() if "@" in v and "://" not in v else v
+        for v in db.scalars(select(Suppression.contact_ref).where(Suppression.scope == SuppressionScope.contact))
+        if v
+    }
+    rows = []
+    checked_at = datetime.now(UTC)
+    for lead in members:
+        assets = by_asset[lead.id]
+        fetched = [a for a in assets if a.fetch_status == FetchStatus.fetched]
+        confirmed_assets = any(a.id in reviewed for a in fetched)
+        eligs = by_contact[lead.id]
+        suppressed = lead.id in blocked
         allowed = [
             e
             for e in eligs
             if e.eligibility == Eligibility.allowed
+            and (e.contact_ref.strip().lower() if e.contact_ref and e.channel.value == "email" else e.contact_ref)
+            not in blocked_contacts
             and e.contact_usable != "invalid"
             and not (e.review_due_at and e.review_due_at < checked_at)
             and (
@@ -134,12 +172,10 @@ def per_lead_rows(db: Session, batch: Batch) -> list[dict]:
                 or not channel_conditions.missing(e.channel.value, e.conditions, checked_at)
             )
         ]
-        sent = list(
-            db.scalars(select(ManualTask).where(ManualTask.lead_id == lead.id, ManualTask.status.in_(SENT_STATUSES)))
-        )
-        sources = _sent_task_batches(db, lead.id, sent)
-        tasks = [task for task in sent if sources[str(task.id)] == batch.id]
-        events = db.scalars(select(Event).where(Event.lead_id == lead.id)).all()
+        sent = by_task[lead.id]
+        sources = _sent_task_batches(memberships[lead.id], sent)
+        tasks = [t for t in sent if sources[str(t.id)] == batch.id]
+        events = by_event[lead.id]
         contacts = {contact.id: contact for contact in eligs}
         replies = [
             event
@@ -147,14 +183,7 @@ def per_lead_rows(db: Session, batch: Batch) -> list[dict]:
             if event.kind == EventKind.reply and _reply_batch(event, sent, sources, contacts) == batch.id
         ]
         intents = {str((e.payload or {}).get("intent") or "unknown") for e in replies}
-        approved = (
-            db.scalar(
-                select(ContentPiece.id)
-                .where(ContentPiece.lead_id == lead.id, ContentPiece.status == ContentStatus.approved)
-                .limit(1)
-            )
-            is not None
-        )
+        approved = lead.id in approved_ids
         rows.append(
             {
                 "lead_id": str(lead.id),

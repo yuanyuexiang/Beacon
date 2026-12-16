@@ -33,6 +33,7 @@ def serialize(task: Workflow) -> dict:
         "step": task.step,
         "steps": task.steps,
         "results": task.results,
+        "ai_usage": params.get("ai_usage"),
         "error": task.error,
         "operator": task.started_by,
     }

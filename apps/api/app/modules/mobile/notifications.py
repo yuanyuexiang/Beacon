@@ -15,6 +15,7 @@ from app.core.models import Operator
 from app.modules.leads.models import Lead
 from app.modules.mobile.channels import PLATFORMS
 from app.modules.mobile.models import Device, Execution, ReplyNotification, ReplyThread
+from app.modules.mobile.retention import PENDING_RETENTION, clean, expired
 from app.modules.mobile.routes import Input, check_device_access, device_auth, lock
 from app.modules.sales import service
 from app.modules.sales.models import Event, EventKind, ManualTask
@@ -123,19 +124,6 @@ def record(
 
 
 # 待关联通知可能来自私人聊天：只短期保留供本人确认，过期即删除（2026-12-02 由 7 天缩短为 3 天）。
-PENDING_RETENTION = timedelta(days=3)
-
-
-def clean(db: Session) -> None:
-    now = service.now()
-    db.execute(
-        delete(ReplyNotification).where(
-            ((ReplyNotification.status == "pending") & (ReplyNotification.created_at < now - PENDING_RETENTION))
-            | ((ReplyNotification.status != "pending") & (ReplyNotification.created_at < now - timedelta(days=30)))
-        )
-    )
-
-
 @worker_router.post("/notifications")
 def receive(body: NoticeIn, d: Device = Depends(device_auth), db: Session = Depends(get_db)):
     if body.channel not in PLATFORMS or not body.body.strip():
@@ -265,7 +253,7 @@ def own(db: Session, identity: uuid.UUID, op: Operator) -> ReplyNotification:
     n = db.scalar(
         select(ReplyNotification)
         .join(Device)
-        .where(ReplyNotification.id == identity, Device.owner == op.username)
+        .where(ReplyNotification.id == identity, Device.owner == op.username, ~expired(service.now()))
         .with_for_update(of=ReplyNotification)
     )
     if not n:

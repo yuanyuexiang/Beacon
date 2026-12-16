@@ -98,11 +98,28 @@ class ReasonIn(BaseModel):
 
 
 class EventIn(BaseModel):
-    event_key: str
+    event_key: str = Field(min_length=1, max_length=128)
     kind: EventKind
     channel: Channel | None = None
     occurred_at: datetime | None = None
     payload: dict[str, Any] | None = None
+
+    @field_validator("payload")
+    @classmethod
+    def validate_event_refs(cls, data):
+        if data:
+            for key in ("eligibility_id", "task_id", "conversation_id"):
+                if data.get(key) is not None:
+                    try:
+                        data[key] = str(uuid.UUID(str(data[key])))
+                    except ValueError as exc:
+                        raise ValueError("事件关联记录标识无效") from exc
+            for key in ("contact_ref", "from", "gmail_thread_id"):
+                if data.get(key) is not None and not isinstance(data[key], str):
+                    raise ValueError("事件联系方式和线程标识必须是文本")
+            if len(data.get("contact_ref") or "") > 256:
+                raise ValueError("联系方式过长")
+        return data
 
 
 class EventOut(BaseModel):

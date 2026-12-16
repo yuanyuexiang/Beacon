@@ -4,7 +4,7 @@ import enum
 import uuid
 from datetime import datetime
 
-from sqlalchemy import DateTime, Enum, Float, ForeignKey, Integer, String, Text, UniqueConstraint
+from sqlalchemy import DateTime, Enum, Float, ForeignKey, Index, Integer, String, Text, UniqueConstraint
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -127,3 +127,6 @@ class ImportRun(UUIDPk, Timestamped, Base):
     error_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     errors: Mapped[list | None] = mapped_column(JSONB)  # [{row, reason}]
     operator: Mapped[str | None] = mapped_column(String(64))
+
+
+Index("ix_batch_lead_lead_id_batch_id", BatchLead.lead_id, BatchLead.batch_id)

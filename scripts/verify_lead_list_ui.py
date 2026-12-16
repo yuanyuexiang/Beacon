@@ -18,6 +18,13 @@ async def handle(route):
         writes.append(path)
     if path == "/api/auth/me":
         data = {"id": "ui", "username": "ui", "role": role, "must_change_password": False}
+    elif path == "/api/outreach-identity":
+        data = {"sender_identity":"Test","opt_out_text":"Let us know."}
+    elif path.endswith("/enrichment-history"):
+        data = []
+    elif path.startswith("/api/avatars/"):
+        await route.fulfill(status=204)
+        return
     elif path == "/api/batches":
         data = [{"id": "batch", "batch_key": "sales-view", "region": "Aberdeen", "country": "GB", "candidate_count": 1}]
     elif path.endswith("/workflow"):
@@ -58,11 +65,10 @@ async def main():
         headers = await table.locator("thead th").all_text_contents()
         assert [h for h in headers if h.strip()] == [
             "门店",
+            "资料完善",
             "负责人",
-            "沟通进展",
-            "下一步",
-            "联系方式",
-            "菜单",
+            "跟进状态",
+            "最近更新",
             "操作",
         ], headers
         await expect(page.get_by_text("fsa:123", exact=False)).to_have_count(0)
@@ -70,7 +76,7 @@ async def main():
         await expect(page.get_by_role("button", name="选择联系方式", exact=True)).to_be_visible()
         await table.locator(".ant-table-row-expand-icon").first.click()
         await expect(page.get_by_text("来源：fsa:123", exact=True)).to_be_visible()
-        await expect(page.get_by_role("button", name="查看核验结果", exact=True)).to_be_visible()
+        await expect(page.get_by_role("button",name="查看网站与来源",exact=True)).to_be_visible()
         await table.locator(".ant-table-row-expand-icon").first.click()
         Path("data/devchecks").mkdir(parents=True, exist_ok=True)
         await page.screenshot(path="data/devchecks/sales-lead-list.png", full_page=True, animations="disabled")

@@ -53,3 +53,16 @@ export function phoneStatusLabel(phone: ExecutionPhone): string {
   if (phone.status === 'ready') return phone.capabilities?.unlocked === false ? '在线 · 等待解锁' : '在线 · 执行就绪';
   return '在线 · 执行已暂停';
 }
+
+export const resultHelp: Record<string, string> = {
+  execution_error: '请查看执行记录，并在手机核实是否发出。',
+  not_registered: '对方未注册，请选择其他联系方式；普通电话仍可保留。',
+  messaging_unavailable: '对方未开放此联系入口，本次处理已完成，可按需换用其他渠道。',
+  connection_required: '需要先建立连接，请在手机处理。',
+  network_error: '检查手机网络后，可重新准备本次触达。',
+  account_action_required: '请在手机处理登录或账号状态，再重新准备。',
+  target_unverified: '未能确认目标聊天，可查看截图后人工处理。',
+  entry_not_found: '暂未找到发送入口，可人工接管。',
+  send_unconfirmed: '先核对实际聊天，确认结果前不要重复发送。',
+};
+export const canTakeOver = (status:string) => ["needs_action","failed","cancelled"].includes(status);

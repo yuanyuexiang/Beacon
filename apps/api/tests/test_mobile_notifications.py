@@ -211,3 +211,26 @@ def test_admin_phone_reply_uses_same_delegation_rule_as_sending(client, db):
         ).status_code
         == 409
     )
+
+
+def test_expired_cannot_link_and_periodic_clean_keeps_result(client, db):
+    from app.modules.mobile.retention import cleanup
+
+    tid, job, headers = prepared(client, db)
+    first = push(client, headers, notice())
+    n = db.get(ReplyNotification, uuid.UUID(first["id"]))
+    n.created_at = service.now() - timedelta(days=4)
+    row = db.scalar(select(Execution))
+    row.finished_at = service.now() - timedelta(days=31)
+    row.result = {"detail": "kept", "screenshot": "private", "late_result": {"screenshot": "other", "status": "failed"}}
+    db.commit()
+    assert (
+        client.post(
+            f"/api/mobile/notifications/{first['id']}/link", json={"execution_id": job["id"], "remember": False}
+        ).status_code
+        == 404
+    )
+    cleanup(db)
+    db.expire_all()
+    assert db.scalar(select(ReplyNotification)) is None
+    assert db.scalar(select(Execution)).result == {"detail": "kept", "late_result": {"status": "failed"}}

@@ -381,3 +381,44 @@ def test_active_and_unknown_send_cannot_be_deleted_but_settled_send_can(client, 
     assert client.delete(delete).status_code == 200
     assert db.get(ManualTask, task.id).status == TaskStatus.sent_manual
     assert not client.get(f"/api/communication/conversations/{lead}").json()["items"][0]["messages"]
+
+
+def test_bounce_only_cancels_matching_contact_and_conflicts_return_409(client, db):
+    lead, _, piece = _ready(client, db)
+    a, b = (_elig(client, lead, contact_ref=ref).json() for ref in ["a@example.org", "b@example.org"])
+    ids = [
+        client.post(f"/api/leads/{lead}/tasks", json={"eligibility_id": row["id"], "content_id": piece["id"]}).json()[
+            "id"
+        ]
+        for row in (a, b)
+    ]
+    url = f"/api/communication/conversations/{lead}/{a['id']}/reply"
+    body = {"event_key": "manual:bounce", "summary": "bad", "kind": "bounce"}
+    assert client.post(url, json=body).status_code == 200
+    assert client.post(url, json=body).status_code == 200
+    assert client.post(url, json={**body, "summary": "changed"}).status_code == 409
+    assert [db.get(ManualTask, i).status for i in ids] == [TaskStatus.cancelled, TaskStatus.pending]
+
+
+def test_email_suppression_normalizes_domain_across_leads(client, db):
+    from app.modules.sales import service
+
+    lead, _, _ = _ready(client, db)
+    a = _elig(client, lead).json()
+    url = f"/api/communication/conversations/{lead}/{a['id']}/reply"
+    assert (
+        client.post(url, json={"event_key": "manual:stop", "summary": "stop", "kind": "unsubscribe"}).status_code == 200
+    )
+    assert service.is_suppressed(db, uuid.uuid4(), "info@EXAMPLE.COM")
+    assert not service.is_suppressed(db, uuid.uuid4(), "other@example.com")
+
+
+def test_ambiguous_bounce_does_not_disable_all_recipients(client, db):
+    lead, _, _ = _ready(client, db)
+    for addr in ("first@example.org", "second@example.org"):
+        _elig(client, lead, contact_ref=addr)
+    url = f"/api/leads/{lead}/events"
+    event = {"event_key": "ambiguous:1", "kind": "bounce", "channel": "email"}
+    assert client.post(url, json={**event, "payload": {"eligibility_id": "bad-id"}}).status_code == 422
+    assert client.post(url, json=event).json()["actions"] == []
+    assert [x["contact_usable"] for x in client.get(f"/api/leads/{lead}/eligibility").json()] == ["valid", "valid"]

@@ -103,6 +103,7 @@ def test_unknown_attempt_not_retried_and_audit_recovery(setup, monkeypatch):
                 "INSERT INTO sends(fingerprint,recipients,subject,status,created_at) VALUES(?,?,?,'unknown',?)",
                 (core._fingerprint(mail), json.dumps(mail["to"]), mail["subject"], int(time.time())),
             )
+            conn.execute("INSERT INTO request_attempts VALUES(?,last_insert_rowid())", (core.REQUEST_KEY.get(),))
         raise core.GmailError("unknown")
 
     monkeypatch.setattr(core, "send_approved", interrupted)
@@ -243,3 +244,30 @@ def test_same_account_reconnect_keeps_preview_signature(setup, monkeypatch):
     changed = setup.post("/auth/import", headers=AUTH, json={"credentials": CREDENTIALS, "token": TOKEN})
     assert changed.json()["account_changed"] is True
     assert core.secret_path().read_bytes() != secret
+
+
+def test_different_request_never_inherits_old_attempt(setup):
+    fp = core._fingerprint(core.normalize(MAIL))
+    with server.db() as conn:
+        conn.execute(
+            "INSERT INTO sends(fingerprint,recipients,subject,status,created_at,gmail_message_id) "
+            "VALUES(?,?,?,'sent',1,'old')",
+            (fp, "[]", "example"),
+        )
+        conn.execute("INSERT INTO requests VALUES(?,?,?)", ("other", fp, json.dumps({"status": "unknown"})))
+    assert server.request_result("other") == {"status": "unknown"}
+
+
+def test_reply_failure_does_not_drop_other_threads(monkeypatch):
+    def get(path, params=None):
+        if path == "profile":
+            return {"emailAddress": "me@example.org"}
+        if path == "messages/bad":
+            raise core.GmailError("missing")
+        return {"threadId": "t", "messages": [{"id": "reply", "internalDate": "12"}]}
+
+    monkeypatch.setattr(core, "_gmail_get", get)
+    r = core.check_replies(["first", "bad", "third"])
+    assert r["failed_message_ids"] == ["bad"]
+    assert [t["sent_message_id"] for t in r["results"]] == ["first", "third"]
+    assert r["results"][0]["replies"][0]["id"] == "reply"

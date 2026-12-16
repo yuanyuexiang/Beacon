@@ -5,7 +5,7 @@ import uuid
 from datetime import datetime
 from decimal import Decimal
 
-from sqlalchemy import DateTime, Enum, ForeignKey, Integer, Numeric, String, Text
+from sqlalchemy import DateTime, Enum, ForeignKey, Index, Integer, Numeric, String, Text
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -46,6 +46,9 @@ class TaskStatus(enum.StrEnum):
     paused = "paused"
     cancelled = "cancelled"
     completed = "completed"
+
+
+SENT = (TaskStatus.sent_manual, TaskStatus.sent_email, TaskStatus.sent_social)
 
 
 class EventKind(enum.StrEnum):
@@ -162,3 +165,12 @@ class CostEntry(UUIDPk, Base):
     basis: Mapped[str | None] = mapped_column(Text)  # 计价依据
     occurred_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     recorded_by: Mapped[str | None] = mapped_column(String(64))
+
+
+Index("ix_manual_task_lead_id_updated_at", ManualTask.lead_id, ManualTask.updated_at)
+
+Index("ix_event_lead_id_recorded_at", Event.lead_id, Event.recorded_at)
+
+Index("ix_channel_eligibility_lead_id_updated_at", ChannelEligibility.lead_id, ChannelEligibility.updated_at)
+
+Index("ix_suppression_lead_id_scope", Suppression.lead_id, Suppression.scope)

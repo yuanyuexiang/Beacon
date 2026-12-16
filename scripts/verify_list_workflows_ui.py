@@ -72,6 +72,8 @@ async def handle(route):
             "sender_identity": "UI Test",
             "opt_out_text": "Please let me know if you would prefer not to hear from us again.",
         }
+    elif path.endswith("/enrichment-history"):
+        result = []
     elif path == "/api/directory/regions":
         result = [
             {
@@ -305,12 +307,12 @@ async def main():
         ]
         await page.locator(".ant-drawer-close").click()
         await page.get_by_role("button", name="完善名单", exact=True).click()
-        await page.get_by_role("radio", name="AI 核验与完善", exact=True).check()
+        await page.get_by_role("radio", name="筛选与联系方式", exact=True).check()
         await page.screenshot(
             path="data/devchecks/list-review-phase.png", full_page=True
         )
         before_review = len(advances)
-        await page.get_by_role("button", name="开始 AI 核验与完善", exact=True).click()
+        await page.get_by_role("button", name="开始筛选与联系方式", exact=True).click()
         await page.get_by_text("处理完成", exact=True).wait_for()
         assert [stage for _, _, stage in advances[before_review:]] == [
             "google",

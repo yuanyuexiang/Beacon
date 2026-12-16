@@ -1,11 +1,13 @@
 """名单销售视图摘要：批量读取，避免逐店请求文件和联系方式。"""
 
 import uuid
+from collections import defaultdict
 from typing import Any
 from urllib.parse import urlparse
 
 from sqlalchemy import func, select
-from sqlalchemy.orm import Session
+from sqlalchemy.dialects.postgresql import distinct_on
+from sqlalchemy.orm import Session, load_only
 
 from app.modules.leads.models import Lead
 from app.modules.menus.models import FetchStatus, MenuAnalysis, MenuAsset
@@ -43,7 +45,18 @@ def summarize(db: Session, identities: list[uuid.UUID]) -> dict[uuid.UUID, dict]
     analyses = db.scalars(
         select(MenuAnalysis)
         .where(MenuAnalysis.asset_id.in_([a.id for a in assets]))
-        .order_by(MenuAnalysis.version.desc())
+        .options(
+            load_only(
+                MenuAnalysis.asset_id,
+                MenuAnalysis.updated_at,
+                MenuAnalysis.created_at,
+                MenuAnalysis.status,
+                MenuAnalysis.review_state,
+                MenuAnalysis.input_sha256,
+            )
+        )
+        .ext(distinct_on(MenuAnalysis.asset_id))
+        .order_by(MenuAnalysis.asset_id, MenuAnalysis.version.desc())
     )
     latest: dict[uuid.UUID, MenuAnalysis] = {}
     for item_analysis in analyses:
@@ -58,7 +71,9 @@ def summarize(db: Session, identities: list[uuid.UUID]) -> dict[uuid.UUID, dict]
         "needs_review": 5,
         "reviewed": 6,
     }
+    grouped: dict[uuid.UUID, list[MenuAsset]] = defaultdict(list)
     for asset in assets:
+        grouped[asset.lead_id].append(asset)
         state = "failed" if asset.fetch_status == FetchStatus.failed else "fetching"
         if asset.fetch_status == FetchStatus.fetched:
             state = "obtained"
@@ -79,7 +94,7 @@ def summarize(db: Session, identities: list[uuid.UUID]) -> dict[uuid.UUID, dict]
         review = raw.get("website_research") or {}
         scan = raw.get("contacts_scan") or {}
         research = raw.get("auto_research") or {}
-        own = [a for a in assets if a.lead_id == lead.id]
+        own = grouped[lead.id]
         fetched = [a for a in own if a.fetch_status == FetchStatus.fetched]
         current = [latest[a.id] for a in fetched if a.id in latest and latest[a.id].input_sha256 == a.sha256]
         website = "done" if lead.website else "pending"

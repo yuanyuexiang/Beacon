@@ -37,7 +37,7 @@ export default function GmailOutreach({ tasks, name, onChanged, focusTaskId }: {
     <Space wrap style={{ marginBottom: 12 }}>
       <Input value={subject} onChange={(e) => setSubject(e.target.value)} placeholder="留空使用消息中已确认的主题" maxLength={256} style={{ width: 340 }} />
       <Button type="primary" loading={action === "preview"} disabled={busy || !selected.length} onClick={() => act(async () => { const result = await api<Delivery[]>("/api/gmail/preview", json({ task_ids: selected, subject })); setPreviews(result); setConfirmed(false); }, "preview")}>{selected.length > 1 ? "批量预览" : "预览邮件"}</Button>
-      <Button loading={action === "sync"} disabled={busy} onClick={() => act(async () => { const result = await api<{ checked: number; replies: number }>("/api/gmail/sync-replies", json({})); message.success(`检查 ${result.checked} 个线程，新增 ${result.replies} 条回复记录`); }, "sync")}>同步回复</Button>
+      <Button loading={action === "sync"} disabled={busy} onClick={() => act(async () => { const result = await api<{ checked: number; replies: number; failed?: number }>("/api/gmail/sync-replies", json({})); if (result.failed) message.warning(`${result.failed} 封邮件同步失败，将单独重试`); message.success(`检查 ${result.checked} 个线程，新增 ${result.replies} 条回复记录`); }, "sync")}>同步回复</Button>
     </Space>
     <Table<Task> size="small" rowKey="id" pagination={{ pageSize: 10 }} dataSource={candidates} rowSelection={{ selectedRowKeys: selected, onChange: setSelected }} columns={[
       { title: "待发送门店", render: (_, task) => name(task.lead_id) }, { title: "任务", dataIndex: "id", ellipsis: true },

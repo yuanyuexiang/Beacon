@@ -6,6 +6,7 @@ from email.utils import parseaddr
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import AwareDatetime, BaseModel, Field
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.core import audit
@@ -23,7 +24,14 @@ from app.modules.sales.preparation import ConversationRead
 router = APIRouter(prefix="/communication", tags=["communication"])
 
 
-def event_contact(db: Session, event: Event, contacts: list[ChannelEligibility], tasks: dict) -> str:
+def event_contact(
+    db: Session,
+    event: Event,
+    contacts: list[ChannelEligibility],
+    tasks: dict,
+    conversation_refs: dict | None = None,
+    mail_refs: dict | None = None,
+) -> str:
     payload = event.payload or {}
     candidates = {str(c.id): c for c in contacts if c.channel == event.channel}
     # Prefer stable bindings. A missing/deleted binding must not silently match a different address.
@@ -33,6 +41,9 @@ def event_contact(db: Session, event: Event, contacts: list[ChannelEligibility],
         task = tasks.get(str(payload["task_id"]))
         return str(task.eligibility_id) if task and str(task.eligibility_id) in candidates else "unlinked"
     if payload.get("conversation_id"):
+        if conversation_refs is not None:
+            bound_contact = conversation_refs.get((event.lead_id, str(payload["conversation_id"])))
+            return bound_contact if bound_contact in candidates else "unlinked"
         try:
             conv = db.get(Conversation, uuid.UUID(payload["conversation_id"]))
         except ValueError:
@@ -43,15 +54,19 @@ def event_contact(db: Session, event: Event, contacts: list[ChannelEligibility],
             else "unlinked"
         )
     if payload.get("gmail_thread_id"):
-        bound = {
-            str(tasks[str(d.task_id)].eligibility_id)
-            for d in db.scalars(
-                select(EmailDelivery).where(
-                    EmailDelivery.task_id.in_([t.id for t in tasks.values()]),
-                    EmailDelivery.gmail_thread_id == payload["gmail_thread_id"],
+        bound = (
+            mail_refs.get((event.lead_id, payload["gmail_thread_id"]), set())
+            if mail_refs is not None
+            else {
+                str(tasks[str(d.task_id)].eligibility_id)
+                for d in db.scalars(
+                    select(EmailDelivery).where(
+                        EmailDelivery.task_id.in_([t.id for t in tasks.values()]),
+                        EmailDelivery.gmail_thread_id == payload["gmail_thread_id"],
+                    )
                 )
-            )
-        }
+            }
+        )
         if len(bound) == 1 and next(iter(bound)) in candidates:
             return next(iter(bound))
     value = payload.get("contact_ref") or (
@@ -113,15 +128,25 @@ def project(db: Session, lead_id: uuid.UUID, operator: str, *, include_deleted: 
         records = sorted(deliveries.get(key, []), key=lambda d: d["at"])
         social = social_rows.get(key)
         active_social = bool(social and (task.execution_mode == "social" or task.status == TaskStatus.sent_social))
-        latest = next((record for record in reversed(records) if record["source"] != "meta" or active_social), None)
+        latest = next(
+            (
+                record
+                for record in reversed(records)
+                if record["status"] == "unknown"
+                or record["source"] == task.execution_mode
+                or (record["source"] == "meta" and active_social)
+                or (record["source"] == "gmail" and task.status == TaskStatus.sent_email)
+            ),
+            None,
+        )
         # Provider payloads are immutable sending snapshots; use them when available.
         body, subject = piece.body_text if piece else "", (piece.spec or {}).get("subject", "") if piece else ""
         email = email_rows.get(key)
-        if email:
+        if email and (task.execution_mode == "gmail" or task.status == TaskStatus.sent_email):
             body, subject = email.payload.get("body", body), email.payload.get("subject", subject)
         if social and active_social:
             body = social.payload.get("text", body)
-        if key in phone_rows:
+        if key in phone_rows and task.execution_mode == "mobile":
             body = phone_rows[key].snapshot.get("body", body)
         rows[contact_key]["messages"].append(
             {
@@ -288,7 +313,7 @@ def link_event(
 
 
 class ReplyIn(BaseModel):
-    event_key: str = Field(min_length=1, max_length=256)
+    event_key: str = Field(min_length=1, max_length=128)
     kind: EventKind = EventKind.reply
     summary: str = Field(min_length=1, max_length=10000)
     occurred_at: AwareDatetime | None = None
@@ -306,24 +331,28 @@ def record_reply(
     contact = db.get(ChannelEligibility, contact_id)
     if not contact or contact.lead_id != lead_id:
         raise HTTPException(404, "联系方式不存在")
-    event, _ = service.record_event(
-        db,
-        lead_id,
-        {
-            "event_key": body.event_key,
-            "kind": body.kind,
-            "channel": contact.channel.value,
-            "occurred_at": body.occurred_at,
-            "payload": {
-                "eligibility_id": str(contact.id),
-                "contact_ref": contact.contact_ref,
-                "summary": body.summary,
-                "source": "manual",
+    try:
+        event, _ = service.record_event(
+            db,
+            lead_id,
+            {
+                "event_key": body.event_key,
+                "kind": body.kind,
+                "channel": contact.channel.value,
+                "occurred_at": body.occurred_at,
+                "payload": {
+                    "eligibility_id": str(contact.id),
+                    "contact_ref": contact.contact_ref,
+                    "summary": body.summary,
+                    "source": "manual",
+                },
             },
-        },
-        op.username,
-        strict=True,
-    )
+            op.username,
+            strict=True,
+        )
+    except (service.SalesError, IntegrityError):
+        db.rollback()
+        raise HTTPException(409, "事件键冲突，请核对当前客户或重新生成事件键") from None
     db.commit()
     return {"id": str(event.id)}
 

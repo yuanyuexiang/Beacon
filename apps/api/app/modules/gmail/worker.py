@@ -13,9 +13,9 @@ def main():
             with get_sessionmaker()() as db:
                 service.tick(db)
             if time.monotonic() - last_sync > 60:
+                last_sync = time.monotonic()
                 with get_sessionmaker()() as db:
                     service.sync_replies(db)
-                last_sync = time.monotonic()
         except Exception as error:
             # 不输出请求 URL、邮件、OAuth 响应或密钥。
             print(f"Gmail worker operation failed: {type(error).__name__}", flush=True)

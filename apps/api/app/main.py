@@ -45,6 +45,12 @@ async def lifespan(_: FastAPI):
     from app.modules.leads.worker import run
 
     stop = threading.Event()
+    from app.modules.mobile.retention import run as cleanup
+
+    maintenance = None
+    if get_settings().mobile_cleanup_enabled:
+        maintenance = threading.Thread(target=cleanup, args=(stop,), daemon=True, name="mobile-retention")
+        maintenance.start()
     worker = None
     if get_settings().workflow_worker_enabled:
         worker = threading.Thread(target=run, args=(stop,), daemon=True, name="list-workflows")
@@ -53,6 +59,8 @@ async def lifespan(_: FastAPI):
         yield
     finally:
         stop.set()
+        if maintenance:
+            maintenance.join(timeout=5)
         if worker:
             worker.join(timeout=5)
 

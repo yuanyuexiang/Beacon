@@ -10,6 +10,9 @@ export function leadNextAction(lead: { contact_count: number; communication_prog
   if (status === "waiting_reply") return { text: "查看回复／安排跟进", target: "tasks" };
   if (status === "paused") return { text: "查看暂停原因", target: "tasks" };
   if (status === "pending") return { text: "确认并执行触达", target: "tasks" };
+  if (status === "send_unknown") return {text:"核对发送结果",target:"tasks"};
+  if (["phone_action","send_failed"].includes(status)) return {text:"处理执行异常",target:"tasks"};
+  if (["awaiting_send","queued","sending","waiting_acceptance","completed"].includes(status)) return {text:"查看执行进展",target:"tasks"};
   if (status === "recorded") return { text: "查看沟通记录", target: "tasks" };
   if (!lead.contact_count) return { text: "补充联系方式", target: "contacts" };
   if (status === "preparing" && p?.contact_selected === false) return { text: "选择联系方式", target: "prepare" };
@@ -25,6 +28,9 @@ export function leadPriority(lead: Parameters<typeof leadNextAction>[0]) {
   const state = lead.communication_progress?.status;
   if (state === "suppressed") return { rank: 9, reason: "已停止触达" };
   if (state === "replied") return { rank: 0, reason: "客户已回复，优先处理" };
+  if (state === "send_unknown") return {rank:0,reason:"先核对发送结果"};
+  if (["phone_action","send_failed","awaiting_send"].includes(state || "")) return {rank:1,reason:"处理待执行或异常任务"};
+  if (["queued","sending","waiting_acceptance","completed"].includes(state || "")) return {rank:6,reason:"查看执行结果，避免重复触达"};
   if (state === "pending") return { rank: 1, reason: "已有任务待确认执行" };
   if (state === "paused") return { rank: 2, reason: "需处理暂停原因" };
   if (state === "waiting_reply") return { rank: 6, reason: "等待回复，避免重复触达" };

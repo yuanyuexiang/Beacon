@@ -12,7 +12,7 @@ from app.core.auth import current_operator
 from app.core.config import get_settings
 from app.core.db import get_db
 from app.core.models import Operator
-from app.modules.leads import runs, service, workflows
+from app.modules.leads import paging, runs, service, workflows
 from app.modules.leads.models import Batch, BatchLead, Lead, ScreeningClass
 from app.modules.leads.schemas import BatchIn, BatchOut, ImportResult, LeadOut, LeadPatch
 
@@ -294,7 +294,7 @@ async def import_leads(
     )
 
 
-@router.get("/leads", response_model=list[LeadOut])
+@router.get("/leads", response_model=list[LeadOut] | dict)
 def list_leads(
     batch_key: str | None = None,
     screening_class: ScreeningClass | None = None,
@@ -302,14 +302,18 @@ def list_leads(
     offset: int = 0,
     db: Session = Depends(get_db),
     op: Operator = Depends(current_operator),
-) -> list[LeadOut]:
+    filters: paging.ListFilters = Depends(),
+) -> list[LeadOut] | dict:
     batch_id = None
     if batch_key:
         b = service.get_batch_by_key(db, batch_key)
         if b is None:
             raise HTTPException(status.HTTP_404_NOT_FOUND, "批次不存在")
         batch_id = b.id
-    leads = list(service.list_leads(db, batch_id, screening_class, min(limit, 500), offset))
+    if filters.paged:
+        leads, metadata = paging.page(db, batch_id, screening_class, op, filters, offset, limit)
+    else:
+        leads = list(service.list_leads(db, batch_id, screening_class, min(limit, 500), offset))
     from app.modules.sales.models import ChannelEligibility  # 延迟导入：sales 依赖 leads
 
     counts = dict(
@@ -320,7 +324,7 @@ def list_leads(
         ).all()
     )
     from app.modules.leads.list_summary import summarize
-    from app.modules.sales.workbench import progress
+    from app.modules.sales.activity import progress
 
     states = progress(db, [lead.id for lead in leads])
     summaries = summarize(db, [lead.id for lead in leads])
@@ -331,7 +335,7 @@ def list_leads(
         row.communication_progress = states[lead.id]
         row.list_summary = summaries[lead.id]
         out.append(row)
-    return out
+    return {"items": out, **metadata} if filters.paged else out
 
 
 @router.get("/leads/{lead_id}", response_model=LeadOut)
@@ -340,8 +344,8 @@ def get_lead(lead_id: uuid.UUID, db: Session = Depends(get_db), op: Operator = D
     if lead is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "线索不存在")
     from app.modules.leads.list_summary import summarize
+    from app.modules.sales.activity import progress
     from app.modules.sales.models import ChannelEligibility
-    from app.modules.sales.workbench import progress
 
     row = LeadOut.model_validate(lead)
     row.list_summary = summarize(db, [lead.id])[lead.id]

@@ -6,7 +6,7 @@ from urllib.parse import quote, urlsplit
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
-from sqlalchemy import func, or_, select
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.core import audit
@@ -16,28 +16,25 @@ from app.core.models import Operator
 from app.integrations.fetcher import FetchBlocked, check_url
 from app.modules.content import service as content_service
 from app.modules.content.models import ContentKind, ContentPiece
-from app.modules.gmail.models import EmailDelivery
 from app.modules.leads.models import Batch, BatchLead, Lead
 from app.modules.menus.models import MenuAnalysis, MenuAsset
-from app.modules.outreach.models import ChannelAccount, Conversation, OutreachDelivery
 from app.modules.sales import channel_conditions, service
+from app.modules.sales.activity import progress as progress
+from app.modules.sales.activity import task_public, tasks_for, timeline
+from app.modules.sales.models import SENT as SENT
 from app.modules.sales.models import (
     Channel,
     ChannelEligibility,
     ContactUsable,
     Eligibility,
-    Event,
-    EventKind,
     ManualTask,
-    Suppression,
-    SuppressionScope,
-    TaskStatus,
 )
+from app.modules.sales.overview import router as overview_router
 from app.modules.sales.preparation import Preparation
 
 router = APIRouter(prefix="/communication", tags=["communication"])
 Mode = Literal["manual", "gmail", "social", "mobile"]
-SENT = (TaskStatus.sent_manual, TaskStatus.sent_email, TaskStatus.sent_social)
+router.include_router(overview_router)
 
 
 def message_matches(piece: ContentPiece, channel: str, recipient: uuid.UUID | None) -> bool:
@@ -152,122 +149,6 @@ def manual_target(channel: str, value: str | None) -> str | None:
         return None
 
 
-def tasks_for(db: Session, lead_id: uuid.UUID) -> list[ManualTask]:
-    return list(
-        db.scalars(
-            select(ManualTask)
-            .where(ManualTask.lead_id == lead_id)
-            .order_by(ManualTask.created_at.desc(), ManualTask.id.desc())
-        )
-    )
-
-
-def task_public(task: ManualTask) -> dict:
-    return {
-        "id": str(task.id),
-        "lead_id": str(task.lead_id),
-        "eligibility_id": str(task.eligibility_id),
-        "content_id": str(task.content_id),
-        "channel": task.channel.value,
-        "status": task.status.value,
-        "status_reason": task.status_reason,
-        "execution_mode": task.execution_mode,
-        "preparation_group_id": str(task.preparation_group_id) if task.preparation_group_id else None,
-        "assigned_to": task.assigned_to or task.created_by,
-        "follow_up_at": task.follow_up_at,
-        "sent_at": task.sent_at,
-        "source_batch_id": str(task.source_batch_id) if task.source_batch_id else None,
-    }
-
-
-def progress(db: Session, identities: list[uuid.UUID]) -> dict[uuid.UUID, dict]:
-    result: dict[uuid.UUID, dict] = {
-        i: {"status": "not_started", "task_id": None, "draft_id": None} for i in identities
-    }
-    if not identities:
-        return result
-    tasks = list(
-        db.scalars(select(ManualTask).where(ManualTask.lead_id.in_(identities)).order_by(ManualTask.created_at.desc()))
-    )
-    drafts = list(
-        db.scalars(
-            select(Preparation)
-            .where(Preparation.lead_id.in_(identities), Preparation.status == "draft")
-            .order_by(Preparation.created_at.desc())
-        )
-    )
-    events = list(db.scalars(select(Event).where(Event.lead_id.in_(identities)).order_by(Event.recorded_at.desc())))
-    suppressed = set(
-        db.scalars(
-            select(Suppression.lead_id).where(
-                Suppression.lead_id.in_(identities), Suppression.scope == SuppressionScope.lead
-            )
-        )
-    )
-    email_records = {
-        d.task_id: d for d in db.scalars(select(EmailDelivery).where(EmailDelivery.task_id.in_([t.id for t in tasks])))
-    }
-    from app.modules.mobile.models import Execution
-
-    mobile_jobs = {
-        j.task_id: j for j in db.scalars(select(Execution).where(Execution.task_id.in_([t.id for t in tasks])))
-    }
-    conversation_ids = set(db.scalars(select(Conversation.lead_id).where(Conversation.lead_id.in_(identities))))
-    for identity in identities:
-        ts = [t for t in tasks if t.lead_id == identity]
-        ds = [d for d in drafts if d.lead_id == identity]
-        reply = next((e for e in events if e.lead_id == identity and e.kind == EventKind.reply), None)
-        sent = next((t for t in ts if t.status in SENT), None)
-        active = next((t for t in ts if t.status in service.OPEN_STATUSES), None)
-        state = "not_started"
-        if identity in suppressed:
-            state = "suppressed"
-        elif reply and (not sent or reply.recorded_at > (sent.sent_recorded_at or sent.created_at)):
-            state = "replied"
-        elif active:
-            state = "paused" if active.status == TaskStatus.paused else "pending"
-            if active.execution_mode == "mobile" and active.status != TaskStatus.paused:
-                phone_job = mobile_jobs.get(active.id)
-                state = {
-                    "queued": "queued",
-                    "claimed": "sending",
-                    "sending": "sending",
-                    "unknown": "send_unknown",
-                    "failed": "send_failed",
-                    "needs_action": "phone_action",
-                    "unavailable": "completed",
-                    "request_submitted": "waiting_acceptance",
-                }.get(phone_job.status if phone_job else "", "awaiting_send")
-            if active.execution_mode == "gmail" and active.status != TaskStatus.paused:
-                delivery = email_records.get(active.id)
-                state = {
-                    "ready": "queued",
-                    "queued": "queued",
-                    "queued_paused": "paused",
-                    "sending": "sending",
-                    "failed": "send_failed",
-                    "blocked": "send_failed",
-                    "unknown": "send_unknown",
-                }.get(delivery.status if delivery else "", "awaiting_send")
-        elif sent:
-            state = "waiting_reply"
-        elif any(t.status == TaskStatus.completed for t in ts):
-            state = "completed"
-        elif ds:
-            state = "preparing"
-        elif ts or identity in conversation_ids or any(e.lead_id == identity for e in events):
-            state = "recorded"
-        selected_task = active or sent
-        result[identity] = {
-            "status": state,
-            "task_id": str(selected_task.id) if selected_task else None,
-            "draft_id": str(ds[0].id) if ds else None,
-            "contact_selected": bool(ds and ds[0].eligibility_id),
-            "content_selected": bool(ds and ds[0].content_id),
-        }
-    return result
-
-
 def context(db: Session, lead: Lead, selected_content: uuid.UUID | None = None) -> dict:
     from app.modules.sales import admission, contact_ranking
 
@@ -354,10 +235,11 @@ def context(db: Session, lead: Lead, selected_content: uuid.UUID | None = None) 
                 "sources": (p.spec or {}).get("sources", []),
                 "engine": p.engine,
                 "analysis_id": str(p.analysis_id) if p.analysis_id else None,
-                "approved": content_service.approval_valid(db, p)[0],
-                "reason": content_service.approval_valid(db, p)[1],
+                "approved": approved,
+                "reason": reason,
             }
             for p in pieces
+            for approved, reason in [content_service.approval_valid(db, p)]
         ],
         "analyses": verified,
         "tasks": [task_public(t) for t in tasks_for(db, lead.id)],
@@ -491,110 +373,6 @@ def lead_context(lead_id: uuid.UUID, db: Session = Depends(get_db)):
     return data
 
 
-@router.get("/overview")
-def overview(
-    batch_key: str | None = None,
-    channel: Channel | None = None,
-    assigned_to: str | None = None,
-    q: str = "",
-    preparation_group: uuid.UUID | None = None,
-    archived: bool = False,
-    page: int = 1,
-    page_size: int = 20,
-    db: Session = Depends(get_db),
-    op: Operator = Depends(current_operator),
-):
-    page, page_size = max(page, 1), min(max(page_size, 1), 100)
-    draft_leads = select(Preparation.lead_id).where(Preparation.queued.is_(True), Preparation.status == "draft")
-    task_leads = select(ManualTask.lead_id)
-    event_leads = select(Event.lead_id)
-    conversation_leads = select(Conversation.lead_id).join(ChannelAccount, Conversation.account_id == ChannelAccount.id)
-    if channel:
-        draft_leads = draft_leads.where(Preparation.channel == channel.value)
-        task_leads = task_leads.where(ManualTask.channel == channel)
-        event_leads = event_leads.where(Event.channel == channel)
-        conversation_leads = conversation_leads.where(ChannelAccount.platform == channel.value)
-    if assigned_to:
-        task_leads = task_leads.where(func.coalesce(ManualTask.assigned_to, ManualTask.created_by) == assigned_to)
-        draft_leads = draft_leads.where(Preparation.assigned_to == assigned_to)
-        membership = or_(Lead.id.in_(task_leads), Lead.id.in_(draft_leads))
-    else:
-        membership = or_(
-            Lead.id.in_(task_leads), Lead.id.in_(draft_leads), Lead.id.in_(event_leads), Lead.id.in_(conversation_leads)
-        )
-    query = select(Lead).where(membership)
-    if batch_key:
-        batch = db.scalar(select(Batch).where(Batch.batch_key == batch_key))
-        if not batch:
-            raise HTTPException(404, "名单不存在")
-        query = query.where(Lead.id.in_(select(BatchLead.lead_id).where(BatchLead.batch_id == batch.id)))
-    if q.strip():
-        query = query.where(or_(Lead.name.ilike(f"%{q.strip()}%"), Lead.postcode.ilike(f"%{q.strip()}%")))
-    if preparation_group:
-        query = query.where(
-            Lead.id.in_(select(ManualTask.lead_id).where(ManualTask.preparation_group_id == preparation_group))
-        )
-    # Only evaluate leads this user has ever archived; ordinary lists keep their SQL pagination.
-    from app.core.models import AuditLog
-    from app.modules.sales.conversations import project
-
-    archived_candidates = list(
-        db.scalars(
-            select(AuditLog.entity_id)
-            .where(
-                AuditLog.action == "conversation_archive",
-                AuditLog.entity == "lead",
-                AuditLog.operator_id == op.id,
-            )
-            .distinct()
-        )
-    )
-    hidden = []
-    archived_leads = []
-    visible_ids = set(db.scalars(query.with_only_columns(Lead.id))) if archived_candidates else set()
-    for identity in archived_candidates:
-        try:
-            candidate_id = uuid.UUID(identity)
-        except ValueError:
-            continue
-        if candidate_id not in visible_ids:
-            continue
-        conversations = project(db, candidate_id, op.username)
-        if channel:
-            conversations = [r for r in conversations if r["channel"] == channel.value]
-        used = [r for r in conversations if r["messages"] or r.get("archived")]
-        if any(r.get("archived") for r in used):
-            archived_leads.append(candidate_id)
-        if used and all(r.get("archived") for r in used):
-            hidden.append(candidate_id)
-    query = query.where(Lead.id.in_(archived_leads)) if archived else query.where(Lead.id.not_in(hidden))
-    total = db.scalar(select(func.count()).select_from(query.subquery())) or 0
-    # Latest activity is computed before pagination, rather than sorting just the visible page.
-    last_task = (
-        select(func.max(ManualTask.updated_at)).where(ManualTask.lead_id == Lead.id).correlate(Lead).scalar_subquery()
-    )
-    last_event = select(func.max(Event.recorded_at)).where(Event.lead_id == Lead.id).correlate(Lead).scalar_subquery()
-    last_draft = (
-        select(func.max(Preparation.updated_at)).where(Preparation.lead_id == Lead.id).correlate(Lead).scalar_subquery()
-    )
-    latest = func.greatest(Lead.created_at, last_task, last_event, last_draft)
-    rows = list(db.scalars(query.order_by(latest.desc(), Lead.id).offset((page - 1) * page_size).limit(page_size)))
-    states = progress(db, [lead.id for lead in rows])
-    return {
-        "total": total,
-        "items": [
-            {
-                "id": str(lead.id),
-                "name": lead.name,
-                "postcode": lead.postcode,
-                "progress": states[lead.id],
-                **conversation_summary(db, lead.id, op.username, archived=archived),
-            }
-            for lead in rows
-        ],
-    }
-
-
 def same_recipient(db: Session, task: ManualTask, eligibility_id: uuid.UUID | None) -> bool:
     if eligibility_id is None:
         return True
@@ -651,33 +429,14 @@ def prepare(body: PrepareIn, db: Session = Depends(get_db), op: Operator = Depen
                         }
                     )
                     continue
-                d = db.scalar(
-                    select(Preparation).where(
-                        Preparation.lead_id == identity,
-                        Preparation.channel == body.channel.value,
-                        Preparation.status == "draft",
-                        Preparation.eligibility_id == body.eligibility_id,
-                    )
-                )
-                if d is not None and body.eligibility_id:
-                    d.eligibility_id = body.eligibility_id
-                    d.purpose = body.purpose
-                    previous = db.get(ContentPiece, d.content_id) if d.content_id else None
-                    if previous and not message_matches(previous, d.channel, d.eligibility_id):
-                        d.content_id = None
-                if d is None:
+                target = body.eligibility_id
+                if target is None:
                     contacts = list(
                         db.scalars(
                             select(ChannelEligibility).where(
                                 ChannelEligibility.lead_id == identity, ChannelEligibility.channel == body.channel
                             )
                         )
-                    )
-                    content = db.scalar(
-                        select(ContentPiece)
-                        .where(ContentPiece.lead_id == identity, ContentPiece.kind == ContentKind.message_short)
-                        .order_by(ContentPiece.version.desc())
-                        .limit(1)
                     )
                     from app.modules.sales import contact_ranking
 
@@ -690,12 +449,35 @@ def prepare(body: PrepareIn, db: Session = Depends(get_db), op: Operator = Depen
                         )
                         == "recommended"
                     ]
+                    if len(suitable) == 1:
+                        target = suitable[0].id
+                d = db.scalar(
+                    select(Preparation).where(
+                        Preparation.lead_id == identity,
+                        Preparation.channel == body.channel.value,
+                        Preparation.status == "draft",
+                        Preparation.eligibility_id == target,
+                    )
+                )
+                if d is not None and body.eligibility_id:
+                    d.eligibility_id = body.eligibility_id
+                    d.purpose = body.purpose
+                    previous = db.get(ContentPiece, d.content_id) if d.content_id else None
+                    if previous and not message_matches(previous, d.channel, d.eligibility_id):
+                        d.content_id = None
+                if d is None:
+                    content = db.scalar(
+                        select(ContentPiece)
+                        .where(ContentPiece.lead_id == identity, ContentPiece.kind == ContentKind.message_short)
+                        .order_by(ContentPiece.version.desc())
+                        .limit(1)
+                    )
                     d = Preparation(
                         lead_id=identity,
                         source_batch_id=batch.id if batch else None,
                         channel=body.channel.value,
                         execution_mode=body.execution_mode,
-                        eligibility_id=body.eligibility_id or (suitable[0].id if len(suitable) == 1 else None),
+                        eligibility_id=target,
                         content_id=content.id if content and body.purpose != "message" else None,
                         assigned_to=body.assigned_to or lead.assigned_to or op.username,
                         purpose=body.purpose,
@@ -872,6 +654,12 @@ def patch_task(
             raise HTTPException(403, "业务成员不能转交或收回任务")
         owner(db, body.assigned_to)
     if "execution_mode" in changes:
+        if t.execution_mode == "mobile" and body.execution_mode != "mobile":
+            from app.modules.mobile.models import Execution
+
+            state = db.scalar(select(Execution.status).where(Execution.task_id == t.id))
+            if state and state not in {"failed", "needs_action", "cancelled"}:
+                raise HTTPException(409, "请先核对手机执行状态，当前不能切换执行方式")
         check_mode(t.channel.value, body.execution_mode or "")
         if body.execution_mode is None:
             raise HTTPException(422, "执行方式不能为空")
@@ -924,110 +712,4 @@ def manual_open(task_id: uuid.UUID, db: Session = Depends(get_db), op: Operator 
 @router.get("/activity/{lead_id}")
 def activity(lead_id: uuid.UUID, db: Session = Depends(get_db)):
     lead_or_404(db, lead_id)
-    items: list[dict] = []
-    ts = tasks_for(db, lead_id)
-    ids = [t.id for t in ts]
-    for t in ts:
-        if t.status in SENT:
-            items.append(
-                {
-                    "id": "task:" + str(t.id),
-                    "direction": "outbound",
-                    "channel": t.channel.value,
-                    "at": t.sent_at or t.created_at,
-                    "summary": t.notes or "已记录发送",
-                    "status": t.status.value,
-                    "source": "manual"
-                    if t.status == TaskStatus.sent_manual
-                    else "gmail"
-                    if t.status == TaskStatus.sent_email
-                    else "meta",
-                    "task_id": str(t.id),
-                }
-            )
-    for e in db.scalars(select(Event).where(Event.lead_id == lead_id)):
-        source = (
-            "gmail"
-            if e.event_key.startswith("gmail")
-            else "meta"
-            if e.event_key.startswith("meta")
-            else "mobile"
-            if e.event_key.startswith("mobile:")
-            else "manual"
-        )
-        items.append(
-            {
-                "id": "event:" + str(e.id),
-                "direction": "inbound" if e.kind != EventKind.note else "note",
-                "channel": e.channel.value if e.channel else None,
-                "at": e.occurred_at or e.recorded_at,
-                "summary": (e.payload or {}).get("summary") or (e.payload or {}).get("intent") or e.kind.value,
-                "status": e.kind.value,
-                "source": source,
-                "actions": e.actions or [],
-            }
-        )
-    deliveries = []
-    records: list[EmailDelivery | OutreachDelivery] = [
-        *db.scalars(select(EmailDelivery).where(EmailDelivery.task_id.in_(ids))),
-        *db.scalars(select(OutreachDelivery).where(OutreachDelivery.task_id.in_(ids))),
-    ]
-    for d in records:
-        task = next(t for t in ts if t.id == d.task_id)
-        deliveries.append(
-            {
-                "id": str(d.id),
-                "task_id": str(d.task_id),
-                "channel": task.channel.value,
-                "status": d.status,
-                "source": "gmail" if isinstance(d, EmailDelivery) else "meta",
-                "at": d.sent_at or d.created_at,
-                "error": d.last_error,
-                "message_id": d.gmail_message_id if isinstance(d, EmailDelivery) else d.platform_message_id,
-            }
-        )
-    from app.modules.mobile.models import Execution
-
-    for phone_job in db.scalars(select(Execution).where(Execution.task_id.in_(ids))):
-        deliveries.append(
-            {
-                "id": str(phone_job.id),
-                "task_id": str(phone_job.task_id),
-                "channel": phone_job.snapshot.get("channel", "whatsapp"),
-                "status": phone_job.status,
-                "source": "mobile",
-                "at": phone_job.finished_at or phone_job.created_at,
-                "error": phone_job.error,
-                "message_id": None,
-            }
-        )
-    conversations = [
-        {
-            "id": str(c.id),
-            "channel": account.platform,
-            "at": c.last_inbound_at,
-            "summary": c.last_message or "已收到平台消息",
-            "source": "meta",
-        }
-        for c, account in db.execute(
-            select(Conversation, ChannelAccount)
-            .join(ChannelAccount, Conversation.account_id == ChannelAccount.id)
-            .where(Conversation.lead_id == lead_id)
-        )
-    ]
-    return {"timeline": sorted(items, key=lambda x: x["at"]), "deliveries": deliveries, "conversations": conversations}
-
-
-def conversation_summary(db: Session, lead_id: uuid.UUID, operator: str, *, archived: bool = False) -> dict:
-    from app.modules.sales.conversations import project
-
-    rows = [r for r in project(db, lead_id, operator) if bool(r.get("archived")) == archived]
-    messages = [m for row in rows for m in row["messages"]]
-    last = max(messages, key=lambda m: (m["arrived_at"], m["id"])) if messages else None
-    lead = db.get(Lead, lead_id)
-    return {
-        "last_message": last["body"] if last else "尚未发送消息",
-        "last_at": last["at"] if last else None,
-        "unread": sum(r["unread"] for r in rows),
-        "assigned_to": lead.assigned_to if lead else None,
-    }
+    return timeline(db, lead_id)

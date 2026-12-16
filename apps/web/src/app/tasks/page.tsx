@@ -3,6 +3,7 @@ import { Alert, Badge, Card, Checkbox, Collapse, DatePicker, Drawer, Empty, Form
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { Suspense, useCallback, useEffect, useRef, useState } from "react";
+import { FOCUS, conversationBrief } from "@/lib/desk";
 import { api, json } from "@/lib/api";
 import { useOperator } from "@/lib/auth";
 import { useOutreachIdentity } from "@/lib/useOutreachIdentity";
@@ -21,7 +22,7 @@ import GmailOutreach from "@/components/GmailOutreach";
 import LegacyMetaResolution from "@/components/LegacyMetaResolution";
 import ChannelConditions from "@/components/ChannelConditions";
 
-type Customer = { id:string; name:string; postcode:string|null; progress:Progress; last_message?:string; last_at?:string; unread?:number; assigned_to?:string };
+type Customer = { id:string; focus_contact?:string; name:string; postcode:string|null; progress:Progress; last_message?:string; last_at?:string; unread?:number; assigned_to?:string };
 type ManualPreview = { task_id:string; channel:string; url:string|null; text:string };
 
 function TasksInner() {
@@ -30,6 +31,7 @@ function TasksInner() {
   const canWrite = ["admin","director","member"].includes(me?.role || "");
   const identity = useOutreachIdentity();
   const router = useRouter(), sp = useSearchParams();
+  const focus=sp.get("focus") || undefined, requestedContact=sp.get("contact");
   const focusedTaskId = sp.get("task");
   const leadId = sp.get("lead") || "", channel = sp.get("channel") || undefined;
   const batch = sp.get("batch") || undefined, assigned = sp.get("owner") || undefined;
@@ -61,11 +63,12 @@ function TasksInner() {
     const request=++listGeneration.current;
     const p=new URLSearchParams({page:String(page)});
     if(batch) p.set("batch_key",batch); if(channel) p.set("channel",channel); if(assigned) p.set("assigned_to",assigned);
+    if(focus) p.set("focus",focus);
     if(archivedView) p.set("archived","true");
     if(query) p.set("q",query); if(group) p.set("preparation_group",group);
     const r=await api<{items:Customer[];total:number}>(`/api/communication/overview?${p}`);
     if(request===listGeneration.current) {setRows(r.items);setTotal(r.total);}
-  },[page,batch,channel,assigned,query,group,archivedView]);
+  },[page,batch,channel,assigned,query,group,archivedView,focus]);
   const refreshContext = useCallback(async () => {
     const request=++generation.current;
     if(!leadId) return;
@@ -74,17 +77,30 @@ function TasksInner() {
     setContext(c);setConversations(r.items);
     const focused=c.tasks.find(t => t.id === focusedTaskId);
     const visible = r.items.filter(c => !!c.archived === archivedView);
-    setContactId(old => visible.some(x => x.id===old) ? old : visible.find(x => x.id === focused?.eligibility_id)?.id || visible.find(x => x.unread)?.id || visible.find(x => x.messages.length)?.id || visible[0]?.id);
-  },[leadId,focusedTaskId,archivedView]);
+    setContactId(old => visible.some(x => x.id===old) ? old : visible.find(x => x.id === (requestedContact || focused?.eligibility_id))?.id || visible.find(x => x.unread)?.id || visible.find(x => x.messages.length)?.id || visible[0]?.id);
+  },[leadId,focusedTaskId,archivedView,requestedContact]);
   const refresh = useCallback(async () => {await Promise.all([refreshList(),refreshContext()]);},[refreshList,refreshContext]);
   useEffect(() => { api<{batch_key:string}[]>("/api/batches").then(setBatches).catch(e => setError(e.message)); api<Assignee[]>("/api/communication/assignees").then(setOwners).catch(e => setError(e.message)); },[]);
   useEffect(() => { refreshList().catch(e => setError(e.message)); },[refreshList]);
   useEffect(() => { refreshContext().catch(e => setError(e.message)); },[refreshContext]);
-  useEffect(() => {if(!leadId && rows[0]) navigate({lead:rows[0].id});},[rows,leadId,navigate]);
+  useEffect(() => {if(!focus && !leadId && rows[0]) navigate({lead:rows[0].id});},[rows,leadId,navigate,focus]);
   useEffect(() => {
-    const tick=() => {if(!document.hidden && !working.current.size && !busy) refresh().catch(() => {});};
+    let active=true, polling=false, previous="", fullAt=0;
+    const tick=async () => {
+      if(document.hidden || working.current.size || busy || polling) return;
+      polling=true;
+      try {
+        const next=await api<{revision:string}>("/api/communication/revision").catch(()=>null);
+        if(!active || working.current.size || document.hidden) return;
+        if(next?.revision && next.revision===previous && Date.now()-fullAt < 120000) return;
+        await refresh();
+        previous=next?.revision || "";
+        fullAt=Date.now();
+      } catch { /* 网络恢复后重试，保留上次成功加载的页面。 */ }
+      finally { polling=false; }
+    };
     const timer=setInterval(tick,15000);window.addEventListener("focus",tick);
-    return () => {clearInterval(timer);window.removeEventListener("focus",tick);};
+    return () => {active=false;clearInterval(timer);window.removeEventListener("focus",tick);};
   },[refresh,busy]);
   const conversation=conversations.find(c => c.id===contactId);
   const selected=context?.contacts.find(c => c.id===contactId);
@@ -138,6 +154,7 @@ function TasksInner() {
     {notice && <Alert type="success" showIcon message={notice} closable onClose={() => setNotice(undefined)} style={{marginBottom:12}} />}
     <MobileReplies onChanged={refresh} />
     <Space wrap style={{marginBottom:16}}>
+      <Select aria-label="工作状态筛选" allowClear placeholder="全部工作状态" value={focus} style={{width:156}} options={FOCUS} disabled={editing || busy} onChange={v => navigate({focus:v,lead:undefined,contact:undefined,task:undefined,page:"1"})} />
       <Select aria-label="来源名单" allowClear placeholder="全部名单" value={batch} style={{width:200}} options={batches.map(b => ({value:b.batch_key,label:b.batch_key}))} disabled={editing} onChange={v => navigate({batch:v,lead:undefined,page:"1"})} />
       <Select aria-label="沟通渠道筛选" allowClear placeholder="全部渠道" value={channel} options={CHANNELS} style={{width:160}} onChange={v => navigate({channel:v,page:"1"})} />
       <Select aria-label="沟通负责人筛选" allowClear placeholder="全部负责人" value={assigned} options={owners.map(o => ({value:o.username,label:o.display_name || o.username}))} style={{width:160}} onChange={v => navigate({owner:v,page:"1"})} />
@@ -147,7 +164,7 @@ function TasksInner() {
     </Space>
     <div className={`customer-workspace ${details ? "with-details" : ""}`}>
       <Card size="small" title={`客户 · ${total}`} className="customer-list">
-        <Table<Customer> tableLayout="fixed" rowKey="id" showHeader={false} size="small" dataSource={rows} pagination={{current:page,pageSize:20,total,showSizeChanger:false,onChange:p => navigate({page:String(p)})}} rowClassName={r => r.id===leadId ? "communication-selected" : ""} columns={[{render:(_,r) => <button className="customer-row" disabled={editing || busy} onClick={() => navigate({lead:r.id,contact:undefined,task:undefined,draft:undefined})}>
+        <Table<Customer> tableLayout="fixed" rowKey="id" showHeader={false} size="small" dataSource={rows} pagination={{current:page,pageSize:20,total,showSizeChanger:false,onChange:p => navigate({page:String(p)})}} rowClassName={r => r.id===leadId ? "communication-selected" : ""} columns={[{render:(_,r) => <button className="customer-row" disabled={editing || busy} onClick={() => navigate({lead:r.id,contact:r.focus_contact,task:undefined,draft:undefined})}>
           <div className="customer-row-top"><b className="customer-name">{r.name}</b><Badge count={r.unread || 0} size="small" /></div>
           <div className="customer-preview" title={r.last_message}>{r.last_message || "尚未发送消息"}</div>
           <div className="customer-row-top"><Tag>{PROGRESS[r.progress.status]}</Tag><small>{r.last_at ? new Date(r.last_at).toLocaleString("zh-CN",{month:"numeric",day:"numeric",hour:"2-digit",minute:"2-digit"}) : r.postcode}</small></div>
@@ -159,9 +176,10 @@ function TasksInner() {
           <div className="conversation-toolbar"><Select aria-label="客户联系方式" placeholder="选择联系方式" value={contactId} disabled={editing || busy} style={{width:"100%"}} options={conversations.map(c => ({value:c.id,label:`${c.id==="unlinked" ? "未关联记录" : `${channelLabel(c.channel || "",c.contact_ref)} · ${c.contact_ref || "未填写"}`}${c.unread ? ` · ${c.unread} 条未读` : ""}`}))} onChange={id => {setContactId(id);setNotice(undefined);}} />
           {conversation && canWrite && <Button disabled={busy || editing} onClick={() => modal.confirm({title:conversation.archived ? "恢复这个会话？" : "归档这个会话？",content:`${context.lead.name} · ${conversation.contact_ref || "未关联记录"}。归档只影响你的默认列表，任务与其他渠道保持原样；收到新回复后会重新出现。`,okText:conversation.archived ? "恢复会话" : "归档会话",cancelText:"取消",onOk:() => act(async () => {await api(`/api/communication/conversations/${leadId}/${conversation.id}/archive`,json({archived:!conversation.archived},"PUT"));setNotice(conversation.archived ? "会话已恢复" : "会话已归档，可在已归档列表中恢复");})})}>{conversation.archived ? "恢复会话" : "归档会话"}</Button>}
           {selected && !conversation?.archived && <Button readOnlySafe onClick={() => {replyForm.resetFields();eventKey.current=undefined;setReplyOpen(true);}}>记录回复</Button>}</div>
+          {conversation && conversation.messages.length > 0 && <Typography.Text type="secondary" style={{fontSize:12}}>{conversationBrief(conversation.messages, context.progress.status==="suppressed")}</Typography.Text>}
           {conversation ? <ConversationTimeline readOnly={!canWrite} conversation={conversation} contacts={context.contacts} actions={taskActions} onDelete={m => modal.confirm({title:"删除这条记录？",content:<><p>{context.lead.name} · {conversation.contact_ref || "未关联记录"}</p><p style={{whiteSpace:"pre-wrap",overflowWrap:"anywhere"}}>{m.body.slice(0,200)}</p><p>仅从 Beacon 会话中移除这一条，不会撤回平台消息；拒收状态、发送结果和去重记录保留。</p></>,okText:"删除记录",okButtonProps:{danger:true},cancelText:"取消",onOk:() => act(async () => {await api(`/api/communication/conversations/${leadId}/${conversation.id}/messages/${encodeURIComponent(m.id)}`,{method:"DELETE"});setNotice("记录已从会话中删除");})})} onLink={(eventId,contactId) => act(async () => {await api(`/api/communication/conversations/${leadId}/events/${eventId}/link`,json({contact_id:contactId}));})} /> : <Empty description={archivedView ? "当前没有已归档会话" : "当前没有未归档会话，可切换已归档列表查看"} />}
           {selected && !conversation?.archived && <div className="conversation-compose">
-            <div className="conversation-compose-heading"><b>写新消息</b><Typography.Text type="secondary">无需等待客户回复，可以继续联系</Typography.Text></div>
+            <div className="conversation-compose-heading"><b>写新消息</b><Typography.Text type="secondary">确认前请核对联系人和联系条件</Typography.Text></div>
             {!activeDraft && <Button type="primary" loading={busy} disabled={!canWrite} onClick={() => act(startDraft)}>写消息／继续草稿</Button>}
             {Object.entries(drafts).filter(([,d]) => d.lead_id === leadId).map(([id,d]) => <div key={d.id} style={{display:id===contactId ? "block" : "none"}}>
               <MessageComposer draft={d} assignees={owners} returnTo={back} sender={identity.sender} optOut={identity.optOut} resolveIdentity={identity.resolve} lockedRecipient conversation onChange={value => setDrafts(old => ({...old,[id]:value}))} onWorkingChange={(key,active) => {if(active) working.current.add(key);else working.current.delete(key);setEditing(working.current.size>0);}} onResultChange={async result => {await refresh();if(result && result.status!=="manual") {setNotice(result.message);await startDraft();}}} />

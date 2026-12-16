@@ -82,6 +82,11 @@ def test_member_scope_details_files_analysis_export(client, db, team):
     assign(boss, identity, "alice")
     assert [p["id"] for p in alice.get("/api/leads").json()] == [identity]
     assert bob.get("/api/leads").json() == []
+    mine = alice.get("/api/leads?paged=true").json()
+    assert mine["stats"]["total"] == 1 and mine["matching_ids"] == mine["all_ids"] == [identity]
+    hidden = bob.get("/api/leads?paged=true").json()
+    assert hidden["stats"]["total"] == 0 and not hidden["owners"] and not hidden["all_ids"]
+    assert bob.get("/api/communication/revision").status_code == 200
     assert alice.get(f"/api/leads/{identity}").status_code == 200
     for path in [f"/api/leads/{identity}", f"/api/assets/{aid}", f"/api/analyses/{analysis['id']}", file]:
         assert bob.get(path).status_code == 404, path
@@ -320,3 +325,21 @@ def test_return_handles_pending_delivery(client, db, team, status):
         assert lead.assigned_to == "alice"
         assert stored.status == status
         assert not (lead.raw or {}).get("assignment_return")
+
+
+def test_desk_counts_filters_and_revision_are_scoped_to_actor(client, db, team):
+    identity, boss, alice, bob = team
+    assign(boss, identity, "alice")
+    url = "/api/communication"
+    original = bob.get(url + "/revision").json()
+    r = alice.post(
+        f"/api/leads/{identity}/events",
+        json={"event_key": "desk:test", "kind": "reply", "channel": "email", "payload": {"summary": "mock"}},
+    )
+    assert r.status_code == 200
+    assert alice.get(url + "/today").json()["unread"] == 1
+    assert alice.get(url + "/overview?focus=unread&channel=email").json()["total"] == 1
+    assert alice.get(url + "/overview?focus=unread&channel=phone").json()["total"] == 0
+    assert bob.get(url + "/today").json()["unread"] == 0
+    assert bob.get(url + "/overview?focus=unread").json()["total"] == 0
+    assert bob.get(url + "/revision").json() == original

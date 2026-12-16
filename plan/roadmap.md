@@ -1,6 +1,6 @@
 # Beacon 路线图（Roadmap）
 
-版本：v0.3，2026-09-30。已确认先整理验证流程，后确认英国试点且没有现成名单；尚未抽样。当前无应用代码、构建系统或自动化测试。本次不采集名单、不触达。
+本页保留 2026-09-30 的试点规划。已有可运行的 Web、API、Gmail 服务和 Android 执行器。当前能力与本地验收边界见[工作台五轮优化](workbench-optimization.md)。
 
 依据：[产品方案](../欧洲餐厅菜单设计与印刷获客系统方案.md)、[决策记录](decisions.md)。进度见 [tasks.md](tasks.md)，操作细则见 [validation.md](validation.md)，开发交付合同见 [development.md](development.md)。旧版保留在 [历史快照](archive/2026-09-30-v0.1/README.md)。
 

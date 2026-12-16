@@ -390,3 +390,32 @@ def test_nonadmin_manages_only_own_devices_without_settings_access(client, db, r
     assert owner_client.post(f"/api/mobile/devices/{identity}/revoke").status_code == 200
     assert owner_client.delete(f"/api/mobile/devices/{identity}").status_code == 200
     assert owner_client.get("/api/mobile/devices").json() == []
+
+
+def test_late_failure_revokes_manual_sent_and_resolves_once(client, db):
+    tid, d, headers, _ = setup(client, db)
+    j, _ = enqueue(client, tid, d)
+    c = client.post("/api/mobile/device/claim", headers=headers).json()["job"]
+    b = {"lease": c["lease"], "attempt": c["attempt"]}
+    base = f"/api/mobile/device/jobs/{j['id']}"
+    client.post(base + "/start", headers=headers, json=b)
+    client.post(base + "/result", headers=headers, json={**b, "status": "unknown"})
+    path = f"/api/mobile/tasks/{tid}/resolve"
+    row = db.scalar(select(Execution))
+    row.lease_until = service.now() - timedelta(seconds=1)
+    db.commit()
+    assert client.post(path, json={"sent": True, "reason": "Initially appeared sent"}).json()["status"] == "sent"
+    late = {**b, "status": "failed", "detail": "delivery failed"}
+    assert client.post(base + "/result", headers=headers, json=late).json()["status"] == "unknown"
+    db.expire_all()
+    task = db.get(ManualTask, tid)
+    assert task.status == "paused" and task.sent_at is None and task.sent_recorded_at is None and task.sent_by is None
+    assert client.get("/api/communication/today").json()["unknown"] == 1
+    assert client.patch(f"/api/communication/tasks/{tid}", json={"execution_mode": "manual"}).status_code == 409
+    assert client.post(path, json={"sent": False, "reason": "Confirmed no sent message"}).json()["status"] == "failed"
+    assert client.post(base + "/result", headers=headers, json=late).json()["status"] == "failed"
+    assert client.get("/api/communication/today").json()["mobile"] == 1
+    assert client.patch(f"/api/communication/tasks/{tid}", json={"execution_mode": "manual"}).status_code == 200
+    assert client.get("/api/communication/today").json()["mobile"] == 0
+    msg = client.get(f"/api/communication/conversations/{task.lead_id}").json()["items"][0]["messages"][0]
+    assert msg["status"] == "paused" and msg["deliveries"][0]["status"] == "failed"

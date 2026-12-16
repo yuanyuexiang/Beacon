@@ -17,13 +17,13 @@
 1. 在 Google 项目启用 Gmail API，创建 **Web application** OAuth 客户端。Google 项目若处于 External／Testing，添加登录账号为测试用户；这类项目的 Gmail 刷新授权通常七天到期，长期使用前应检查发布与验证要求。
 2. 将页面显示的完整回调地址登记到该客户端，上传对应 Web 客户端 JSON。JSON 内的 redirect_uris 是下载时的快照，控制台后续新增回调无需重新下载；Beacon 始终使用服务器配置的当前回调，由 Google 最终校验登记。开发默认 `http://localhost:3000/api/gmail/oauth/callback`；云端 `https://beacon.ai-onestep.com/api/gmail/oauth/callback`。开发／云端建议用不同客户端。本地由浏览器访问 localhost，不需要公网或终端回调；访问域名必须与回调一致。
 3. 在“管理员首次配置／更换 Web 客户端”上传 JSON 并保存。仅保存候选配置，不删除原 Token，也不替换当前邮箱。
-4. 点击“连接 Gmail”，在正常 Chrome／Safari 中选账号并同意发送和身份权限。回到工作台显示邮箱与授权状态，发送和队列仍暂停。
+4. 点击“连接 Gmail”，在正常 Chrome／Safari 中选账号并同意发送和身份权限。回到工作台核对邮箱与授权状态。
 5. 需要回复同步时再点击“开启／重新授权回复同步”，申请 `gmail.metadata` 邮件头权限。旧 `gmail.readonly` 授权兼容；两者都是 Google 受限权限，metadata 不代表免验证。
-6. 核对连接邮箱，先用自己可控的收件邮箱测试单家任务。开启发送、限额 1、批量队列关闭，完整预览确认后才发送。
+6. 如需实际测试，先取得授权，使用自己控制的收件邮箱。核对预览后确认将真实发送。
 
 `invalid_grant` 显示重新连接及 Testing 状态提示；客户端、回调不匹配、取消／测试用户、身份读取、浏览器／会话失败各有处理提示。未展示的 Google 原始响应、Token、code 与客户端 secret 不回显。
 
-重新连接绑定发起管理员、会话版本及 HttpOnly 浏览器 nonce，state 单次使用／十分钟有效，并使用 PKCE S256。配置与令牌通过 Google 验证成功后才替换旧连接；失败保留原凭据。成功后暂停发送、轮换预览密钥，并将 Beacon 中未执行的 preview／ready／queued 标记过期；已发送或结果未知记录不修改。任务与历史保留，重新预览后再执行。
+重新连接绑定发起管理员、会话版本及 HttpOnly 浏览器 nonce，state 单次使用／十分钟有效，并使用 PKCE S256。配置与令牌通过 Google 验证成功后才替换旧连接；失败保留原凭据。同邮箱重新授权保留原预览。更换邮箱时，旧的未执行预览和队列项过期，需重新预览并确认。已发送或结果未知的记录保留。
 
 设置页只保留 Web 客户端配置与浏览器授权，不再提供 Desktop／Token 文件导入入口。旧迁移脚本及服务接口仅保留维护兼容，普通用户无需上传 Token。现有有效 Web 授权不受影响。
 
@@ -34,18 +34,20 @@
 ## 单家发送与批量队列
 
 1. 在线索页完善资料，生成并确认触达消息；没有菜单也可起草询问菜单／负责人的消息。
-2. “任务 → 渠道准入”给该邮箱设置 allowed，填写证据和规则版本，创建邮箱任务。
-3. 在“触达任务与回复”打开邮箱任务并预览邮件。主题可留空复用已确认消息；正文来自已确认内容，收件人来自准入记录。
+2. 在客户沟通中选择实际收件邮箱并核对联系条件。针对本次邮件的确认只绑定当前收件人和内容，不会把整个渠道改为允许。
+3. 在“客户沟通”打开邮箱任务并预览邮件。主题可留空复用已确认消息；正文来自已确认内容，收件人来自准入记录。
 4. 弹窗完整展示所有收件人、主题和正文；勾选已核对后确认。单家进入 ready，多家进入 queued；每封独立发送，不抄送其他客户。
 5. 每次发送前再次复核地址、文案版本、准入、复核日期、抑制和预览有效期。完整预览令牌 30 分钟有效，过期需重新预览确认，不能靠后台自行延长。
-6. 批量队列默认暂停，需要设置页打开队列执行。暂停开关阻止后续请求，不承诺撤回已经提交给 Gmail 的邮件。
-7. 取消待执行邮件在发送记录中操作；已开始发送或结果未知不可直接取消或重发。其他渠道仍人工联系与回填。
+6. 确认后进入持久队列，后台可直接执行。在发送记录中暂停或继续未执行邮件，已提交给 Gmail 的邮件无法由暂停操作撤回。
+7. 取消待执行邮件在发送记录中操作；已开始发送或结果未知不可直接取消或重发。其他渠道按任务选择手机执行或人工回填。
 
 ## 结果、回复与恢复
 
+对账按请求标识关联实际发送尝试。相同收件人、主题和正文可能对应不同尝试，旧记录无可靠关联时保持未知。回复同步中个别线程读取失败时，其他线程照常处理。失败记录在轮转中重试，任务结果与回复同步错误分别核实。
+
 - Gmail 返回有效 message ID 后才标记“已通过 Gmail 发送”，保存 thread ID、发送时间、审批人和发送尝试；任务、漏斗与导出都计入已发送。
 - 发送网络中断标记 unknown，不自动重试。点“查询发送结果”读取服务持久审计；可恢复已知成功结果。服务 pending/unknown 审计同样阻止重复。
-- 重启保留已审批队列；超过五分钟的 sending 项只查询结果、不重复 POST。若服务器审计也未知，需要核对 Gmail 已发送邮件后按维护工具处理，不自动猜测失败。维护步骤：先在设置页暂停发送，用发送记录接口 `/api/gmail/deliveries` 的 preview_key（即 request_key）执行 `docker compose -f infra/docker-compose.yml exec --user 10001 gmail-service /srv/.venv/bin/python -m gmail_service.maintenance <request_key> --status sent --message-id <gmail_message_id> --note "已核对依据"`；明确未发送时用 `--status failed`，不填 message ID。该命令不发送邮件；再在 Beacon 点“查询发送结果”同步。
+- 重启保留已审批队列；超过五分钟的 sending 项只查询结果、不重复 POST。若服务器审计也未知，需要核对 Gmail 已发送邮件后按维护工具处理，不自动猜测失败。维护步骤：先暂停相关待执行邮件，用发送记录接口 `/api/gmail/deliveries` 的 preview_key（即 request_key）执行 `docker compose -f infra/docker-compose.yml exec --user 10001 gmail-service /srv/.venv/bin/python -m gmail_service.maintenance <request_key> --status sent --message-id <gmail_message_id> --note "已核对依据"`；明确未发送时用 `--status failed`，不填 message ID。该命令不发送邮件；再在 Beacon 点“查询发送结果”同步。
 - worker 每分钟同步最多 20 个已发送线程，循环轮转；可手动点击“同步回复”。只获取邮件头元数据，重复回复按 Gmail message ID 幂等。收到回复暂停待处理任务；不从标题推断拒收、退订或意向。拒收/退订继续在回复回填中明确记录。
 - 邮件服务 sqlite 发送尝试审计、账户/策略和 OAuth 状态在专用卷；Beacon 业务状态在 PostgreSQL。需同时备份恢复两者，以免丢失防重复依据。单实例 worker 为当前部署边界。
 

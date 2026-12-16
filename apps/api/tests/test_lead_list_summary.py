@@ -65,3 +65,21 @@ def test_list_menu_uses_latest_version_and_preserves_other_valid_file(client, db
     )
     assert response.status_code == 200
     assert summary()["channels"] == ["email", "X"]
+
+
+def test_page_filters_and_sorts_before_pagination(client, db):
+    from tests.test_assets import setup_lead
+    from tests.test_imports import upload
+
+    setup_lead(client, db)
+    upload(client, "b1", "fhrsid,name\n20,Cafe Beta\n21,Cafe Alpha\n")
+    path = "/api/leads?batch_key=b1&paged=true&limit=1"
+    r = client.get(path + "&sort=name&descending=false&q=Cafe%20&offset=0&missing=contacts")
+    assert r.status_code == 200, r.text
+    page = r.json()
+    assert page["items"][0]["name"] == "Cafe Alpha"
+    assert len(page["matching_ids"]) == 2 and page["stats"]["total"] == 3
+    for sort in ("updated_at", "follow_up"):
+        assert len(client.get(path + "&sort=" + sort).json()["items"]) == 1
+    for missing in ("menu", "analysis", "website", "failed"):
+        assert client.get(path + "&missing=" + missing).status_code == 200

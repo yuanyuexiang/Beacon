@@ -132,4 +132,4 @@ def advance(db: Session, batch: Batch, task: "Workflow") -> dict:
                     "note": "Google 暂停补充：" + str(exc) + "；名单可用，稍后再次同步资料将接续未完成门店",
                 }
         state["processed"] = [*state["processed"], str(lead.id)]
-    return {**state, "done": len(leads) <= 2}
+    return {**state, "remaining": max(0, len(leads) - 2), "done": len(leads) <= 2}

@@ -2,7 +2,9 @@
 
 ## 项目结构与模块组织
 
-Beacon 是餐厅菜单销售线索工具。T0/T1 技术探索已完成（`plan/exploration.md`），研究脚本位于 `scripts/`，最小工具按 `plan/development.md` 开发中。
+Beacon 是餐厅菜单销售线索工具。T0/T1 技术探索已完成（`plan/exploration.md`），研究脚本位于 `scripts/`，现有工作台持续迭代。
+
+当前工作台、迁移 `d186a0010001` 与验收边界见[五轮优化说明](plan/workbench-optimization.md)。可选独立名单进程为 `cd apps/api && uv run python -m app.modules.leads.worker`，采用时关闭 API 内的名单线程。默认部署不变。专项验证为 `cd apps/api && uv run pytest tests/test_communication.py tests/test_assignment.py tests/test_conversations.py tests/test_mobile.py tests/test_mobile_notifications.py tests/test_workflow_worker.py -q`。浏览器回归按说明使用全模拟接口。
 
 - `欧洲餐厅菜单设计与印刷获客系统方案.md`：主要产品方案。
 - `plan/roadmap.md`：验证阶段、开发顺序与实施边界。
@@ -91,7 +93,7 @@ D45：单家 AI 自动补全允许真实 DeepSeek + 程序证据校验自动采�
 D46（2026-10-11 用户授权例外）：工作台支持单家 Maps 菜单浏览器获取、受控资产及待审核 AI 转录。名单仍来自 FSA/Overture；专用会话不复制日常 Chrome、不自动登录、不批量抓取。执行器命令：`python3 scripts/configure_maps_worker.py` 后重建 API，再运行 `uv run --project apps/api --extra maps-worker python scripts/maps_menu_worker.py --token-file data/browser-profiles/maps-worker.token`。配置、服务器与有限视图限制见 [手册](docs/操作手册.md#google-maps-菜单获取d46)。
 
 
-D47（2026-10-12 用户授权实施）：扩展此前“系统不发送”边界，Gmail 独立容器支持凭据管理、完整邮件预览确认、单家发送回填、已发送线程回复头同步及审批后批量队列；其他渠道仍人工。发送和批量队列默认暂停，执行前复核准入/审批/抑制，未知结果不自动重试。施工步骤见 [Gmail 服务计划](plan/gmail-service.md)。本次开发不授权向客户发送测试邮件。
+D47（2026-10-12 用户授权实施）：扩展此前“系统不发送”边界，Gmail 独立容器支持凭据管理、完整邮件预览确认、单家发送回填、已发送线程回复头同步及审批后批量队列；其他渠道仍人工。2026-10-26 起新确认邮件由持久队列执行，发送前复核准入、审批和抑制。未知结果不自动重试。施工步骤见 [Gmail 服务计划](plan/gmail-service.md)。本次开发不授权向客户发送测试邮件。
 
 Gmail 服务配置：首次 Compose 启动前运行 `python3 scripts/configure_gmail_service.py`；启动后可用 `python3 scripts/configure_gmail_service.py --import-opc` 导入本机已有授权（不发送邮件）。新增验证命令 `cd services/gmail && uv sync --python 3.12 && uv run pytest -q && uv run ruff check gmail_service tests`。详细步骤见 [Gmail 服务操作](docs/Gmail邮件服务.md)。
 

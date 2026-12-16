@@ -79,3 +79,8 @@ class ReplyThread(UUIDPk, Timestamped, Base):
     execution_id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True), ForeignKey("mobile_execution.id", ondelete="CASCADE")
     )
+
+
+Index("ix_mobile_reply_notification_status_created_at", ReplyNotification.status, ReplyNotification.created_at)
+
+Index("ix_mobile_execution_device_id_status_created_at", Execution.device_id, Execution.status, Execution.created_at)

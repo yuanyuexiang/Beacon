@@ -106,8 +106,12 @@ async def main():
             value = {"id":"fresh-ai-piece"}
         elif path == "/api/batches":
             value = []
+        elif path == "/api/communication/today":
+            value = {"due":2,"unread":1,"pending":4,"mobile":1,"unknown":0,"stale":3}
+        elif path == "/api/communication/revision":
+            value = {"revision":"mock-v1"}
         elif path == "/api/communication/overview":
-            overview_requests.append(path)
+            overview_requests.append(route.request.url)
             value = {
                 "total": 18,
                 "items": [
@@ -292,6 +296,14 @@ async def main():
         page = await browser.new_page(viewport={"width": 1600, "height": 1150})
         page.on("pageerror", lambda e: (errors.append(str(e)), print("PAGE ERROR", e)))
         await page.route("**/api/**", handle)
+        base = os.environ.get("BEACON_UI_BASE", "http://localhost:3001")
+        await page.goto(base + "/")
+        await expect(page.get_by_text("未读消息", exact=True)).to_be_visible()
+        await page.screenshot(path="data/devchecks/today-work.png", full_page=True, animations="disabled")
+        await page.get_by_text("未读消息", exact=True).click()
+        await expect(page.locator(".customer-list .customer-name").first).to_be_visible()
+        assert "focus=unread" in overview_requests[-1]
+        assert "lead=" not in page.url
         await page.goto(
             os.environ.get("BEACON_UI_BASE", "http://localhost:3001")
             + f"/tasks?lead={f.ID}"

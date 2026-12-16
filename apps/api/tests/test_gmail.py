@@ -339,3 +339,27 @@ def test_legacy_ready_does_not_send_on_upgrade(client, db, setup):
     db.refresh(row)
     assert row.status == "queued_paused"
     assert not any(path == "/send" for _, path, _ in calls)
+
+
+def test_unresolved_mail_blocks_batch_delete(client, db, setup):
+    task, _, _ = setup
+    delivery = preview(client, task)
+    row = db.get(EmailDelivery, delivery["id"])
+    for state in ["sending", "unknown"]:
+        row.status = state
+        db.commit()
+        assert client.get("/api/batches/b1/delete-preview").json()["unresolved_deliveries"] == 1
+        assert client.delete("/api/batches/b1?confirm=b1").status_code == 409
+    db.refresh(row)
+    assert row.status == "unknown"
+
+
+def test_failed_thread_moves_to_back_of_rotation(client, db, setup, monkeypatch):
+    task, _, _ = setup
+    delivery = preview(client, task)
+    approve(client, delivery)
+    service.tick(db)
+    monkeypatch.setattr(gmail_client, "call", lambda *args: {"results": [], "failed_message_ids": ["qa-message"]})
+    assert service.sync_replies(db) == {"checked": 0, "failed": 1, "replies": 0}
+    row = db.get(EmailDelivery, delivery["id"])
+    assert row.checked_at and row.last_error and row.status == "sent"

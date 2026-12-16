@@ -1,8 +1,19 @@
 import { api } from "./api";
+export type WorkflowUsage = { calls: number; failed: number; tokens: number; reported: number };
+export function usageLabel(usage?: WorkflowUsage | null) {
+  if (!usage?.calls) return "暂无 AI 调用记录";
+  const tokens = usage.reported ? `${usage.tokens.toLocaleString("zh-CN")} tokens（${usage.reported} 次有用量）` : "未返回用量";
+  return `AI 调用 ${usage.calls} 次 · 失败 ${usage.failed} 次 · ${tokens}`;
+}
+export function etaLabel(task:ListWorkflow) {
+  const seconds = Number(task.results[task.step]?.eta_seconds);
+  if(!["running","pending"].includes(task.status) || !Number.isFinite(seconds) || seconds<=0) return "";
+  return `按最近一批速度，当前步骤预计还需 ${Math.ceil(seconds/60)} 分钟`;
+}
 export type ListWorkflow = {
   id: string; batch_id: string; kind: "create" | "enrich" | "append";
   status: "pending" | "running" | "failed" | "completed" | "cancelled";
-  step: number; steps: string[]; params: { background?: boolean; phase?: "sync" | "review"; authority_name?: string; sample_n?: number | null; business_type_ids?: number[] };
+  step: number; steps: string[]; params: { ai_usage?: WorkflowUsage; background?: boolean; phase?: "sync" | "review"; authority_name?: string; sample_n?: number | null; business_type_ids?: number[] };
   results: Record<string, unknown>[]; error: string | null;
 };
 export const workflowBlocksActions = (task: ListWorkflow | null) => !!task && ["pending", "running"].includes(task.status);

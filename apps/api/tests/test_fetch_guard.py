@@ -81,7 +81,8 @@ def dns(monkeypatch, answers: dict[str, tuple[list[str], list[str]]]) -> list[tu
 
 
 def install(monkeypatch, backend: FakeBackend) -> None:
-    # 走 fetch 的默认路径（transport=None）：只替换最底层的 TCP 实现。
+    # 隔离 macOS 系统代理，确保测试走受控的直连路径。代理分支另有独立测试。
+    monkeypatch.setattr(fetcher.urllib.request, "getproxies", lambda: {})
     monkeypatch.setattr(httpcore, "SyncBackend", lambda: backend)
 
 

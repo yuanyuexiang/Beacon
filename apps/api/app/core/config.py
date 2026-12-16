@@ -17,6 +17,7 @@ class Settings(BaseSettings):
     cookie_secure: bool = False
     release_sha: str | None = None
     mobile_public_url: str | None = None
+    mobile_cleanup_enabled: bool = True
     workflow_worker_enabled: bool = True
     bootstrap_operator: str | None = None
     bootstrap_password: str | None = None

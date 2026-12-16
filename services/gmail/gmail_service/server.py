@@ -264,8 +264,11 @@ def request_result(key: str) -> dict:
             return {"status": "not_found"}
         result = json.loads(row["result"])
         if result.get("status") == "unknown":
+            # 老数据仅允许按原请求已记录的 attempt_id 对账；没有明确关联时保持未知。
             attempt = conn.execute(
-                "SELECT * FROM sends WHERE fingerprint=? ORDER BY id DESC LIMIT 1", (row["fingerprint"],)
+                "SELECT * FROM sends WHERE id=coalesce((SELECT attempt_id FROM request_attempts "
+                "WHERE request_key=?),?) AND fingerprint=?",
+                (key, result.get("attempt_id"), row["fingerprint"]),
             ).fetchone()
             if attempt:
                 result = {
@@ -294,16 +297,17 @@ def send(payload: dict, approval_token: str, key: str, *, test: bool = False) ->
                 raise HTTPException(409, "发送请求键已绑定不同内容")
             return json.loads(previous["result"])
         conn.execute("INSERT INTO requests VALUES(?,?,?)", (key, fingerprint, json.dumps({"status": "unknown"})))
-        # core._audit_connect 已创建 sends 表。
-        before = conn.execute("SELECT coalesce(max(id),0) FROM sends").fetchone()[0]
         conn.commit()
+        binding = core.REQUEST_KEY.set(key)
         try:
             result = core.send_approved(normalized, approval_token)
             result.pop("audit_db", None)
         except (core.GmailError, OSError, ValueError) as error:
             # 服务端审计是发送结果依据；错误消息不输出 OAuth 响应或凭据。
             attempt = conn.execute(
-                "SELECT * FROM sends WHERE fingerprint=? AND id>? ORDER BY id DESC LIMIT 1", (fingerprint, before)
+                "SELECT s.* FROM sends s JOIN request_attempts a ON s.id=a.attempt_id "
+                "WHERE a.request_key=? AND s.fingerprint=?",
+                (key, fingerprint),
             ).fetchone()
             if attempt:
                 state = attempt["status"]
@@ -319,6 +323,8 @@ def send(payload: dict, approval_token: str, key: str, *, test: bool = False) ->
                 }
             else:
                 result = {"status": "failed", "reason": "授权、预览、限额或重复检查未通过，未发起发送"}
+        finally:
+            core.REQUEST_KEY.reset(binding)
         conn.execute("UPDATE requests SET result=? WHERE key=?", (json.dumps(result), key))
         conn.commit()
     return result

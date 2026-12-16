@@ -5,6 +5,7 @@ FSA 写入和检查点同一事务，避免追加时崩溃重抽。联系方式�
 """
 
 import re
+import time
 import uuid
 from contextlib import contextmanager
 from datetime import UTC, datetime
@@ -191,6 +192,11 @@ def cancelled(db: Session, task_id: uuid.UUID) -> bool:
 
 def save_progress(db: Session, task: Workflow) -> None:
     """条件更新防止晚到的执行结果覆盖并发取消；业务结果照常提交。"""
+    from app.integrations.ai_observation import current_usage
+
+    usage = current_usage()
+    if usage and usage["calls"]:
+        task.params = {**task.params, "ai_usage": usage}
     fields = {key: getattr(task, key) for key in ("status", "error", "step", "results", "history_scope")}
     if task.status in {"completed", "failed"}:
         fields["finished_at"] = datetime.now(UTC)
@@ -255,7 +261,13 @@ def advance(db: Session, batch: Batch, task: Workflow) -> Workflow:
         elif stage == "google_sync" or stage == "google":
             from app.modules.leads import source_sync
 
+            started = time.monotonic()
+            previous = len(task.results[task.step].get("processed", [])) if len(task.results) > task.step else 0
             result = source_sync.advance(db, batch, task)
+            result.pop("eta_seconds", None)
+            count = len(result.get("processed", [])) - previous
+            if not result["done"] and count > 0 and result.get("remaining"):
+                result["eta_seconds"] = max(1, round((time.monotonic() - started + 1) * result["remaining"] / count))
             if not result["done"]:
                 task.results = task.results[: task.step] + [result]
                 task.status = "pending"
@@ -287,9 +299,19 @@ def advance(db: Session, batch: Batch, task: Workflow) -> Workflow:
                     job.status, job.error = runs.JobStatus.pending, None
             save_progress(db, task)
             runs.plan_jobs(db, run, batch, lead_ids=task.params.get("lead_ids"))
+            remaining_before = (run.totals or {}).get("pending")
+            started = time.monotonic()
             runs.execute(db, run, max_jobs=20, should_stop=lambda: cancelled(db, task.id))
             result = {"totals": run.totals, "run_id": str(run.id)}
-            if (run.totals or {}).get("pending"):
+            totals = run.totals or {}
+            if totals.get("pending"):
+                count = (
+                    (remaining_before - totals["pending"])
+                    if remaining_before
+                    else totals.get("succeeded", 0) + totals.get("failed", 0)
+                )
+                if count > 0:
+                    result["eta_seconds"] = max(1, round((time.monotonic() - started + 1) * totals["pending"] / count))
                 task.status = "pending"
                 task.results = task.results[: task.step] + [result]
                 save_progress(db, task)

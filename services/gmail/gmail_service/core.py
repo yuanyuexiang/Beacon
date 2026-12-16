@@ -36,6 +36,7 @@ GMAIL_SCOPES = (GMAIL_SEND_SCOPE, GMAIL_READONLY_SCOPE)  # Desktop 导入兼容
 DEFAULT_DIR = Path.home() / ".config" / "opc-business-os" / "gmail"
 DEFAULT_AUDIT_DB = Path.home() / ".opc-business-os" / "gmail-audit.db"
 TOKEN_TTL_SECONDS = 30 * 60
+REQUEST_KEY = ContextVar("gmail_request_key", default="")
 REQUEST_DEADLINE = ContextVar("gmail_request_deadline", default=None)
 SAFE_HTTP_ATTEMPTS = 3
 SAFE_HTTP_BACKOFF_SECONDS = (0.5, 1.5)
@@ -332,43 +333,48 @@ def check_replies(message_ids: list[str]) -> dict[str, Any]:
         )
     ]
     results = []
+    failed = []
     for sent_id in cleaned:
-        original = _gmail_get("messages/" + urllib.parse.quote(sent_id, safe=""), header_params)
-        thread_id = str(original.get("threadId", ""))
-        if not thread_id:
-            raise GmailError(f"Gmail message {sent_id} 没有 threadId")
-        thread = _gmail_get("threads/" + urllib.parse.quote(thread_id, safe=""), header_params)
-        original_time = int(original.get("internalDate", 0) or 0)
-        replies = []
-        for message in thread.get("messages", []):
-            if message.get("id") == sent_id or int(message.get("internalDate", 0) or 0) <= original_time:
-                continue
-            headers = _headers(message)
-            sender = parseaddr(headers.get("from", ""))[1].casefold()
-            if self_email and sender == self_email:
-                continue
-            replies.append(
+        try:
+            original = _gmail_get("messages/" + urllib.parse.quote(sent_id, safe=""), header_params)
+            thread_id = str(original.get("threadId", ""))
+            if not thread_id:
+                raise GmailError(f"Gmail message {sent_id} 没有 threadId")
+            thread = _gmail_get("threads/" + urllib.parse.quote(thread_id, safe=""), header_params)
+            original_time = int(original.get("internalDate", 0) or 0)
+            replies = []
+            for message in thread.get("messages", []):
+                if message.get("id") == sent_id or int(message.get("internalDate", 0) or 0) <= original_time:
+                    continue
+                headers = _headers(message)
+                sender = parseaddr(headers.get("from", ""))[1].casefold()
+                if self_email and sender == self_email:
+                    continue
+                replies.append(
+                    {
+                        "id": message.get("id"),
+                        "threadId": message.get("threadId", thread_id),
+                        "internalDate": message.get("internalDate"),
+                        "from": headers.get("from", ""),
+                        "to": headers.get("to", ""),
+                        "cc": headers.get("cc", ""),
+                        "subject": headers.get("subject", ""),
+                        "date": headers.get("date", ""),
+                        "messageId": headers.get("message-id", ""),
+                    }
+                )
+            results.append(
                 {
-                    "id": message.get("id"),
-                    "threadId": message.get("threadId", thread_id),
-                    "internalDate": message.get("internalDate"),
-                    "from": headers.get("from", ""),
-                    "to": headers.get("to", ""),
-                    "cc": headers.get("cc", ""),
-                    "subject": headers.get("subject", ""),
-                    "date": headers.get("date", ""),
-                    "messageId": headers.get("message-id", ""),
+                    "sent_message_id": sent_id,
+                    "threadId": thread_id,
+                    "has_reply": bool(replies),
+                    "replies": replies,
                 }
             )
-        results.append(
-            {
-                "sent_message_id": sent_id,
-                "threadId": thread_id,
-                "has_reply": bool(replies),
-                "replies": replies,
-            }
-        )
+        except (GmailError, OSError, ValueError, TypeError, http.client.HTTPException):
+            failed.append(sent_id)
     return {
+        "failed_message_ids": failed,
         "checked": len(results),
         "results": results,
         "metadata_only": True,
@@ -458,6 +464,10 @@ def _audit_connect() -> sqlite3.Connection:
         "recipients TEXT NOT NULL, subject TEXT NOT NULL, gmail_message_id TEXT, "
         "gmail_thread_id TEXT, status TEXT NOT NULL, created_at INTEGER NOT NULL)"
     )
+    db.execute(
+        "CREATE TABLE IF NOT EXISTS request_attempts("
+        "request_key TEXT PRIMARY KEY, attempt_id INTEGER UNIQUE NOT NULL REFERENCES sends(id))"
+    )
     db.commit()
     path.chmod(0o600)
     return db
@@ -544,6 +554,9 @@ def send_approved(payload: dict[str, Any], approval_token: str, allow_duplicate:
             (fingerprint, recipients, normalized["subject"], sent_at),
         )
         attempt_id = cursor.lastrowid
+        if key := REQUEST_KEY.get():
+            # 请求与实际发送尝试原子绑定，中断后也不能借用相同文案的其他记录。
+            db.execute("INSERT INTO request_attempts VALUES(?,?)", (key, attempt_id))
         db.commit()
         try:
             with urllib.request.urlopen(req, timeout=request_timeout()) as response:

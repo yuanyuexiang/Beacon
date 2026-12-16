@@ -17,9 +17,10 @@ TASK = "22222222-2222-4222-8222-222222222222"
 async def main():
     errors, calls = [], []
     job = None
+    mode = "mobile"
 
     async def handle(route):
-        nonlocal job
+        nonlocal job, mode
         path = urlsplit(route.request.url).path
         body = route.request.post_data_json if route.request.post_data else {}
         calls.append((path, body))
@@ -38,6 +39,16 @@ async def main():
             data = dict(
                 total=1, items=[dict(id=LEAD, name="Mock Restaurant", postcode="AB1", progress=dict(status="pending"))]
             )
+        elif path == f"/api/communication/conversations/{LEAD}":
+            stamp="2026-11-09T08:00:00Z"
+            data={"items":[{"id":"contact","channel":"instagram","contact_ref":"https://instagram.com/mock_shop","messages":[
+                {"id":f"task:{TASK}","task_id":TASK,"direction":"outbound","channel":"instagram","at":stamp,"arrived_at":stamp,
+                 "body":"Mock timeline","status":"pending","source":mode,"deliveries":[]}
+            ]}]}
+        elif path == f"/api/communication/tasks/{TASK}":
+            assert route.request.method=="PATCH" and body=={"execution_mode":"manual"}
+            mode="manual"
+            data={"execution_mode":mode}
         elif path == f"/api/communication/leads/{LEAD}":
             data = dict(
                 lead=dict(id=LEAD, name="Mock Restaurant", postcode="AB1", website=None, address=None),
@@ -62,7 +73,7 @@ async def main():
                         content_id="content",
                         channel="instagram",
                         status="pending",
-                        execution_mode="mobile",
+                        execution_mode=mode,
                         assigned_to="tester",
                         sent_at=None,
                         follow_up_at=None,
@@ -126,9 +137,11 @@ async def main():
     async with async_playwright() as p:
         browser = await p.chromium.launch(channel="chrome", headless=True)
         page = await browser.new_page(viewport=dict(width=1600, height=1000))
+        page.set_default_timeout(9000)
         page.on("pageerror", lambda e: errors.append(str(e)))
         await page.route("**/api/**", handle)
         await page.goto(f"http://localhost:3001/tasks?lead={LEAD}")
+        await page.get_by_text("执行详情／截图", exact=True).click()
         await page.get_by_role("button", name="手机执行／查看结果", exact=True).click()
         await expect(page.get_by_text("Instagram 手机执行", exact=True)).to_be_visible()
         await page.locator("div.ant-select[aria-label='手机联系动作']").click()
@@ -140,6 +153,7 @@ async def main():
         # A completed navigation failure keeps the message and its diagnostic steps.
         job.update(status="needs_action", error="未找到私信入口", reason_code="entry_not_found", finished_at="2026-11-09T08:00:00Z", screenshot_url=f"/api/mobile/tasks/{TASK}/screenshot", navigation_history=["open_more:更多:页面无明显变化"])
         await page.reload()
+        await page.get_by_text("执行详情／截图", exact=True).click()
         await page.get_by_role("button", name="手机执行／查看结果", exact=True).click()
         await expect(page.get_by_text("未找到私信入口", exact=True)).to_be_visible()
         await page.get_by_text("查看执行步骤", exact=True).click()
@@ -150,6 +164,10 @@ async def main():
         out = Path("data/devchecks/mobile")
         out.mkdir(parents=True, exist_ok=True)
         await page.screenshot(path=str(out / "instagram-queue-mock.png"), full_page=True)
+        await page.get_by_role("button",name="改为人工执行",exact=True).click()
+        await page.get_by_role("button",name="确认未发出，转人工",exact=True).click()
+        await expect(page.get_by_role("button",name="复制消息／记录发送",exact=True)).to_be_visible()
+        assert mode=="manual"
         assert not errors, errors
         assert not any(path.endswith("/send") for path, _ in calls)
         await browser.close()

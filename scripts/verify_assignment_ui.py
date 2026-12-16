@@ -3,7 +3,7 @@
 import asyncio
 import json
 import re
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 from playwright.async_api import async_playwright, expect
 
@@ -20,10 +20,27 @@ async def handle(route):
     requests.append((r.method, path, body))
     if path == "/api/auth/me":
         result = {"id": "ui", "username": "boss" if role == "director" else "alice", "display_name": None, "role": role, "must_change_password": False}
+    elif path == "/api/outreach-identity":
+        result = {"sender_identity":"Test", "opt_out_text":"Please let me know."}
+    elif path.endswith("/enrichment-history"):
+        result = []
+    elif path.startswith("/api/avatars/"):
+        await route.fulfill(status=204)
+        return
     elif path == "/api/batches":
         result = [{"id": "team", "batch_key": "team", "region": "Aberdeen", "country": "GB", "source_name": "fsa", "candidate_count": 3}]
     elif path == "/api/leads":
-        result = rows if role == "director" else [p for p in rows if p["assigned_to"] == "alice"]
+        params = parse_qs(urlsplit(r.url).query)
+        assert params["paged"] == ["true"]
+        visible = rows if role == "director" else [p for p in rows if p["assigned_to"] == "alice"]
+        matched = [p for p in visible if not p["assigned_to"]] if params["owner_view"] == ["unassigned"] else visible
+        start, size = int(params["offset"][0]), int(params["limit"][0])
+        result = {
+            "items": matched[start:start+size], "offset": start, "all_ids": [p["id"] for p in visible],
+            "matching_ids": [p["id"] for p in matched],
+            "owners": sorted({p["assigned_to"] for p in visible if p["assigned_to"]}),
+            "stats": {"total":len(visible),"candidate":len(visible),"website":0,"unchecked":0},
+        }
     elif path == "/api/directory/regions":
         result = []
     elif path.endswith("/workflow"):
@@ -51,7 +68,19 @@ async def main():
         page = await browser.new_page(viewport={"width": 1680, "height": 1100})
         page.on("pageerror", lambda e: errors.append(str(e)))
         await page.route("**/api/**", handle)
-        await page.goto("http://localhost:3000/leads?batch=team")
+        url = "http://localhost:3000/leads?batch=team"
+        await page.goto(url + "&pageSize=1")
+        row1 = page.locator('.ant-table-row[data-row-key="1"]').get_by_role("checkbox")
+        row2 = page.locator('.ant-table-row[data-row-key="2"]').get_by_role("checkbox")
+        await row1.check()
+        await page.locator(".ant-pagination-item-2").first.click()
+        await row2.check()
+        await expect(page.get_by_text("已选择 2 家", exact=False).first).to_be_visible()
+        await row2.uncheck()
+        await page.locator(".ant-pagination-item-1").first.click()
+        await expect(row1).to_be_checked()
+        await row1.uncheck()
+        await page.goto(url)
         await expect(page.get_by_text("销售总监", exact=True)).to_be_visible()
         await expect(page.get_by_role("link", name="Store 3", exact=True)).to_be_visible()
         await page.get_by_label("门店归属视图", exact=True).first.click()
@@ -83,7 +112,7 @@ async def main():
         assert [body for _, path, body in requests if path == "/api/assignment/preview"][-1]["lead_ids"] == ["2"]
         await dialog.locator(".ant-modal-close").click()
         role = "member"
-        await page.reload()
+        await page.goto(url)
         await expect(page.get_by_role("link", name="Store 1", exact=True)).to_be_visible()
         await expect(page.get_by_role("link", name="Store 2", exact=True)).to_have_count(0)
         await expect(page.get_by_role("button", name="分配门店", exact=True)).to_have_count(0)

@@ -12,7 +12,7 @@ from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
-from sqlalchemy import func, select, text, update
+from sqlalchemy import func, select, text
 from sqlalchemy.orm import Session
 
 from app.core import throttle
@@ -27,7 +27,6 @@ from app.modules.mobile.assistance import assist as assist_page
 from app.modules.mobile.channels import PLATFORMS, destination
 from app.modules.mobile.models import Device, Execution, Pairing
 from app.modules.mobile.navigation import Screen, advise
-from app.modules.mobile.results import screenshot_jpeg
 from app.modules.sales import service
 from app.modules.sales.models import ChannelEligibility, ManualTask, TaskStatus
 
@@ -553,74 +552,11 @@ def start(identity: uuid.UUID, body: AttemptIn, d: Device = Depends(device_auth)
 @worker_router.post("/jobs/{identity}/result")
 def result(identity: uuid.UUID, body: ResultIn, d: Device = Depends(device_auth), db: Session = Depends(get_db)):
     j = attempt(db, identity, d, body)
-    payload = {"status": body.status, "detail": body.detail}
-    if body.reason_code:
-        payload["reason_code"] = body.reason_code
-    if body.screenshot:
-        try:
-            payload["screenshot"] = screenshot_jpeg(body.screenshot)
-        except ValueError as exc:
-            raise HTTPException(422, str(exc)) from None
-    # Keep the text audit trail; remove old image payloads as new results arrive.
-    db.execute(
-        update(Execution)
-        .where(Execution.finished_at < service.now() - timedelta(days=30), Execution.result.has_key("screenshot"))
-        .values(result=Execution.result.op("-")("screenshot"))
-        .execution_options(synchronize_session=False)
-    )
-    if j.result and "resolution" in j.result:
-        prior = j.result.get("late_result")
-        if prior and prior != payload:
-            raise HTTPException(409, "迟到结果已归档，请核对")
-        j.result = {**j.result, "late_result": payload}
-        if j.result["resolution"]["sent"] != (body.status == "sent"):
-            j.status, j.error = "unknown", "设备迟到结果与人工核对不一致，请再次核对"
-        db.commit()
-        return public_job(j)
-    if j.result and "status" in j.result:
-        if {key: j.result.get(key) for key in payload} != payload:
-            raise HTTPException(409, "该尝试已有结果，请人工核对，不能覆盖")
-        return public_job(j)
-    if body.status in {"sent", "request_submitted"} and not j.started_at:
-        raise HTTPException(409, "未完成发送前检查，不能记录已发送")
-    j.status, j.result, j.finished_at, j.error = (
-        body.status,
-        {**(j.result or {}), **payload},
-        service.now(),
-        body.detail or None,
-    )
-    if body.status == "request_submitted" and j.snapshot.get("action", "direct_message") not in {
-        "direct_message",  # The app may present a message request after navigation.
-        "message_request",
-        "connection_request",
-        "inmail",
-    }:
-        raise HTTPException(409, "本次快照不是请求动作，不能记录请求已提交")
-    if body.status == "sent" and j.snapshot.get("action") in {"connection_request", "contact_discovery"}:
-        raise HTTPException(409, "此动作不能记录为私信已发送")
-    if body.status in {"needs_action", "unavailable", "request_submitted"}:
-        task = task_for(db, j.task_id)
-        task.status_reason = (
-            body.detail
-            or {
-                "needs_action": "请在手机处理",
-                "unavailable": "该目标暂不可联系",
-                "request_submitted": "联系请求已提交，等待对方接受",
-            }[body.status]
-        )
-    if body.status == "unavailable":
-        t = task_for(db, j.task_id)
-        t.status = TaskStatus.completed
-        t.status_reason = "已完成 · " + (body.detail or "目标无法联系")
-    if body.status == "sent":
-        t = task_for(db, j.task_id)
-        t.status, t.sent_at, t.sent_recorded_at, t.sent_by = (
-            TaskStatus.sent_manual,
-            j.started_at,
-            service.now(),
-            d.owner,
-        )
-        t.status_reason = "通过绑定手机执行，设备已核对发送结果"
+    from app.modules.mobile.settlement import apply_result
+
+    t = task_for(db, j.task_id)
+    db.refresh(t, with_for_update=True)
+    apply_result(j, t, body, d.owner)
     db.commit()
     return public_job(j)
 
@@ -639,14 +575,10 @@ def resolve(
     j = db.scalar(select(Execution).where(Execution.task_id == identity))
     if not j or j.status != "unknown":
         raise HTTPException(409, "仅能核对结果未知的手机执行")
-    if j.lease_until and j.lease_until > service.now():
-        raise HTTPException(409, "手机执行可能仍在进行，请先在手机暂停，稍后再记录核对结果")
-    j.result = {**(j.result or {}), "resolution": {"by": op.username, "reason": body.reason, "sent": body.sent}}
-    j.status, j.finished_at, j.error = "sent" if body.sent else "failed", service.now(), body.reason
-    if body.sent:
-        t.status, t.sent_recorded_at, t.sent_by = TaskStatus.sent_manual, service.now(), op.username
-        t.sent_at = j.started_at
-        t.status_reason = "人工核对手机发送结果：" + body.reason
+    from app.modules.mobile.settlement import reconcile
+
+    db.refresh(t, with_for_update=True)
+    reconcile(j, t, body, op.username)
     db.commit()
     return public_job(j)
 
