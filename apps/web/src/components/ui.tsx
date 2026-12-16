@@ -26,7 +26,7 @@ export function StatCard({ icon, color = BRAND.red, title, value, hint, onClick 
   return (
     <Card className="beacon-stat" size="small" hoverable={!!onClick} onClick={onClick} styles={{ body: { padding: "16px 18px" } }} style={{ height: "100%" }}>
       <div style={{ display: "flex", alignItems: "center", gap: 14 }}>
-        <div style={{ width: 46, height: 46, borderRadius: 12, display: "grid", placeItems: "center", background: `linear-gradient(135deg, ${color}22, ${color}0d)`, color, fontSize: 21, flexShrink: 0 }}>{icon}</div>
+        <div className="beacon-stat-icon" style={{ width: 46, height: 46, borderRadius: 12, placeItems: "center", background: `linear-gradient(135deg, ${color}22, ${color}0d)`, color, fontSize: 21, flexShrink: 0 }}>{icon}</div>
         <div style={{ minWidth: 0, flex: 1 }}>
           <div style={{ color: "#8a8178", fontSize: 12 }}>{title}</div>
           <div style={{ display: "flex", alignItems: "baseline", gap: 8, flexWrap: "wrap" }}>

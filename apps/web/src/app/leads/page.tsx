@@ -3,7 +3,7 @@ import { afterCommit } from "@/lib/after-commit";
 import { displayTime } from "@/components/LeadTimes";
 import LeadCompleteness from "@/components/LeadCompleteness";
 import { UserIdentity } from "@/components/UserAvatar";
-import { Alert, Button, Card, Col, Collapse, Descriptions, Drawer, Form, Input, Modal, Radio, Row, Select, Space, Steps, Switch, Table, Tag, Typography, Upload, message } from "antd";
+import { Alert, Button, Card, Col, Collapse, Descriptions, Drawer, Form, Grid, Input, Modal, Radio, Row, Select, Space, Steps, Switch, Table, Tag, Typography, Upload, message } from "antd";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -17,7 +17,7 @@ import { PROGRESS, Progress, taskLink } from "@/lib/communication";
 import { useOperator } from "@/lib/auth";
 import { usageLabel, etaLabel } from "@/lib/list-workflow";
 import { api, json } from "@/lib/api";
-import { CheckCircleOutlined, CloudDownloadOutlined, GlobalOutlined, ShopOutlined, UserOutlined } from "@ant-design/icons";
+import { CheckCircleOutlined, CloudDownloadOutlined, GlobalOutlined, SettingOutlined, ShopOutlined, UserOutlined } from "@ant-design/icons";
 import { HeroBand, SCREEN_ZH, ScreenTag, StatCard } from "@/components/ui";
 import { label } from "@/lib/format";
 import { ListWorkflow, workflowUnfinished, workflowBlocksActions, WORKFLOW_TITLES, workflowSummary, contactFailureLabel, getAllBatchLeads } from "@/lib/list-workflow";
@@ -36,6 +36,7 @@ const SCREENING = ["unchecked", "candidate", "unknown", "excluded_cafe", "exclud
 
 function LeadsInner() {
   const sp = useSearchParams();
+  const screens = Grid.useBreakpoint();
   const { me } = useOperator();
   const canWrite = me?.role === "admin" || me?.role === "director" || me?.role === "member";
   const canManage = me?.role === "admin" || me?.role === "director";
@@ -289,18 +290,19 @@ function LeadsInner() {
   const run = (name: string, p: Promise<unknown>, done: (r: never) => string) => { setBusy(name); p.then((r) => { message.success(done(r as never)); loadLeads(batchKey); loadBatches(); }).catch(err).finally(() => setBusy(null)); };
 
   return (
-    <>
-      <HeroBand kicker="LEADS" title="批次与线索" subtitle="从门店池建立名单，补充网站与联系方式；来源同步与销售处理分开。"
-        extra={<>
-          <Select style={{ width: 260 }} value={batchKey} disabled={creating || !!busy} onChange={(key) => { setListPage(1); setBatchKey(key); }} placeholder="选择名单" options={batches.map((b) => ({ value: b.batch_key, label: `${b.batch_key}（${b.region ?? b.country}，${b.candidate_count ?? "?"} 家）` }))} />
+    <div className="lead-list">
+      <HeroBand kicker="LEADS" title="批次与线索" subtitle="从门店池建立名单，补充网站与联系方式。来源同步与销售处理分开。">
+        <div className="lead-batch-actions">
+          <Select aria-label="选择名单" value={batchKey} disabled={creating || !!busy} onChange={(key) => { setListPage(1); setBatchKey(key); }} placeholder="选择名单" options={batches.map((b) => ({ value: b.batch_key, label: `${b.batch_key}（${b.region ?? b.country}，${b.candidate_count ?? "?"} 家）` }))} />
           <Button disabled={!canWrite || !mounted} onClick={() => setManualOpen(true)}>新增门店</Button>
           <Button type="primary" aria-label="建立名单" icon={<CloudDownloadOutlined />} disabled={!mounted || locked} onClick={() => { setCsvFile(null); setCreateMethod("auto"); generatedName.current = ""; setNewOpen(true); loadAuthorities(); }}>建立名单</Button>
-          <Button type="primary" disabled={!canWrite || (!matching.length && !validSelection.length) || !!busy} onClick={() => { setPrepareLeadIds(null); setPrepareOpen(true); }}>准备触达</Button>
-          <Link href={taskLink({ batch: batchKey, returnTo })}>查看沟通进展</Link>
-          <Button danger disabled={!batchKey || locked} onClick={openDelete}>删除批次</Button>
           <Button disabled={!batchKey || locked || !stats.total} onClick={() => { setMode("enrich"); setBuildOpen(true); }}>完善名单</Button>
           <Button disabled={!batchKey || locked} onClick={() => { setMode("append"); setBuildOpen(true); }}>追加商户</Button>
-        </>} />
+          <Button type="primary" disabled={!canWrite || (!matching.length && !validSelection.length) || !!busy} onClick={() => { setPrepareLeadIds(null); setPrepareOpen(true); }}>准备触达</Button>
+          <Button href={taskLink({ batch: batchKey, returnTo })}>查看沟通进展</Button>
+          <Button danger disabled={!batchKey || locked} onClick={openDelete}>删除批次</Button>
+        </div>
+      </HeroBand>
 
       {canManage && <EnrichmentHistory batchKey={batchKey} />}
       {workflowLoadError && <Alert type="warning" showIcon message="任务进度暂时读取失败" description="重新读取后再处理这份名单。" action={<Button onClick={() => batchKey && loadWorkflow(batchKey).catch(err)}>重试读取</Button>} style={{ marginBottom: 16 }} />}
@@ -313,40 +315,44 @@ function LeadsInner() {
       </Row>
 
       {me?.role === "member" && <Alert type="info" showIcon message="仅显示分配给你的门店。可进入门店详情补充资料、准备触达和跟进；名单分配及整批管理由销售总监处理。" style={{ marginBottom: 12 }} />}
-      <Space wrap style={{ marginBottom: 12 }}>
-        <Select aria-label="门店归属视图" value={me?.role === "member" ? "mine" : ownerView} disabled={me?.role === "member"} onChange={(v) => { setOwnerView(v); setListPage(1); }} style={{ width: 150 }} options={[{ value: "all", label: "全部门店" }, { value: "mine", label: "我的门店" }, { value: "unassigned", label: "未分配" }, { value: "returned", label: "待重新分配" }]} />
-        {me?.role !== "member" && <Select aria-label="门店负责人筛选" allowClear placeholder="筛选已有负责人" value={ownerFilter} onChange={(v) => { setOwnerFilter(v); setListPage(1); }} style={{ width: 180 }} notFoundContent="当前名单尚无已分配负责人，请使用右侧分配门店" options={(pageData?.owners || [...new Set(leads.map((l) => l.assigned_to).filter((v): v is string => !!v))]).map((v) => ({ value: v, label: v }))} />}
-        <LeadAssignment leadIds={validSelection} filteredLeadIds={matching} onChanged={() => { loadLeads(batchKey); loadBatches(); selectRows([]); }} />
-      </Space>
-      <Card size="small" title="线索" extra={<Space>
-        <Input.Search allowClear key={q} defaultValue={q} placeholder="搜索名称 / 邮编" style={{ width: 220 }} onSearch={(v) => { setQ(v); setListPage(1); }} onChange={(e) => { if (!e.target.value) { setQ(""); setListPage(1); } }} />
-        <Select allowClear placeholder="FSA 登记类型" style={{ width: 200 }} value={businessType} onChange={(v) => { setBusinessType(v); setListPage(1); }} options={BUSINESS_TYPES} />
-        <Button disabled={!canWrite || !batchKey || !!busy || workflowBlocksActions(workflow)} onClick={async () => { if (!batchKey) return; try { await api(`/api/batches/${encodeURIComponent(batchKey)}/screen`, json({})); message.success("已按当前策略重新预筛，人工判断保留"); await loadLeads(batchKey); } catch (e) { message.error((e as Error).message); } }}>重新预筛</Button>
-        {me?.role === "admin" && <a href="/settings">配置筛选策略</a>}
-        <Select aria-label="资料缺项" allowClear placeholder="筛选资料缺项" value={missing} style={{width:160}} onChange={v=>{setMissing(v);setListPage(1);}} options={[
-          {value:"website",label:"缺官网"},{value:"contacts",label:"缺联系方式"},{value:"menu",label:"缺菜单"},{value:"analysis",label:"有菜单待分析"},{value:"failed",label:"资料处理失败"}
-        ]} />
-        <Select allowClear placeholder="筛选分类" style={{ width: 160 }} value={screen} onChange={(v) => { setScreen(v); setListPage(1); }} options={SCREENING.map((s) => ({ value: s, label: SCREEN_ZH[s] ?? s }))} />
-        <Upload disabled={!batchKey || locked} accept=".csv" showUploadList={false} customRequest={({ file }) => { if (!batchKey) return message.warning("先选择批次"); const fd = new FormData(); fd.append("batch_key", batchKey); fd.append("file", file as File); run("csv", api("/api/imports", { method: "POST", body: fd }), (r: { created_count: number; linked_count: number; skipped_count: number; error_count: number }) => `导入：新增 ${r.created_count}，关联 ${r.linked_count}，跳过 ${r.skipped_count}，错误 ${r.error_count}`); }}>
-          <Button disabled={!batchKey || locked}>追加 CSV</Button>
-        </Upload>
-        <Button disabled={!batchKey || locked} loading={busy === "run"} onClick={() => run("run", api(`/api/batches/${encodeURIComponent(batchKey!)}/runs`, json({ steps: ["fetch", "analyze"] })), (r: { status: string; totals: Record<string, number> }) => `批量运行 ${label(r.status)}：${JSON.stringify(r.totals)}`)}>批量抓取 + 分析</Button>
-        <a href={batchKey ? `/api/batches/${encodeURIComponent(batchKey!)}/export.csv` : undefined}><Button disabled={!batchKey}>导出 CSV</Button></a>
-      </Space>}>
-        <Typography.Text type="secondary">已选择 {validSelection.length} 家；未勾选时，“准备触达”使用当前筛选结果 {matching.length} 家；分配门店需在弹窗明确选择范围。</Typography.Text>
+      <Card size="small" className="lead-list-panel" title="线索" extra={
+        <div className="lead-list-actions" role="group" aria-label="线索操作">
+          <LeadAssignment leadIds={validSelection} filteredLeadIds={matching} onChanged={() => { loadLeads(batchKey); loadBatches(); selectRows([]); }} />
+          <Button disabled={!canWrite || !batchKey || !!busy || workflowBlocksActions(workflow)} onClick={async () => { if (!batchKey) return; try { await api(`/api/batches/${encodeURIComponent(batchKey)}/screen`, json({})); message.success("已按当前策略重新预筛，人工判断保留"); await loadLeads(batchKey); } catch (e) { message.error((e as Error).message); } }}>重新预筛</Button>
+          {me?.role === "admin" && <Button href="/settings?section=screen" icon={<SettingOutlined aria-hidden />}>配置筛选策略</Button>}
+          <Upload disabled={!batchKey || locked} accept=".csv" showUploadList={false} customRequest={({ file }) => { if (!batchKey) return message.warning("先选择批次"); const fd = new FormData(); fd.append("batch_key", batchKey); fd.append("file", file as File); run("csv", api("/api/imports", { method: "POST", body: fd }), (r: { created_count: number; linked_count: number; skipped_count: number; error_count: number }) => `导入：新增 ${r.created_count}，关联 ${r.linked_count}，跳过 ${r.skipped_count}，错误 ${r.error_count}`); }}>
+            <Button disabled={!batchKey || locked}>追加 CSV</Button>
+          </Upload>
+          <Button disabled={!batchKey || locked} loading={busy === "run"} onClick={() => run("run", api(`/api/batches/${encodeURIComponent(batchKey!)}/runs`, json({ steps: ["fetch", "analyze"] })), (r: { status: string; totals: Record<string, number> }) => `批量运行 ${label(r.status)}：${JSON.stringify(r.totals)}`)}>批量抓取 + 分析</Button>
+          <Button href={batchKey ? `/api/batches/${encodeURIComponent(batchKey)}/export.csv` : undefined} disabled={!batchKey}>导出 CSV</Button>
+        </div>
+      }>
+        <div className="lead-list-filters" role="group" aria-label="线索筛选">
+          <Input.Search allowClear key={q} defaultValue={q} placeholder="搜索名称 / 邮编" onSearch={(v) => { setQ(v); setListPage(1); }} onChange={(e) => { if (!e.target.value) { setQ(""); setListPage(1); } }} />
+          <Select allowClear placeholder="FSA 登记类型" aria-label="FSA 登记类型" value={businessType} onChange={(v) => { setBusinessType(v); setListPage(1); }} options={BUSINESS_TYPES} />
+          <Select aria-label="资料缺项" allowClear placeholder="筛选资料缺项" value={missing} onChange={v=>{setMissing(v);setListPage(1);}} options={[
+            {value:"website",label:"缺官网"},{value:"contacts",label:"缺联系方式"},{value:"menu",label:"缺菜单"},{value:"analysis",label:"有菜单待分析"},{value:"failed",label:"资料处理失败"}
+          ]} />
+          <Select allowClear placeholder="筛选分类" aria-label="筛选分类" value={screen} onChange={(v) => { setScreen(v); setListPage(1); }} options={SCREENING.map((s) => ({ value: s, label: SCREEN_ZH[s] ?? s }))} />
+          <Select aria-label="门店归属视图" value={me?.role === "member" ? "mine" : ownerView} disabled={me?.role === "member"} onChange={(v) => { setOwnerView(v); setListPage(1); }} options={[{ value: "all", label: "全部门店" }, { value: "mine", label: "我的门店" }, { value: "unassigned", label: "未分配" }, { value: "returned", label: "待重新分配" }]} />
+          {me?.role !== "member" && <Select aria-label="门店负责人筛选" allowClear placeholder="筛选已有负责人" value={ownerFilter} onChange={(v) => { setOwnerFilter(v); setListPage(1); }} notFoundContent="当前名单尚无已分配负责人，请点击“分配门店”" options={(pageData?.owners || [...new Set(leads.map((l) => l.assigned_to).filter((v): v is string => !!v))]).map((v) => ({ value: v, label: v }))} />}
+        </div>
+        <div className="lead-list-selection">
+          已选择 {validSelection.length} 家。未勾选时，“准备触达”使用当前筛选结果 {matching.length} 家。{canManage && "分配门店时需确认范围。"}
+        </div>
         {listError && <Alert showIcon type="error" message={listError} action={<Button onClick={()=>loadLeads(batchKey)}>重试</Button>} />}
         <Table<Lead> loading={!!batchKey && !loaded && !listError} onChange={(_,__,sorter,extra)=>{
           if(extra.action!=="sort" || Array.isArray(sorter)) return;
           setOrder(sorter.order ? {key:String(sorter.columnKey || sorter.field),desc:sorter.order==="descend"} : {key:"updated_at",desc:true}); setListPage(1);
-        }} scroll={{ x: 1135 }} rowSelection={{ selectedRowKeys: selectedRows, onChange: selectRows, preserveSelectedRowKeys: true }} rowKey="id" size="small" dataSource={filtered} pagination={{ current: listPage, pageSize, total:matching.length, onChange: (p, size) => { setListPage(p); setPageSize(size); }, showSizeChanger: true, showTotal: (t) => `共 ${t} 条` }}
+        }} scroll={{ x: 960 }} rowSelection={{ selectedRowKeys: selectedRows, onChange: selectRows, preserveSelectedRowKeys: true }} rowKey="id" size="small" dataSource={filtered} pagination={{ current: listPage, pageSize, total:matching.length, onChange: (p, size) => { setListPage(p); setPageSize(size); }, showSizeChanger: true, showTotal: (t) => `共 ${t} 条` }}
           expandable={{ expandedRowRender: (r) => <Space align="start" size={32} wrap><div><div>来源：{r.source_key}</div><div>FSA 登记类型：{businessLabel(r.business_type_id, r.business_type_name)}</div><div>网站：{r.website ? <a href={r.website} target="_blank" rel="noreferrer">{r.website}</a> : "未登记"}</div><ScreenTag value={r.screening_class} reason={r.screening_reason} /></div><WebsiteReview lead={r} onChanged={() => loadLeads(batchKey)} /></Space> }}
           columns={[
-            { title: "门店", dataIndex: "name", width: 260, fixed: "left", render: (v, r) => <div><Link href={`/leads/${r.id}?returnTo=${encodeURIComponent(returnTo)}`} style={{ fontWeight: 600 }}>{v}</Link><div style={{ marginTop: 4, fontSize: 12, color: "#888" }}>{r.postcode || "邮编未登记"}{r.operating_type?.category && r.operating_type.category !== "unknown" && <Tag style={{ marginLeft: 8 }}>{({ restaurant: "餐厅", cafe: "咖啡馆", takeaway: "外卖店", pub: "Pub／酒吧", institution: "机构餐饮" } as Record<string, string>)[r.operating_type.category] || r.operating_type.category}</Tag>}{r.inspection_pending && <Tag color="gold">待首次检查</Tag>}{r.website && /^https?:\/\//i.test(r.website) && <a href={r.website} target="_blank" rel="noreferrer" title={r.website} style={{ marginLeft: 8 }}>网站</a>}</div></div>, key:"name", sortOrder:order.key==="name" ? order.desc ? "descend":"ascend":null, sorter:pageData ? true : (a, b) => a.name.localeCompare(b.name) },
-            { title: "资料完善", width: 290, render: (_, r) => <LeadCompleteness id={r.id} summary={r.list_summary} returnTo={returnTo} /> },
-            ...(["admin", "director"].includes(me?.role || "") ? [{ title: "负责人", width: 110, render: (_: unknown, r: Lead) => r.assignment_return && !r.assigned_to ? <Tag color="orange" title={`${r.assignment_return.returned_by} · ${r.assignment_return.category}：${r.assignment_return.reason}`}>待重新分配</Tag> : <UserIdentity username={r.assigned_to} /> }] : []),
-            { title: "跟进状态", key: "follow_up", width: 160, sortOrder:order.key==="follow_up" ? order.desc ? "descend":"ascend":null, sorter:pageData ? true : (a, b) => leadPriority(a).rank - leadPriority(b).rank, showSorterTooltip: { title: "按工作优先级排序：回复、待执行、待完善；不是成交概率" }, render: (_, r) => { const action = leadNextAction(r); return <Space direction="vertical" size={4}><Tag color={r.communication_progress?.status === "suppressed" ? "red" : r.communication_progress?.status === "replied" ? "green" : "blue"}>{PROGRESS[r.communication_progress?.status || "not_started"] || "未准备"}</Tag><Button type="link" size="small" style={{ paddingInline: 0, height: "auto", whiteSpace: "normal", textAlign: "left" }} disabled={!canWrite && action.target === "prepare"} onClick={() => { if (action.target === "tasks") router.push(taskLink({ lead: r.id, task: r.communication_progress?.task_id, batch: batchKey, returnTo })); else if (action.target === "prepare") { setPrepareLeadIds([r.id]); setPrepareOpen(true); } else router.push(`/leads/${r.id}?returnTo=${encodeURIComponent(returnTo)}${action.target === "contacts" ? "#customer-contacts" : ""}`); }}>{action.text}</Button></Space>; } },
-            { title: "最近更新", key: "updated_at", width: 175, sortOrder:order.key==="updated_at" ? order.desc ? "descend":"ascend":null, render: (_, r) => displayTime(r.list_summary?.updated_at || r.updated_at), sorter:pageData ? true : (a, b) => (Date.parse(a.list_summary?.updated_at || a.updated_at || "") || 0) - (Date.parse(b.list_summary?.updated_at || b.updated_at || "") || 0), showSorterTooltip: { title: "按门店、联系方式、菜单及分析的最近记录更新时间排序" } },
-            { title: "操作", width: 100, render: (_, r) => <Link href={`/leads/${r.id}?returnTo=${encodeURIComponent(returnTo)}`}>查看详情</Link> },
+            { title: "门店", dataIndex: "name", width: 210, fixed: screens.sm ? "left" : undefined, render: (v, r) => <div><Link href={`/leads/${r.id}?returnTo=${encodeURIComponent(returnTo)}`} style={{ fontWeight: 600 }}>{v}</Link><div style={{ marginTop: 4, fontSize: 12, color: "#888" }}>{r.postcode || "邮编未登记"}{r.operating_type?.category && r.operating_type.category !== "unknown" && <Tag style={{ marginLeft: 8 }}>{({ restaurant: "餐厅", cafe: "咖啡馆", takeaway: "外卖店", pub: "Pub／酒吧", institution: "机构餐饮" } as Record<string, string>)[r.operating_type.category] || r.operating_type.category}</Tag>}{r.inspection_pending && <Tag color="gold">待首次检查</Tag>}{r.website && /^https?:\/\//i.test(r.website) && <a href={r.website} target="_blank" rel="noreferrer" title={r.website} style={{ marginLeft: 8 }}>网站</a>}</div></div>, key:"name", sortOrder:order.key==="name" ? order.desc ? "descend":"ascend":null, sorter:pageData ? true : (a, b) => a.name.localeCompare(b.name) },
+            { title: "资料完善", width: 210, render: (_, r) => <LeadCompleteness id={r.id} summary={r.list_summary} returnTo={returnTo} /> },
+            ...(["admin", "director"].includes(me?.role || "") ? [{ title: "负责人", width: 105, render: (_: unknown, r: Lead) => r.assignment_return && !r.assigned_to ? <Tag color="orange" title={`${r.assignment_return.returned_by} · ${r.assignment_return.category}：${r.assignment_return.reason}`}>待重新分配</Tag> : <UserIdentity username={r.assigned_to} /> }] : []),
+            { title: "跟进状态", key: "follow_up", width: 130, sortOrder:order.key==="follow_up" ? order.desc ? "descend":"ascend":null, sorter:pageData ? true : (a, b) => leadPriority(a).rank - leadPriority(b).rank, showSorterTooltip: { title: "按工作优先级排序：回复、待执行、待完善；不是成交概率" }, render: (_, r) => { const action = leadNextAction(r); return <Space direction="vertical" size={4}><Tag color={r.communication_progress?.status === "suppressed" ? "red" : r.communication_progress?.status === "replied" ? "green" : "blue"}>{PROGRESS[r.communication_progress?.status || "not_started"] || "未准备"}</Tag><Button type="link" size="small" style={{ paddingInline: 0, height: "auto", whiteSpace: "normal", textAlign: "left" }} disabled={!canWrite && action.target === "prepare"} onClick={() => { if (action.target === "tasks") router.push(taskLink({ lead: r.id, task: r.communication_progress?.task_id, batch: batchKey, returnTo })); else if (action.target === "prepare") { setPrepareLeadIds([r.id]); setPrepareOpen(true); } else router.push(`/leads/${r.id}?returnTo=${encodeURIComponent(returnTo)}${action.target === "contacts" ? "#customer-contacts" : ""}`); }}>{action.text}</Button></Space>; } },
+            { title: "最近更新", key: "updated_at", width: 154, sortOrder:order.key==="updated_at" ? order.desc ? "descend":"ascend":null, render: (_, r) => displayTime(r.list_summary?.updated_at || r.updated_at), sorter:pageData ? true : (a, b) => (Date.parse(a.list_summary?.updated_at || a.updated_at || "") || 0) - (Date.parse(b.list_summary?.updated_at || b.updated_at || "") || 0), showSorterTooltip: { title: "按门店、联系方式、菜单及分析的最近记录更新时间排序" } },
+            { title: "操作", width: 85, render: (_, r) => <Link href={`/leads/${r.id}?returnTo=${encodeURIComponent(returnTo)}`}>查看详情</Link> },
           ]} />
       </Card>
 
@@ -449,7 +455,7 @@ function LeadsInner() {
         </Modal>
       </Drawer>}
 
-    </>
+    </div>
   );
 }
 

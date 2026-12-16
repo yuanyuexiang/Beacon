@@ -214,6 +214,56 @@ async def background(key):
         await asyncio.sleep(0.05)
 
 
+async def verify_lead_toolbar(page):
+    """管理员拥有最多的操作和筛选项，检查可见文字与卡片边界。"""
+    policy = page.get_by_role("link", name="配置筛选策略", exact=True)
+    export = page.get_by_role("link", name="导出 CSV", exact=True)
+    progress = page.get_by_role("link", name="查看沟通进展", exact=True)
+    await expect(policy).to_have_attribute("href", "/settings?section=screen")
+    await expect(export).to_have_attribute("href", "/api/batches/ui-workflow/export.csv")
+    await expect(progress).to_have_attribute("href", re.compile(r"^/tasks\?batch=ui-workflow&"))
+    await expect(progress).to_have_css("background-color", "rgb(255, 255, 255)")
+    original = page.viewport_size
+    for width in (1470, 1280, 992, 768, 390):
+        await page.set_viewport_size({"width": width, "height": 950})
+        # 侧栏折叠有过渡动画，完成后检查实际可用宽度。
+        await page.wait_for_timeout(350)
+        for link in (policy, export, progress):
+            await link.click(trial=True)
+        issues = await policy.evaluate(
+            """policy => {
+              const issues = [];
+              const card = policy.closest('.ant-card');
+              const title = card.querySelector('.ant-card-head-title');
+              if (title.scrollWidth > title.clientWidth) issues.push('线索标题截断');
+              if (document.documentElement.scrollWidth > innerWidth) issues.push('整页横向溢出');
+              for (const group of [card, document.querySelector('.beacon-hero')]) {
+                const outer = group.getBoundingClientRect();
+                for (const item of group.querySelectorAll('.ant-btn,.ant-select,.ant-input-search')) {
+                  if (item.closest('.ant-table-wrapper')) continue;
+                  const rect = item.getBoundingClientRect();
+                  if (rect.left < outer.left || rect.right > outer.right || item.scrollWidth > item.clientWidth + 1) {
+                    issues.push('控件超出边界 ' + item.innerText);
+                  }
+                }
+              }
+              const text = document.createTreeWalker(policy, NodeFilter.SHOW_TEXT);
+              while (text.nextNode()) {
+                if (!text.currentNode.textContent.includes('配置筛选策略')) continue;
+                const range = document.createRange();
+                range.selectNodeContents(text.currentNode);
+                if (range.getClientRects().length !== 1) issues.push('配置筛选策略被折行');
+              }
+              return issues;
+            }"""
+        )
+        assert not issues, (width, issues)
+        await policy.scroll_into_view_if_needed()
+        await page.screenshot(path=f"data/devchecks/list-toolbar-{width}.png", animations="disabled")
+    await page.set_viewport_size(original)
+    print("PASS: lead list toolbar at 1470, 1280, 992, 768 and 390 px")
+
+
 async def main():
     global hold
     Path("data/devchecks").mkdir(parents=True, exist_ok=True)
@@ -370,6 +420,7 @@ async def main():
         await expect(
             page.get_by_role("button", name="完善名单", exact=True)
         ).to_be_enabled()
+        await verify_lead_toolbar(page)
         # 完整保留 CSV、空名单创建路径。
         await page.get_by_role("button", name="建立名单", exact=True).click()
         await page.get_by_role("radio", name="导入 CSV", exact=True).check()
@@ -398,7 +449,8 @@ async def main():
         assert len([r for r in requests if r[:2] == ("POST", "/api/imports")]) == 1
         assert not errors, errors
         print(
-            "Verified local production UI: create multi-type list, persisted refresh/retry, new lists use cached pool and enrich skips FSA, append full remaining members in fixed region, running controls locked, CSV and empty list; zero page errors."
+            "PASS: list creation, persisted refresh/retry, cached pool, enrichment without FSA, "
+            "fixed-region append, running controls locked, CSV and empty list. Zero page errors."
         )
         await browser.close()
 
