@@ -33,7 +33,7 @@ pnpm --filter beacon-mobile android
 
 ## Android 正式签名
 
-当前版本为 1.0.1，构建号 2。更新时同步 `app.json` 的 `expo.version`、`expo.android.versionCode` 和 `package.json` 的版本。前台展示及心跳读取应用配置，后台服务读取已安装应用的版本。执行协议仍为 3。
+当前版本为 1.0.2，构建号 3，沿用 1.0.1 的正式证书。更新时同步 `app.json` 的 `expo.version`、`expo.android.versionCode` 和 `package.json` 的版本。前台展示及心跳读取应用配置，后台服务读取已安装应用的版本。执行协议仍为 3。
 
 - 生成目录 `android/` 不提交。Expo 插件 [withReleaseSigning.js](plugins/withReleaseSigning.js) 在 prebuild 时移除 Release 的模板调试签名并应用 [签名配置](plugins/android-release.gradle)。缺少正式密钥或口令时 Release 构建失败。
 - 本机 PKCS#12 密钥库为 `~/.config/beacon/android-release/beacon-release.p12`，别名为 `beacon-release`。macOS 钥匙串中的服务为 `com.beacon.mobile.android.release`，账户同别名。其他受控构建环境可通过 `BEACON_ANDROID_STORE_PASSWORD` 提供口令。密钥库与口令须分别安全备份，后续更新复用同一证书。不要将密钥或口令放进项目、日志或安装包。
@@ -56,8 +56,10 @@ USB 本地验证可执行 `adb reverse tcp:8000 tcp:8000`，二维码会自动�
 
 ## 实机步骤
 
-1. 安装 APK，在系统设置手动启用 Beacon 无障碍服务，回到 App。
-2. 配对、核对 WhatsApp 本方号码，点击开启；首次领取前需网页确认一条已有消息。
+1. 安装来自可信工作台的 APK，打开「设备 → 运行权限」。在「无障碍设置」中找到「Beacon 手机执行」。服务可读取屏幕、截屏和模拟点按，核对权限及来源后自行决定是否开启。
+    - 如果系统显示「由受限设置控制」，展开对应帮助，按需打开「Beacon 手机助手」的应用信息。找不到选项时查看系统弹窗的帮助或联系设备管理员。参见 [Android 受限设置说明](https://support.google.com/android/answer/12623953?hl=zh-Hans)。
+    - 返回后助手自动刷新状态。「等待系统连接」表示开关已打开，暂时无需再次授权。「已连接」后回到任务页手动开始工作。查看权限说明、打开设置或返回本身不会启动任务。客户回复通知是可选项。
+2. 绑定手机并核对本方账号。在任务页点击「开始工作」前，先确认网页中没有不应执行的已确认任务。
 3. 手机领取后显示完整目标及文字，点击核对并执行；实际发送须由用户明确授权的测试会话进行。
 4. 查看“记录”和网页任务状态。锁屏、改目标、断网或进程结束后，不点击重复发送；先恢复回填，必要时人工核对。
 

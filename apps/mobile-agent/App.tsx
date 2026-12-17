@@ -5,6 +5,7 @@ import Ionicons from '@expo/vector-icons/Ionicons';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { router, useLocalSearchParams } from 'expo-router';
 import { ACTIONS, CHANNELS, channelLabel } from './lib/channels';
+import PermissionGuide, { accessibilityLabel } from './PermissionGuide';
 import ReplyNotifications from './ReplyNotifications';
 import PairingScanner from './PairingScanner';
 import { PairingTicket, pairingServer, parsePairingTicket } from './lib/pairing';
@@ -29,19 +30,25 @@ async function request(url: string, options: RequestInit) {
 }
 const outcomeLabels: Record<string, string> = { sent: '已发送', failed: '未发送', unknown: '结果待核对', claimed: '待确认执行', preparing: '正在核对聊天', preflight: '正在检查发送条件', click_attempted: '正在核对发送结果', needs_action: '需要手机处理', request_submitted: '请求已提交', unavailable: '已完成 · 不可联系' };
 export default function App() {
-  const params = useLocalSearchParams<{ tab?: string; panel?: string }>();
+  const params = useLocalSearchParams<{ tab?: string; panel?: string; from?: string }>();
   const tab = ['任务', '记录', '设备'].includes(params.tab || '') ? params.tab! : '任务';
   const panel = params.panel || '';
-  const setTab = (value: string) => { Keyboard.dismiss(); router.setParams({ tab: value, panel: '' }); setNotice(''); };
-  const setPanel = (value: string) => { Keyboard.dismiss(); router.setParams({ panel: value }); setNotice(''); };
+  const setTab = (value: string) => { Keyboard.dismiss(); router.setParams({ tab: value, panel: '', from: '' }); setNotice(''); };
+  const setPanel = (value: string) => { Keyboard.dismiss(); router.setParams({ panel: value, from: '' }); setNotice(''); };
+  const fromTasks = panel === 'permissions' && (params.from === 'tasks' || params.from === 'help');
+  function openPermissions(showHelp = false) {
+    Keyboard.dismiss();
+    setNotice('');
+    router.setParams({ tab: '设备', panel: 'permissions', from: showHelp ? 'help' : 'tasks' });
+  }
   useEffect(() => {
     const sub = BackHandler.addEventListener('hardwareBackPress', () => {
-      if (panel) { router.setParams({ panel: '' }); return true; }
+      if (panel) { router.setParams({ tab: fromTasks ? '任务' : tab, panel: '', from: '' }); return true; }
       if (tab !== '任务') { router.setParams({ tab: '任务', panel: '' }); return true; }
       return false;
     });
     return () => sub.remove();
-  }, [panel, tab]);
+  }, [fromTasks, panel, tab]);
   const [recordFilter, setRecordFilter] = useState('全部');
   const [expandedRecord, setExpandedRecord] = useState<string>();
   const [ticket, setTicket] = useState<PairingTicket>();
@@ -161,11 +168,9 @@ export default function App() {
   }
   async function start() {
     if (connectionPaused || !connected) await reconnect();
-    const installed = Executor.status().installed || [];
-    if (!installed.length) throw new Error('请先安装对应社媒应用');
-    if (account && !/^\+[1-9]\d{6,14}$/.test(account)) throw new Error('请核对 WhatsApp 的完整国际号码');
     const s = Executor.status();
-    if (!s.accessibility) { if (!s.accessibilityEnabled) Executor.permissions(); setNotice(s.accessibilityEnabled ? '无障碍已开启，但系统尚未连接服务。请先退出手机自动化检查工具；若仍未恢复，在系统设置关闭再开启“Beacon 手机执行”。恢复后重新开启执行。' : '请在系统设置开启“Beacon 手机执行”无障碍服务，返回后点击“开始工作”。'); return; }
+    if (!s.accessibility) { openPermissions(); return; }
+    if (account && !/^\+[1-9]\d{6,14}$/.test(account)) throw new Error('请核对 WhatsApp 的完整国际号码');
     if (!s.unlocked) throw new Error('请先解锁手机屏幕');
     if (!s.installed?.length) throw new Error('请先安装对应社媒应用');
     const profile = await heartbeat(true);
@@ -175,7 +180,9 @@ export default function App() {
   const button = (title: string, key: string, fn: () => Promise<void> | void, secondary = false) => <Pressable disabled={!!busy} style={[styles.button, secondary && styles.secondary, !!busy && { opacity: .6 }]} onPress={() => void action(key, async () => { await fn(); })}><Text style={[styles.buttonText, secondary && { color: RED }]}>{busy === key ? '处理中…' : title}</Text></Pressable>;
   const field = (placeholder: string, value: string, onChange: (v: string) => void, secure = false) => <TextInput style={styles.input} placeholder={placeholder} value={value} onChangeText={onChange} secureTextEntry={secure} autoCapitalize="none" autoCorrect={false} />;
   const executionReady = ready && connected && !!status?.accessibility && !!status?.unlocked;
-  const stateLabel = status?.running ? '正在执行' : status?.autoEnabled && !status.unlocked ? '等待解锁' : executionReady ? status?.autoEnabled ? '自动执行中' : '已就绪' : '待运行检查';
+  const needsAccess = paired && connected && !status?.autoEnabled && !status?.accessibility;
+  const checksPassed = paired && connected && status?.accessibility && status.unlocked && status.installed.length > 0;
+  const stateLabel = status?.running ? '正在执行' : status?.autoEnabled && !status.unlocked ? '等待解锁' : executionReady ? status?.autoEnabled ? '自动执行中' : '已就绪' : checksPassed ? '可开始工作' : '待运行检查';
   const platformLabel = !paired ? '未绑定' : connectionPaused ? '已断开' : connected ? '已连接' : connectionError ? '连接中断' : '连接中';
   const row = (title: string, detail: string, onPress: () => void) => <Pressable accessibilityRole="button" onPress={onPress} style={styles.settingRow}><Text style={styles.rowTitle}>{title}</Text><Text style={styles.rowDetail}>{detail}</Text></Pressable>;
   const entries: { raw: string; j: { id: string; phase: string; navigation_history?: string[]; outcome?: string; detail?: string; reported?: boolean; updated_at?: number; snapshot: Job['snapshot'] } }[] = (status?.history || []).flatMap(raw => { try { return [{ raw, j: JSON.parse(raw) }]; } catch { return []; } });
@@ -195,7 +202,7 @@ export default function App() {
       {tab === '任务' && <>
         <View style={styles.workCard}>
           <Text style={styles.sectionLabel}>{savedLabel}</Text>
-          <Pressable accessibilityRole="button" accessibilityLabel={status?.running ? '正在执行，暂停领取新任务' : executionReady ? '工作中，点击暂停' : !paired ? '绑定手机' : !connected ? '重新连接' : '开始工作'} accessibilityState={{disabled: !!busy, busy: busy === 'work'}} disabled={!!busy} style={[styles.workCircle, executionReady && styles.workGreen, hasWorked && !status?.autoEnabled && connected && styles.workPaused, !!busy && {opacity:.65}]} onPress={() => void action('work', async () => {
+          <Pressable accessibilityRole="button" accessibilityLabel={status?.running ? '正在执行，暂停领取新任务' : executionReady ? '工作中，点击暂停' : !paired ? '绑定手机' : !connected ? '重新连接' : needsAccess ? '检查权限' : '开始工作'} accessibilityState={{disabled: !!busy, busy: busy === 'work'}} disabled={!!busy} style={[styles.workCircle, executionReady && styles.workGreen, hasWorked && !status?.autoEnabled && connected && styles.workPaused, !!busy && {opacity:.65}]} onPress={() => void action('work', async () => {
             if (!paired) { setTab('设备'); router.setParams({tab:'设备',panel:'connection'}); return; }
             if (!connected) { await reconnect(); return; }
             if (Executor.status().autoEnabled) {
@@ -204,22 +211,25 @@ export default function App() {
               if (connected && !status?.running) await heartbeat(false);
               return;
             }
+            if (needsAccess) { openPermissions(); return; }
             await start();
           })}>
-            <Ionicons name={busy === 'work' ? 'hourglass-outline' : status?.autoEnabled ? 'pause' : !paired ? 'qr-code-outline' : !connected ? 'refresh' : 'play'} size={38} color="#fff" />
-            <Text style={styles.workTitle}>{busy === 'work' ? '检查中' : status?.running ? '正在执行' : executionReady ? '工作中' : !paired ? '绑定手机' : status?.autoEnabled ? (!connected ? '等待连接' : !status?.unlocked ? '等待解锁' : '等待就绪') : !connected ? '重新连接' : hasWorked ? '继续工作' : '开始工作'}</Text>
-            <Text style={styles.workSubtitle}>{status?.autoEnabled ? '点击暂停领取' : !connected ? '恢复连接后开始工作' : '连接 · 检查 · 接收任务'}</Text>
+            <Ionicons name={busy === 'work' ? 'hourglass-outline' : status?.autoEnabled ? 'pause' : !paired ? 'qr-code-outline' : !connected ? 'refresh' : needsAccess ? 'accessibility-outline' : 'play'} size={38} color="#fff" />
+            <Text style={styles.workTitle}>{busy === 'work' ? '检查中' : status?.running ? '正在执行' : executionReady ? '工作中' : !paired ? '绑定手机' : status?.autoEnabled ? (!connected ? '等待连接' : !status?.unlocked ? '等待解锁' : '等待就绪') : !connected ? '重新连接' : needsAccess ? '检查权限' : hasWorked ? '继续工作' : '开始工作'}</Text>
+            <Text style={styles.workSubtitle}>{status?.autoEnabled ? '点击暂停领取' : !paired ? '扫码或输入配对码' : !connected ? '恢复连接后开始工作' : needsAccess ? accessibilityLabel(status) : '连接 · 检查 · 接收任务'}</Text>
           </Pressable>
-          <Text style={styles.workHint}>{status?.running ? '正在处理当前任务，请保持屏幕解锁' : executionReady ? '等待网页已确认的任务，收到后自动执行' : status?.autoEnabled ? (!connected ? '工作模式保持开启，网络恢复后自动接收任务' : !status?.unlocked ? '工作模式保持开启，解锁后自动继续' : '工作模式保持开启，请处理下方运行检查') : '开始后持续接收网页已确认的任务'}</Text>
+          <Text style={styles.workHint}>{status?.running ? '正在处理当前任务，请保持屏幕解锁' : executionReady ? '等待网页已确认的任务，收到后自动执行' : status?.autoEnabled ? (!connected ? '工作模式保持开启，网络恢复后自动接收任务' : !status?.unlocked ? '工作模式保持开启，解锁后自动继续' : '工作模式保持开启，请处理下方运行检查') : needsAccess ? '查看无障碍服务状态和受限设置说明' : '开始后持续接收网页已确认的任务'}</Text>
         </View>
         <View style={styles.card}>
-          <Pressable accessibilityRole="button" accessibilityState={{expanded: checksExpanded || !executionReady}} onPress={() => setChecksExpanded(v => !v)} style={styles.sectionRow}>
-            <Text style={styles.heading}>就绪检查</Text><Text style={styles.link}>{executionReady ? (checksExpanded ? '收起检查' : '运行检查通过 · 展开') : '请完成下方检查'}</Text>
+          <Pressable accessibilityRole="button" accessibilityState={{expanded: checksExpanded || !checksPassed}} onPress={() => setChecksExpanded(v => !v)} style={styles.sectionRow}>
+            <Text style={styles.heading}>就绪检查</Text><Text style={styles.link}>{checksPassed ? (checksExpanded ? '收起检查' : '检查通过 · 展开') : '请完成下方检查'}</Text>
           </Pressable>
-          {(checksExpanded || !executionReady) && <>
-            {row('平台连接', platformLabel + (connected ? ' · 查看' : ' · 去连接'), () => { if (paired) void action('check-connect', reconnect); else { setTab('设备'); router.setParams({tab:'设备',panel:'connection'}); } })}
-            {row('无障碍服务 · 必需', status?.accessibility ? '已连接' : status?.accessibilityEnabled ? '等待系统连接 · 检查' : '未开启 · 去开启', () => Executor.permissions())}
-            {status?.accessibilityEnabled && !status.accessibility && <Text style={styles.caption}>权限已开启，正在等待系统连接；无需重复授权。仍未恢复时可在系统设置关闭再开启。</Text>}
+          {(checksExpanded || !checksPassed) && <>
+            {row('平台连接', platformLabel + (connected ? ' · 查看' : ' · 去连接'), () => { if (paired && !connected) void action('check-connect', reconnect); else { setTab('设备'); router.setParams({tab:'设备',panel:'connection'}); } })}
+            {row('无障碍服务 · 必需', accessibilityLabel(status) + ' · 查看', () => openPermissions())}
+            {status && !status.accessibility && <Pressable accessibilityRole="button" onPress={() => openPermissions(!status.accessibilityEnabled)} style={styles.back}>
+              <Text style={styles.link}>{status.accessibilityEnabled ? '已开启，正在等待系统连接' : '开关是灰色或显示受限？查看处理方法'}</Text>
+            </Pressable>}
             {row('客户回复通知 · 可选', replyPermission ? '已授权 · 渠道设置' : '未开启 · 去开启', () => { setTab('设备'); router.setParams({tab:'设备',panel:'notifications'}); })}
             {row('后台运行 · 建议', status?.batteryUnrestricted ? '省电无限制 · 查看' : '去设置', () => Executor.backgroundSettings())}
             <Text style={styles.caption}>{status?.unlocked ? '屏幕已解锁' : '请解锁屏幕后执行'} · 已安装：{status?.installed?.map(channelLabel).join('、') || '尚未检测到社媒应用'}。回复通知未开启不影响发送。</Text>
@@ -243,10 +253,12 @@ export default function App() {
         <View style={styles.card}><View style={styles.sectionRow}><View style={{flex:1}}><Text style={styles.deviceName}>{savedLabel}</Text><Text style={styles.small}>{paired ? '已绑定 Beacon' : '尚未配对'}</Text></View><Pressable accessibilityRole="button" onPress={() => setPanel('connection')}><Text style={styles.link}>编辑</Text></Pressable></View>{row('平台连接', platformLabel, () => setPanel('connection'))}{row('执行状态', stateLabel, () => setPanel('permissions'))}{row('连接详情', connectedAt || '尚未通信', () => setPanel('connection'))}</View>
         <View style={styles.sectionRow}><Text style={styles.sectionLabel}>本方社媒账号</Text><Pressable accessibilityRole="button" onPress={() => setPanel('accounts')}><Text style={styles.link}>管理全部</Text></Pressable></View>
         <View style={styles.card}>{CHANNELS.filter(c => status?.installed?.includes(c.id) || (c.id === 'whatsapp' ? account : accounts[c.id])).slice(0,3).map(c => <Pressable accessibilityRole="button" key={c.id} style={styles.accountRow} onPress={() => { setSelectedChannel(c.id); setPanel('accounts'); }}>{platformBadge(c.id)}<View style={{flex:1}}><Text style={styles.accountLabel}>{c.label}</Text><Text style={styles.caption} numberOfLines={1}>{(c.id === 'whatsapp' ? account : accounts[c.id]) || '使用 App 当前账号 · 未记录名称'}</Text></View><Text style={styles.caption}>{status?.installed?.includes(c.id) ? '已安装' : '未安装'}</Text></Pressable>)}<Text style={styles.caption}>所有平台平行使用，点击“管理全部”查看或维护。</Text></View>
-        <View style={styles.card}>{row('运行权限', status?.accessibility && status?.unlocked ? '检查正常' : '待检查', () => setPanel('permissions'))}{row('客户回复通知', '权限与监听设置', () => setPanel('notifications'))}{row('关于手机助手', '版本与版权', () => setPanel('about'))}</View>
+        <View style={styles.card}>{row('运行权限', '无障碍 · ' + accessibilityLabel(status), () => setPanel('permissions'))}{row('客户回复通知', '权限与监听设置', () => setPanel('notifications'))}{row('关于手机助手', '版本与版权', () => setPanel('about'))}</View>
       </>}
       {tab === '设备' && !!panel && <>
-        <Pressable accessibilityRole="button" onPress={() => setPanel('')} style={styles.back}><Text style={styles.link}>返回设备</Text></Pressable>
+        <Pressable accessibilityRole="button" onPress={() => fromTasks ? setTab('任务') : setPanel('')} style={styles.back}>
+          <Text style={styles.link}>{fromTasks ? '返回任务' : '返回设备'}</Text>
+        </Pressable>
         <Text style={styles.pageHeading}>{panelTitles[panel] || '设备设置'}</Text>
         {panel === 'connection' && <View style={styles.card}><Text style={styles.heading}>Beacon 平台 · {platformLabel}</Text><Text style={styles.small}>{status?.connectionService ? '后台连接服务已开启，退出页面后继续待命。' : '后台连接服务未运行，请重新连接。'}</Text>{!status?.notificationPermission && button('允许显示连接通知', 'notify-permission', () => Executor.notificationPermission(), true)}<Text style={styles.small}>后台稳定性：在系统应用设置中允许后台运行／自启动，并将省电策略设为无限制。锁屏时保持连接，等待解锁再执行；强行停止后需重新打开。</Text>{button('后台运行设置', 'background-settings', () => Executor.backgroundSettings(), true)}<Text style={styles.small}>平台地址（切换 Wi-Fi／热点后，填写电脑当前 IP）</Text><TextInput accessibilityLabel="平台地址" style={styles.input} value={server} onChangeText={setServer} keyboardType="url" autoCapitalize="none" autoCorrect={false} />{paired && server.trim() !== Executor.credentials().server && button('验证并更新地址', 'update-address', updateAddress, true)}{!!connectedAt && <Text style={styles.small}>最近通信：{connectedAt}</Text>}{!!connectionError && <Text accessibilityRole="alert" style={styles.notice}>{connectionError}</Text>}{paired && <><Text style={styles.small}>执行：{stateLabel}。平台连接成功不等于已开启执行。</Text>{button(connected ? '检查连接' : '重新连接', 'ping', reconnect, true)}{!connectionPaused && button('断开连接', 'disconnect', disconnect, true)}{button('切换 Beacon 平台', 'switch', () => setSwitching(v => !v), true)}{button('解除绑定', 'unbind', () => Alert.alert('解除平台绑定？', '清除当前平台凭据，社媒账号资料保留。', [{text:'取消',style:'cancel'},{text:'解除绑定',style:'destructive',onPress:() => void action('unbind-confirm', unbind)}]), true)}</>}
         {(!paired || switching) && <>
@@ -297,7 +309,17 @@ export default function App() {
         {selectedChannel === 'whatsapp' ? <>{field('本方电话号码（可选，含国家区号）', account, v => { setReady(false); setAccount(v); })}{button('保存 WhatsApp 号码', 'save-accounts', () => { Executor.rememberAccount(account); setNotice('号码已保存，请回工作台连接检查。'); }, true)}<Text style={styles.small}>留空使用 WhatsApp 当前登录账号，号码仅用于记录及本人会话识别。</Text></> : <>{field(CHANNELS.find(c => c.id === selectedChannel)?.hint || '账号名称或主页链接（可选）', accounts[selectedChannel] || '', v => { setReady(false); setAccounts(old => ({ ...old, [selectedChannel]: v })); })}{button('保存账号记录', 'save-accounts', () => { Executor.rememberAccounts(JSON.stringify(accounts)); setNotice('账号记录已保存。请在官方 App 核对当前登录身份，再连接检查。'); }, true)}<Text style={styles.small}>可识别资料页后确认保存，也可手动记录。留空仍使用当前 App 账号；切换账号后请重新识别。</Text></>}
         <Text style={styles.small}>设备凭据由 Android 安全存储加密保存。社媒账号在官方 App 登录。</Text>
         </View>}
-        {panel === 'permissions' && <View style={styles.card}><Text style={styles.heading}>运行检查</Text><Text style={styles.small}>{paired ? '✓ 已配对' : '○ 尚未配对'}</Text><Text style={styles.small}>{status?.accessibility ? '✓ 无障碍已开启并连接' : status?.accessibilityEnabled ? '○ 无障碍已开启，等待系统连接' : '○ 无障碍尚未开启'}</Text>{status?.accessibilityEnabled && !status?.accessibility && <Text style={styles.caption}>权限已开启，无需重复授权。请退出手机自动化检查工具并稍候；仍未恢复时，可在系统设置关闭再开启“Beacon 手机执行”。连接状态会自动刷新。</Text>}<Text style={styles.small}>{status?.unlocked ? '✓ 手机已解锁' : '○ 请解锁手机'}</Text><Text style={styles.small}>已安装渠道：{status?.installed?.map(channelLabel).join('、') || '尚未检测到'}</Text>{button('打开无障碍设置', 'permissions', () => Executor.permissions(), true)}{paired && button('开启自动执行', 'start', start)}<Text style={styles.caption}>完成检查不会领取或发送任务。</Text></View>}
+        {panel === 'permissions' && <>
+          <PermissionGuide status={status} paired={paired} showHelp={params.from === 'help'} onRefresh={inspect}
+            onDone={() => paired ? setTab('任务') : setPanel('connection')} />
+          <View style={styles.card}>
+            <Text style={styles.heading}>其他运行条件</Text>
+            {row('平台连接', platformLabel + ' · 查看', () => setPanel('connection'))}
+            <Text style={styles.small}>{!status ? '正在检查手机状态' : status.unlocked ? '屏幕已解锁' : '执行前请先解锁屏幕'}</Text>
+            <Text style={styles.small}>已安装渠道　{status?.installed.map(channelLabel).join('、') || '尚未检测到社媒应用'}</Text>
+            {row('客户回复通知 · 可选', replyPermission ? '已授权 · 查看' : '未开启 · 查看', () => setPanel('notifications'))}
+          </View>
+        </>}
         {panel === 'notifications' && (paired ? <ReplyNotifications /> : <View style={styles.card}><Text style={styles.small}>请先绑定手机，再设置回复通知。</Text>{button('绑定手机', 'go-pair', () => setPanel('connection'), true)}</View>)}
         {panel === 'about' && <View style={styles.card}><Image source={require('./assets/brand/logo.png')} style={{width:80,height:52,alignSelf:'center'}} resizeMode="contain" accessibilityLabel="小当家" /><Text style={styles.heading}>Beacon 手机助手</Text><Text style={styles.small}>版本 {expo.version} · 社媒执行终端</Text><Text style={styles.small}>消息在网页准备并确认，手机按任务核对目标后执行。执行记录与客户回复回到 Beacon。</Text><Text style={styles.small}>账号名称由资料页识别后确认，或手动记录，不代表持续监控登录身份。平台安装与真实收发能力分别验收。</Text><Text style={styles.copyright}>© {new Date().getFullYear()} 南京小当家文化咨询有限公司</Text></View>}
       </>}

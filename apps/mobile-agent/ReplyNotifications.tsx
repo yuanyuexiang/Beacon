@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { AppState, Pressable, StyleSheet, Text, View } from 'react-native';
 import Executor from './modules/beacon-executor';
+import { RestrictedHelp } from './PermissionGuide';
 import { CHANNELS } from './lib/channels';
 
 export default function ReplyNotifications() {
@@ -8,7 +9,17 @@ export default function ReplyNotifications() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   function refresh() { try { setStatus(Executor.notificationStatus()); } catch (e) { setError(String(e)); } }
-  useEffect(() => { const timer = setInterval(refresh, 3000); return () => clearInterval(timer); }, []);
+  useEffect(() => {
+    const timer = setInterval(refresh, 3000);
+    const sub = AppState.addEventListener('change', state => { if (state === 'active') refresh(); });
+    return () => { clearInterval(timer); sub.remove(); };
+  }, []);
+  const [settingsFailed, setSettingsFailed] = useState(false);
+  function showNotifications() {
+    setSettingsFailed(false);
+    try { Executor.notificationSettings(); }
+    catch { setSettingsFailed(true); }
+  }
   const channels: string[] = status ? JSON.parse(status.channels) : [];
   function toggle(channel: string) {
     try { Executor.notificationChannels(JSON.stringify(channels.includes(channel) ? channels.filter(c => c !== channel) : [...channels, channel])); refresh(); }
@@ -24,7 +35,11 @@ export default function ReplyNotifications() {
     <Text>{status?.pageStatus}</Text>
     <View style={styles.channels}>{CHANNELS.map(c => <Pressable accessibilityRole="checkbox" accessibilityState={{ checked: channels.includes(c.id) }} key={c.id} style={[styles.choice, channels.includes(c.id) && styles.selected]} onPress={() => toggle(c.id)}><Text>{channels.includes(c.id) ? '✓ ' : '○ '}{c.label}</Text></Pressable>)}</View>
     {!channels.length && <Text>监听已关闭。先选择本次要测试的 Facebook 即可。</Text>}
-    <Pressable style={styles.button} onPress={() => Executor.notificationSettings()}><Text style={styles.white}>给 Beacon 开启通知使用权</Text></Pressable>
+    <Pressable accessibilityRole="button" style={styles.button} onPress={showNotifications}>
+      <Text style={styles.white}>{status?.granted ? '管理通知使用权' : '打开通知使用权设置'}</Text>
+    </Pressable>
+    {settingsFailed && <Text accessibilityRole="alert">请在手机「设置」中搜索「通知使用权」，选择 Beacon 手机助手。</Text>}
+    {!status?.granted && <RestrictedHelp destination="通知使用权设置" />}
     <Pressable disabled={busy || !status?.granted || !channels.length} style={styles.choice} onPress={async () => { setBusy(true); try { await Executor.syncNotifications(); refresh(); } finally { setBusy(false); } }}><Text>{busy ? '同步中…' : '同步待上传通知'}</Text></Pressable>
     {!!channels.length && <Pressable style={styles.choice} onPress={() => { Executor.notificationChannels('[]'); refresh(); }}><Text>关闭监听并清除本机待上传通知</Text></Pressable>}
     {!!(error || status?.error) && <Text>{error || status?.error}</Text>}
