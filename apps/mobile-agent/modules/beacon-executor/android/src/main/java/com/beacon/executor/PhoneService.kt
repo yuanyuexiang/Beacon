@@ -130,16 +130,18 @@ class PhoneService : AccessibilityService() {
           if (!ConnectionService.isConnected() || !ConnectionService.executionReady) { Thread.sleep(1000); continue }
           check(!Vault(this).disconnected()) { "平台连接已断开" }
           if (!running) {
-            if (autoJob != null) {
+            val completedJob = autoJob
+            if (completedJob != null) {
               // Retry only persisted result uploads; never repeat the external action.
               if (Journal(this).unfinished().isNotEmpty()) {
                 recover()
                 Thread.sleep(5000)
                 continue
               }
-              val result = Journal(this).latest().takeIf { it.isNotBlank() }?.let { JSONObject(it) }
-              check(result != null && result.optString("id") == autoJob && AutomaticPolicy.canContinue(result.optString("outcome"), result.optBoolean("reported"))) {
-                "执行未完成或结果待核对，请回 Beacon 查看记录"
+              // A new reply can update an older journal row while the queue is idle.
+              val result = Journal(this).use { it.byId(completedJob) }
+              check(result != null && result.optString("id") == completedJob && AutomaticPolicy.canContinue(result.optString("outcome"), result.optBoolean("reported"))) {
+                "上次执行记录尚未回填或与当前任务不符，请回 Beacon 查看记录"
               }
               autoJob = null
               autoError = ""

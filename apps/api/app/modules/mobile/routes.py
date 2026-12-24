@@ -4,6 +4,7 @@ import base64
 import hashlib
 import hmac
 import json
+import math
 import re
 import secrets
 import uuid
@@ -12,8 +13,8 @@ from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
-from sqlalchemy import func, select, text
-from sqlalchemy.orm import Session
+from sqlalchemy import and_, func, or_, select, text
+from sqlalchemy.orm import Session, load_only
 
 from app.core import throttle
 from app.core.auth import current_operator, may_send, route_path
@@ -139,12 +140,94 @@ def public_device(d: Device) -> dict:
     }
 
 
+IN_PROGRESS = ("claimed", "sending")
+UNSETTLED = (*IN_PROGRESS, "unknown")
+
+
+def execution_hold(j: Execution) -> dict | None:
+    """Project the same recovery state for a phone and its owner, even when the phone is offline."""
+    if j.status not in UNSETTLED:
+        return None
+    remaining = max(0, math.ceil((j.lease_until - service.now()).total_seconds())) if j.lease_until else 0
+    status = j.status if remaining else "unknown"
+    # A cancellation requested during a send isn't an acknowledgement that the phone stopped.
+    if remaining and j.status == "unknown" and j.started_at and not j.finished_at:
+        status = "sending"
+    return {
+        "id": str(j.id),
+        "task_id": str(j.task_id),
+        "status": status,
+        "wait_seconds": remaining,
+    }
+
+
+def device_activity(db: Session, ids: list[uuid.UUID], *, web: bool = False) -> dict[uuid.UUID, dict]:
+    """Only a live execution occupies the phone. Review items may coexist with it."""
+    result: dict[uuid.UUID, dict] = {identity: {"hold": None, "reviews": []} for identity in ids}
+    columns = [
+        Execution.device_id,
+        Execution.task_id,
+        Execution.status,
+        Execution.lease_until,
+        Execution.started_at,
+        Execution.finished_at,
+    ]
+    if web:
+        columns.append(Execution.snapshot)
+    for j in db.scalars(
+        select(Execution)
+        .options(load_only(*columns))
+        .where(Execution.device_id.in_(ids), Execution.status.in_(UNSETTLED))
+        .order_by(Execution.created_at, Execution.id)
+    ):
+        item = execution_hold(j)
+        if not item:
+            continue
+        if web:
+            item["channel"] = j.snapshot.get("channel", "whatsapp")
+            item["lead_name"] = j.snapshot.get("lead_name", "")
+        activity = result[j.device_id]
+        if item["status"] == "unknown":
+            activity["reviews"].append(item)
+        else:
+            activity["hold"] = item
+    return result
+
+
+class PendingDuplicate(HTTPException):
+    """An identical message is awaiting review. Other queued work can proceed."""
+
+
+def check_pending_duplicate(db: Session, platform: str, target: str, body: str) -> None:
+    # A second draft can have a different task/content ID and still repeat the same message.
+    unresolved = or_(
+        Execution.status == "unknown",
+        and_(
+            Execution.status.in_(IN_PROGRESS),
+            or_(Execution.lease_until.is_(None), Execution.lease_until <= service.now()),
+        ),
+    )
+    duplicate = db.scalar(
+        select(Execution.id)
+        .where(
+            unresolved,
+            Execution.snapshot["channel"].astext == platform,
+            Execution.snapshot["target"].astext == target,
+            func.btrim(Execution.snapshot["body"].astext) == body.strip(" "),
+        )
+        .limit(1)
+    )
+    if duplicate:
+        raise PendingDuplicate(409, "同一渠道、收件人和内容已有待核对记录，请核实原消息，避免重复发送")
+
+
 def public_job(j: Execution) -> dict:
     return {
         "id": str(j.id),
         "task_id": str(j.task_id),
         "device_id": str(j.device_id),
         "status": j.status,
+        "hold": execution_hold(j),
         "snapshot": j.snapshot,
         "attempt": j.attempt,
         "created_at": j.created_at,
@@ -201,11 +284,15 @@ def channel_catalog(op: Operator = Depends(current_operator)):
 
 @router.get("/devices")
 def devices(db: Session = Depends(get_db), op: Operator = Depends(current_operator)):
-    return [
-        public_device(d)
+    rows = [
+        d
         for d in db.scalars(select(Device).where(Device.owner == op.username).order_by(Device.created_at.desc()))
         if not (d.capabilities or {}).get("list_hidden")
     ]
+    if not rows:
+        return []
+    activity = device_activity(db, [d.id for d in rows], web=True)
+    return [{**public_device(d), **activity[d.id]} for d in rows]
 
 
 @router.post("/devices/{identity}/revoke")
@@ -285,6 +372,7 @@ def device_state(d: Device = Depends(device_auth), db: Session = Depends(get_db)
         select(func.count()).select_from(Execution).where(Execution.device_id == d.id, Execution.status == "queued")
     )
     return {
+        **device_activity(db, [d.id])[d.id],
         "status": d.status,
         "account": d.account,
         "accounts": (d.capabilities or {}).get("accounts", {"whatsapp": d.account} if d.account else {}),
@@ -385,6 +473,8 @@ def destination_payload(
         raise HTTPException(409, "请在手机系统设置开启“Beacon 手机执行”无障碍服务，再返回 App 点击“检查并准备执行”")
     if d.status != "ready":
         raise HTTPException(409, "手机已连接，请在手机助手任务页点击“检查并准备执行”")
+    if p.body_text:
+        check_pending_duplicate(db, platform, target, p.body_text)
     lead = db.get(Lead, lead_id)
     return {
         "target": target,
@@ -483,15 +573,34 @@ def cancel(identity: uuid.UUID, db: Session = Depends(get_db), op: Operator = De
 
 @worker_router.post("/claim")
 def claim(d: Device = Depends(device_auth), db: Session = Depends(get_db)):
-    active = db.scalar(
-        select(Execution).where(Execution.device_id == d.id, Execution.status.in_(["claimed", "sending", "unknown"]))
-    )
-    if active:
-        if active.status != "unknown" and active.lease_until and active.lease_until < service.now():
-            active.status, active.error = "unknown", "执行中断，请在手机核对结果；不会自动重发"
-            db.commit()
-        return {"job": None, "blocked": "存在未结算执行，请先恢复或核对"}
+    # The device lock stays held through expiry and claim. Never requeue an interrupted attempt.
+    for active in db.scalars(
+        select(Execution)
+        .options(
+            load_only(
+                Execution.task_id, Execution.status, Execution.lease_until, Execution.started_at, Execution.finished_at
+            )
+        )
+        .where(
+            Execution.device_id == d.id,
+            or_(
+                Execution.status.in_(IN_PROGRESS),
+                and_(
+                    Execution.status == "unknown",
+                    Execution.started_at.is_not(None),
+                    Execution.finished_at.is_(None),
+                    Execution.lease_until > service.now(),
+                ),
+            ),
+        )
+    ):
+        hold = execution_hold(active)
+        if hold and hold["status"] != "unknown":
+            return {"job": None, "waiting": "手机正在处理其他任务", "hold": hold}
+        active.status, active.error = "unknown", "执行中断，请核对原消息，其他任务可继续"
+    db.flush()
     if (d.capabilities or {}).get("unlocked") is False:
+        db.commit()
         return {"job": None, "waiting": "等待手机解锁"}
     j = db.scalar(
         select(Execution)
@@ -500,6 +609,7 @@ def claim(d: Device = Depends(device_auth), db: Session = Depends(get_db)):
         .limit(1)
     )
     if not j:
+        db.commit()
         return {"job": None}
     try:
         payload = checked(db, task_for(db, j.task_id), d, j.confirmed_by, j.snapshot.get("action", "direct_message"))
@@ -511,6 +621,9 @@ def claim(d: Device = Depends(device_auth), db: Session = Depends(get_db)):
     except HTTPException as exc:
         j.status, j.error = "cancelled", str(exc.detail)
         db.commit()
+        # Legacy queues can already contain a duplicate. Skip only that entry without stopping the worker.
+        if isinstance(exc, PendingDuplicate):
+            return {"job": None, "waiting": j.error}
         return {"job": None, "blocked": j.error}
     token = secrets.token_urlsafe(32)
     j.status, j.attempt, j.lease_hash, j.lease_until = (
@@ -573,8 +686,12 @@ def resolve(
     lock(db)
     t = task_for(db, identity)
     j = db.scalar(select(Execution).where(Execution.task_id == identity))
-    if not j or j.status != "unknown":
+    # An interrupted phone may never call /claim again. Accept the same expired
+    # attempt we show in the review UI, under the same lock as start/result.
+    if not j or not (hold := execution_hold(j)) or hold["status"] != "unknown":
         raise HTTPException(409, "仅能核对结果未知的手机执行")
+    if len(body.reason.strip()) < 4:
+        raise HTTPException(422, "请填写至少四个字的核对说明")
     from app.modules.mobile.settlement import reconcile
 
     db.refresh(t, with_for_update=True)

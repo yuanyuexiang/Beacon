@@ -4,6 +4,12 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class AutomaticPolicyTest {
+  @Test fun reportedUnknownAllowsNextJobButNotOverlappingExecution() {
+    assertTrue(AutomaticPolicy.canContinue("unknown", true))
+    assertFalse(AutomaticPolicy.canContinue("unknown", false))
+    assertFalse(AutomaticPolicy.canClaim(true, true, true, false))
+    assertTrue(AutomaticPolicy.canClaim(true, true, false, false))
+  }
   @Test fun onlyClaimWhileEnabledUnlockedIdleAndSettled() {
     assertTrue(AutomaticPolicy.canClaim(true, true, false, false))
     assertFalse(AutomaticPolicy.canClaim(false, true, false, false))
@@ -11,7 +17,7 @@ class AutomaticPolicyTest {
     assertFalse(AutomaticPolicy.canClaim(true, true, true, false))
     assertFalse(AutomaticPolicy.canClaim(true, true, false, true))
   }
-  @Test fun continueAfterReportedTerminalResultButNeverUnknownOrUnreported() {
+  @Test fun continueAfterReportedTerminalResultButNeverUnreported() {
     assertTrue(AutomaticPolicy.canContinue("sent", true))
     assertTrue(AutomaticPolicy.canContinue("request_submitted", true))
     assertTrue(AutomaticPolicy.canContinue("unavailable", true))
@@ -21,7 +27,7 @@ class AutomaticPolicyTest {
     assertTrue(AutomaticPolicy.canContinue("needs_action", true))
     assertFalse(AutomaticPolicy.canContinue("failed", false))
     assertFalse(AutomaticPolicy.canContinue("needs_action", false))
-    for (outcome in listOf("unknown", "claimed", "")) {
+    for (outcome in listOf("claimed", "")) {
       assertFalse(AutomaticPolicy.canContinue(outcome, true))
     }
   }

@@ -4,6 +4,7 @@ import { expo } from './app.json';
 import Ionicons from '@expo/vector-icons/Ionicons';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { router, useLocalSearchParams } from 'expo-router';
+import { needsAttention, recoveryStep, type ExecutionHold, type LocalResult } from './lib/execution-hold';
 import { ACTIONS, CHANNELS, channelLabel } from './lib/channels';
 import PermissionGuide, { accessibilityLabel } from './PermissionGuide';
 import ReplyNotifications from './ReplyNotifications';
@@ -75,6 +76,8 @@ export default function App() {
   const [connectionError, setConnectionError] = useState('');
   const [connectedAt, setConnectedAt] = useState<string>();
   const [pending, setPending] = useState(0);
+  const [hold, setHold] = useState<ExecutionHold | null>();
+  const [reviews, setReviews] = useState<ExecutionHold[]>();
   const [replyPermission, setReplyPermission] = useState(false);
   const [checksExpanded, setChecksExpanded] = useState(false);
   const [hasWorked, setHasWorked] = useState(false);
@@ -86,7 +89,8 @@ export default function App() {
       const paused = Executor.connectionPaused(); setConnectionPaused(paused);
       setConnected(!paused && s.platformConnected); setConnectionError(s.connectionError);
       if (s.connectionLastContact) setConnectedAt(new Date(s.connectionLastContact).toLocaleTimeString());
-      if (s.journal) { const j = JSON.parse(s.journal); if (j.phase === 'claimed' && !j.reported) setJob(j); else if (j.reported) setJob(undefined); }
+      const j = s.journal ? JSON.parse(s.journal) : undefined;
+      setJob(j?.phase === 'claimed' && !j.reported && !j.outcome ? j : undefined);
     } catch (e) { setNotice(String(e)); }
   }
   useEffect(() => {
@@ -100,7 +104,7 @@ export default function App() {
         if (profile.label && profile.label !== '我的手机') { setLabel(profile.label); setSavedLabel(profile.label); }
         if (profile.accounts) setAccounts(profile.accounts);
         if (profile.account) { setAccount(current => current || profile.account); }
-        setPending(profile.pending_count || 0);
+        setHold(profile.hold); setReviews(profile.reviews); setPending(profile.pending_count || 0);
       }).catch(e => setConnectionError(e instanceof Error ? e.message : String(e))).finally(() => setInitialized(true));
     } else setInitialized(true); } catch (e) { setInitialized(true); setNotice('设备凭据读取失败，请重新配对：' + String(e)); }
     try { const s = Executor.status(); if (s.savedAccounts && Object.keys(JSON.parse(s.savedAccounts)).length) setAccounts(JSON.parse(s.savedAccounts)); if (s.savedAccount) { setAccount(s.savedAccount); } } catch { /* Runtime checks show the native error separately. */ }
@@ -114,6 +118,25 @@ export default function App() {
     const c = Executor.credentials();
     return request(c.server + '/api/mobile/device' + path, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + c.token }, body: JSON.stringify(body) });
   }, []);
+  const checkQueue = useCallback(async () => {
+    const { token, server: address } = Executor.credentials();
+    const profile = await call('/state', {});
+    const current = Executor.credentials();
+    if (Executor.connectionPaused() || current.token !== token || current.server !== address) return;
+    setPending(profile.pending_count || 0);
+    setHold(profile.hold); setReviews(profile.reviews);
+    return profile;
+  }, [call]);
+  const canRefresh = initialized && paired && connected && !connectionPaused && !status?.running;
+  const idle = canRefresh && !status?.autoEnabled;
+  useEffect(() => {
+    if (!canRefresh) return;
+    const refresh = () => { void checkQueue().catch(() => { /* Keep the last known blocker until a successful check. */ }); };
+    refresh();
+    const sub = AppState.addEventListener('change', state => { if (state === 'active') refresh(); });
+    const timer = idle && hold?.id ? setInterval(refresh, 5000) : undefined;
+    return () => { sub.remove(); if (timer) clearInterval(timer); };
+  }, [canRefresh, idle, hold?.id, checkQueue, status?.autoError, status?.journal]);
   async function action(key: string, fn: () => Promise<void>) { if (busy) return; Keyboard.dismiss(); setBusy(key); setNotice(''); try { await fn(); inspect(); } catch (e) { const message = e instanceof Error ? e.message : String(e); setNotice(message.replace(/^[\s\S]*Caused by:\s*(?:java\.lang\.[A-Za-z]+Exception:\s*)?/, '')); if (key === 'pair') Alert.alert('未能配对', message); } finally { setBusy(''); } }
   const heartbeat = useCallback(async (active: boolean, phoneLabel = savedLabel) => {
     const response = await call('/heartbeat', { label: phoneLabel.trim() || Executor.status().deviceName, account, accounts: Object.fromEntries(Object.entries({ ...accounts, ...(account ? { whatsapp: account } : {}) }).filter(([, value]) => value.trim())), installed: Executor.status().installed, ready: active, accessibility: Executor.status().accessibility, unlocked: Executor.status().unlocked, app_version: expo.version, protocol: 3 });
@@ -139,7 +162,7 @@ export default function App() {
     if (!label.trim()) throw new Error('请填写手机名称');
     const data = await request(base + '/api/mobile/device/pair', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ code: pairingCode.trim(), label: label.trim() }) });
     if (paired) { try { await call('/unbind', {}); } catch { /* Old server may be unreachable; the phone stops using its credentials. */ } }
-    Executor.configure(base, data.token); Executor.startConnection(); setConnectionPaused(false); setSwitching(false); setSavedLabel(label.trim()); setServer(base); setCode(''); setPaired(true); setInitialized(true); setConnected(false); setReady(false); setPending(0); setConnectedAt(undefined); setTab('任务'); setNotice(`已绑定到 ${data.owner || '当前网页账号'}，请核对本方账号并连接检查。`);
+    Executor.configure(base, data.token); Executor.startConnection(); setConnectionPaused(false); setSwitching(false); setSavedLabel(label.trim()); setServer(base); setCode(''); setPaired(true); setInitialized(true); setConnected(false); setReady(false); setPending(0); setHold(undefined); setReviews(undefined); setConnectedAt(undefined); setTab('任务'); setNotice(`已绑定到 ${data.owner || '当前网页账号'}，请核对本方账号并连接检查。`);
   }
   async function updateAddress() {
     if (Executor.status().running || job) throw new Error('请先处理当前任务');
@@ -147,7 +170,7 @@ export default function App() {
     const profile = await request(base + '/api/mobile/device/state', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + current.token }, body: '{}' });
     if (!['paired', 'ready'].includes(profile.status)) throw new Error('新地址未确认此设备，请重新配对');
     Executor.updateAddress(base, current.server); setServer(base); setConnectionPaused(false); setReady(false); setConnectionError('');
-    setPending(profile.pending_count || 0); setNotice('平台地址已更新，配对及社媒账号已保留；执行已暂停。');
+    setHold(profile.hold); setReviews(profile.reviews); setPending(profile.pending_count || 0); setNotice('平台地址已更新，配对及社媒账号已保留；执行已暂停。');
   }
   async function reconnect() {
     Executor.setConnectionPaused(false); Executor.startConnection(); setConnectionPaused(false);
@@ -163,7 +186,7 @@ export default function App() {
   async function unbind() {
     if (Executor.status().running || job || (status?.journal && !JSON.parse(status.journal).reported)) throw new Error('请先处理当前任务及未回填记录');
     await call('/unbind', {});
-    Executor.clearConnection(); setPaired(false); setReady(false); setConnected(false); setConnectionPaused(true); setPending(0); setConnectedAt(undefined); setConnectionError('');
+    Executor.clearConnection(); setPaired(false); setReady(false); setConnected(false); setConnectionPaused(true); setPending(0); setHold(undefined); setReviews(undefined); setConnectedAt(undefined); setConnectionError('');
     setNotice('已解除绑定，可以扫描另一平台的配对码。');
   }
   async function start() {
@@ -174,21 +197,39 @@ export default function App() {
     if (!s.unlocked) throw new Error('请先解锁手机屏幕');
     if (!s.installed?.length) throw new Error('请先安装对应社媒应用');
     const profile = await heartbeat(true);
+    setHold(profile.hold); setReviews(profile.reviews);
+    if (recoveryStep(false, profile.hold) === 'wait') {
+      await heartbeat(false);
+      return;
+    }
     if (profile.status !== 'ready') throw new Error('平台已连接，但运行检查未通过，请检查无障碍服务。');
-    if (account) Executor.rememberAccount(account); Executor.rememberAccounts(JSON.stringify({ ...accounts, ...(account ? { whatsapp: account } : {}) })); Executor.startAutomatic(); setReady(true); setNotice('自动执行已开启，网页确认后会自动打开对应社媒执行；请保持解锁。');
+    if (account) Executor.rememberAccount(account); Executor.rememberAccounts(JSON.stringify({ ...accounts, ...(account ? { whatsapp: account } : {}) })); Executor.startAutomatic(); setReady(true); setNotice('');
   }
   const button = (title: string, key: string, fn: () => Promise<void> | void, secondary = false) => <Pressable disabled={!!busy} style={[styles.button, secondary && styles.secondary, !!busy && { opacity: .6 }]} onPress={() => void action(key, async () => { await fn(); })}><Text style={[styles.buttonText, secondary && { color: RED }]}>{busy === key ? '处理中…' : title}</Text></Pressable>;
   const field = (placeholder: string, value: string, onChange: (v: string) => void, secure = false) => <TextInput style={styles.input} placeholder={placeholder} value={value} onChangeText={onChange} secureTextEntry={secure} autoCapitalize="none" autoCorrect={false} />;
   const executionReady = ready && connected && !!status?.accessibility && !!status?.unlocked;
   const needsAccess = paired && connected && !status?.autoEnabled && !status?.accessibility;
   const checksPassed = paired && connected && status?.accessibility && status.unlocked && status.installed.length > 0;
-  const stateLabel = status?.running ? '正在执行' : status?.autoEnabled && !status.unlocked ? '等待解锁' : executionReady ? status?.autoEnabled ? '自动执行中' : '已就绪' : checksPassed ? '可开始工作' : '待运行检查';
+  const workState = status?.running ? '正在执行' : status?.autoEnabled && !status.unlocked ? '等待解锁' : executionReady ? status?.autoEnabled ? '自动执行中' : '已就绪' : checksPassed ? '可开始工作' : '待运行检查';
   const platformLabel = !paired ? '未绑定' : connectionPaused ? '已断开' : connected ? '已连接' : connectionError ? '连接中断' : '连接中';
   const row = (title: string, detail: string, onPress: () => void) => <Pressable accessibilityRole="button" onPress={onPress} style={styles.settingRow}><Text style={styles.rowTitle}>{title}</Text><Text style={styles.rowDetail}>{detail}</Text></Pressable>;
   const entries: { raw: string; j: { id: string; phase: string; navigation_history?: string[]; outcome?: string; detail?: string; reported?: boolean; updated_at?: number; snapshot: Job['snapshot'] } }[] = (status?.history || []).flatMap(raw => { try { return [{ raw, j: JSON.parse(raw) }]; } catch { return []; } });
   const completed = entries.filter(({j}) => ['sent', 'request_submitted', 'unavailable'].includes(j.outcome || '')).length;
-  const needsAction = entries.filter(({j}) => ['unknown', 'failed', 'needs_action'].includes(j.outcome || '') || !j.reported && j.phase !== 'claimed').length;
-  const records = entries.filter(({j}) => recordFilter === '全部' || (recordFilter === '已完成' ? ['sent', 'request_submitted', 'unavailable'].includes(j.outcome || '') : ['unknown', 'failed', 'needs_action'].includes(j.outcome || '') || !j.reported));
+  const unfinished = entries.find(({j}) => !j.reported)?.j;
+  const autoError = status?.autoError || '';
+  const legacyHold = hold === undefined && autoError.includes('存在未结算执行');
+  const recovery = idle ? recoveryStep(!!unfinished, hold) : null;
+  const interrupted = unfinished || entries.find(({j}) => j.id === hold?.id)?.j;
+  const reviewCount = reviews?.length ?? entries.filter(({j}) => j.outcome === 'unknown' && j.reported).length;
+  const reviewRecord = entries.find(({j}) => j.reported && j.outcome === 'unknown' && needsAttention(j, reviews))?.j;
+  const needsAction = entries.filter(({j}) => needsAttention(j, reviews)).length;
+  const records = entries.filter(({j}) => recordFilter === '全部' || (recordFilter === '已完成'
+    ? j.reported && ['sent', 'request_submitted', 'unavailable'].includes(j.outcome || '')
+    : needsAttention(j, reviews)));
+  const stateLabel = recovery === 'report' ? '等待回填' : recovery ? '已暂停，查看任务页' : workState;
+  const recordLabel = (j: LocalResult) => j.outcome === 'unknown' && !needsAttention(j, reviews)
+    ? '结果见网页' : outcomeLabels[j.outcome || j.phase] || '处理中';
+  const legacyHint = '当前服务器仍要求先核对，请在网页「客户沟通」筛选「结果待核对」，核实实际聊天后记录结果。升级服务器后可继续处理其他消息。';
   const platformBadge = (platform: string) => <View style={[styles.platformIcon, { backgroundColor: platform === 'whatsapp' ? '#edf6ef' : platform === 'instagram' ? '#fbf0f3' : '#eef3fa' }]}><Text style={[styles.platformLetter, { color: platform === 'whatsapp' ? '#3d8651' : platform === 'instagram' ? '#b35b7a' : '#3568a8' }]}>{({whatsapp:'W',facebook:'f',instagram:'◎',linkedin:'in',tiktok:'♪',youtube:'▶',x:'X'} as Record<string,string>)[platform] || '•'}</Text></View>;
   const panelTitles: Record<string,string> = { connection: '连接与配对', accounts: '本方社媒账号', permissions: '运行权限', notifications: '客户回复通知', about: '关于手机助手' };
   return <SafeAreaView style={styles.root} edges={['top', 'bottom']}><StatusBar barStyle="dark-content" />
@@ -197,10 +238,33 @@ export default function App() {
       <Pressable accessibilityRole="button" accessibilityLabel={`平台${platformLabel}，查看连接详情`} hitSlop={8} onPress={() => { setTab('设备'); router.setParams({ tab: '设备', panel: 'connection' }); }} style={styles.statusChip}><View style={[styles.statusDot, { backgroundColor: connected ? '#429460' : '#b48a43' }]} /><Text style={[styles.statusText, { color: connected ? '#38724d' : '#8c6c32' }]}>{platformLabel}</Text></Pressable>
     </View>
     <ScrollView key={`${tab}:${panel}`} style={{ flex: 1, backgroundColor: '#f6f5f2' }} contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
-      {!!status?.autoError && <Text accessibilityRole="alert" style={styles.notice}>{status.autoError}</Text>}
+      {!!autoError && (!recovery || recovery === 'report') && <Text accessibilityRole="alert" style={styles.notice}>
+        {legacyHold ? legacyHint : autoError}
+      </Text>}
       {!!notice && notice !== status?.autoError && <Text accessibilityRole="alert" style={styles.notice}>{notice}</Text>}
       {tab === '任务' && <>
-        <View style={styles.workCard}>
+        {recovery ? <View style={styles.card}>
+          <Text accessibilityRole="alert" style={styles.heading}>
+            {recovery === 'report' ? '上次执行尚未回填' : '上一条任务尚未结束'}
+          </Text>
+          {interrupted?.snapshot && <Text style={styles.deviceName}>{interrupted.snapshot.lead_name} · {channelLabel(interrupted.snapshot.channel)}</Text>}
+          <Text style={styles.small}>{recovery === 'report'
+            ? '请先上传本机保存的结果。恢复只回填记录，不会重新执行发送。'
+            : '手机一次只操作一条消息。请等待本次执行结束，或到网页「我的手机」查看进度。'}</Text>
+          {recovery !== 'report' && !!hold?.wait_seconds && <Text style={styles.caption}>若本次执行未返回结果，约 {hold.wait_seconds} 秒后可继续。状态会自动刷新。</Text>}
+          {interrupted && button('查看这条记录', 'record', () => {
+            setExpandedRecord(interrupted.id); setRecordFilter('需处理'); setTab('记录');
+          }, true)}
+          {recovery === 'report'
+            ? button('恢复并回填中断记录', 'recover', () => {
+                if (!status?.accessibility) { openPermissions(); return; }
+                Executor.recover();
+              })
+            : button('刷新执行状态', 'check-result', async () => {
+                const result = await checkQueue();
+                if (result?.hold === null) setNotice('手机已空闲，可以继续工作。');
+              })}
+        </View> : <View style={styles.workCard}>
           <Text style={styles.sectionLabel}>{savedLabel}</Text>
           <Pressable accessibilityRole="button" accessibilityLabel={status?.running ? '正在执行，暂停领取新任务' : executionReady ? '工作中，点击暂停' : !paired ? '绑定手机' : !connected ? '重新连接' : needsAccess ? '检查权限' : '开始工作'} accessibilityState={{disabled: !!busy, busy: busy === 'work'}} disabled={!!busy} style={[styles.workCircle, executionReady && styles.workGreen, hasWorked && !status?.autoEnabled && connected && styles.workPaused, !!busy && {opacity:.65}]} onPress={() => void action('work', async () => {
             if (!paired) { setTab('设备'); router.setParams({tab:'设备',panel:'connection'}); return; }
@@ -219,7 +283,19 @@ export default function App() {
             <Text style={styles.workSubtitle}>{status?.autoEnabled ? '点击暂停领取' : !paired ? '扫码或输入配对码' : !connected ? '恢复连接后开始工作' : needsAccess ? accessibilityLabel(status) : '连接 · 检查 · 接收任务'}</Text>
           </Pressable>
           <Text style={styles.workHint}>{status?.running ? '正在处理当前任务，请保持屏幕解锁' : executionReady ? '等待网页已确认的任务，收到后自动执行' : status?.autoEnabled ? (!connected ? '工作模式保持开启，网络恢复后自动接收任务' : !status?.unlocked ? '工作模式保持开启，解锁后自动继续' : '工作模式保持开启，请处理下方运行检查') : needsAccess ? '查看无障碍服务状态和受限设置说明' : '开始后持续接收网页已确认的任务'}</Text>
-        </View>
+        </View>}
+        {reviewCount > 0 && !legacyHold && <View style={styles.card}>
+          <View style={styles.sectionRow}>
+            <Text style={styles.heading}>{reviewCount} 条消息待核对</Text>
+            <Pressable accessibilityRole="button" onPress={() => void action('refresh-reviews', async () => { await checkQueue(); })}>
+              <Text style={styles.link}>刷新</Text>
+            </Pressable>
+          </View>
+          <Text style={styles.small}>{reviews === undefined ? '请到网页「客户沟通」查看实际状态。' : '不影响其他任务。请核实实际聊天，再到网页「我的手机」记录结果。'}请勿重发原消息。</Text>
+          {reviewRecord && button('查看待核对记录', 'review-record', () => {
+            setExpandedRecord(reviewRecord.id); setRecordFilter('需处理'); setTab('记录');
+          }, true)}
+        </View>}
         <View style={styles.card}>
           <Pressable accessibilityRole="button" accessibilityState={{expanded: checksExpanded || !checksPassed}} onPress={() => setChecksExpanded(v => !v)} style={styles.sectionRow}>
             <Text style={styles.heading}>就绪检查</Text><Text style={styles.link}>{checksPassed ? (checksExpanded ? '收起检查' : '检查通过 · 展开') : '请完成下方检查'}</Text>
@@ -236,6 +312,7 @@ export default function App() {
           </>}
         </View>
         <View style={styles.summary}>{[[String(pending + (job ? 1 : 0)), '待处理'], [String(completed), '本机完成'], [String(needsAction), '需处理']].map(([count, title]) => <View key={title} style={styles.stat}><Text style={styles.statNumber}>{count}</Text><Text style={styles.caption}>{title}</Text></View>)}</View>
+        {!recovery && <>
         <View style={styles.sectionRow}><Text style={styles.sectionLabel}>当前任务</Text><Text style={styles.caption}>{stateLabel}</Text></View>
         <View style={styles.card}>
           {job ? <><View style={styles.sectionRow}><Text style={styles.sectionLabel}>{channelLabel(job.snapshot.channel)} · {ACTIONS[job.snapshot.action || "direct_message"]}</Text><Text style={styles.badge}>待确认</Text></View><Text style={styles.deviceName}>{job.snapshot.lead_name}</Text><Text>本方：{job.snapshot.sender}</Text><Text>发送至：{job.snapshot.target}</Text><Text style={styles.message}>{job.snapshot.body}</Text>
@@ -244,10 +321,10 @@ export default function App() {
               Alert.alert('确认手机执行', `本方账号 ${job.snapshot.sender}\n发送至 ${job.snapshot.target}\n\n${job.snapshot.body}`, [{ text: '返回', style: 'cancel' }, { text: '执行', onPress: () => { try { Executor.execute(JSON.stringify(job)); setJob(undefined); setNotice('正在目标社媒执行，请保持手机解锁。返回此页查看结果；需要处理时会保留消息。'); } catch (e) { setNotice(String(e)); } } }]);
             })}</> : <><Text>{status?.running ? '正在执行，请保持解锁' : '暂无正在处理的任务'}</Text>{!status?.running && executionReady && !status?.autoEnabled && button('领取已确认任务', 'claim', async () => { if (!ready) throw new Error('请先完成运行检查'); await heartbeat(true); const data = await call('/claim', {}); if (!data.job) { setNotice(data.blocked || '暂时没有已确认任务'); return; } Executor.stage(JSON.stringify(data.job)); setJob(data.job); })}</>}
           {!job && !status?.running && <Text style={styles.small}>{pending ? `网页已确认 ${pending} 条任务，等待领取` : '网页确认消息后，手机自动领取并执行，无需逐条操作。'}</Text>}
-          {status?.journal && !JSON.parse(status.journal).reported && <>{button('恢复并回填中断记录', 'recover', () => { Executor.recover(); setNotice('正在恢复记录；不会重新执行发送动作。'); }, true)}</>}
 
         </View>
-        {!!entries.length && <View style={styles.card}><View style={styles.sectionRow}><Text style={styles.heading}>最近结果</Text><Pressable accessibilityRole="button" onPress={() => setTab('记录')}><Text style={styles.link}>全部记录</Text></Pressable></View>{entries.slice(0, 3).map(({j}, index) => <View key={j.id + index} style={styles.resultRow}><View style={{flex:1}}><Text style={styles.accountLabel}>{j.snapshot.lead_name}</Text><Text style={styles.caption}>{channelLabel(j.snapshot.channel)} · {j.detail || outcomeLabels[j.outcome || j.phase] || '处理中'}</Text></View><Text style={[styles.badge, j.outcome === 'sent' && styles.successBadge]}>{outcomeLabels[j.outcome || j.phase] || '处理中'}</Text></View>)}</View>}
+        </>}
+        {!!entries.length && <View style={styles.card}><View style={styles.sectionRow}><Text style={styles.heading}>最近结果</Text><Pressable accessibilityRole="button" onPress={() => setTab('记录')}><Text style={styles.link}>全部记录</Text></Pressable></View>{entries.slice(0, 3).map(({j}, index) => <View key={j.id + index} style={styles.resultRow}><View style={{flex:1}}><Text style={styles.accountLabel}>{j.snapshot.lead_name}</Text><Text style={styles.caption}>{channelLabel(j.snapshot.channel)} · {j.detail || recordLabel(j)}</Text></View><Text style={[styles.badge, j.outcome === 'sent' && styles.successBadge]}>{recordLabel(j)}</Text></View>)}</View>}
       </>}
       {tab === '设备' && !panel && <>
         <View style={styles.card}><View style={styles.sectionRow}><View style={{flex:1}}><Text style={styles.deviceName}>{savedLabel}</Text><Text style={styles.small}>{paired ? '已绑定 Beacon' : '尚未配对'}</Text></View><Pressable accessibilityRole="button" onPress={() => setPanel('connection')}><Text style={styles.link}>编辑</Text></Pressable></View>{row('平台连接', platformLabel, () => setPanel('connection'))}{row('执行状态', stateLabel, () => setPanel('permissions'))}{row('连接详情', connectedAt || '尚未通信', () => setPanel('connection'))}</View>
@@ -327,12 +404,12 @@ export default function App() {
         <View style={styles.filters}>{['全部', '已完成', '需处理'].map(f => <Pressable accessibilityRole="button" accessibilityState={{selected:recordFilter === f}} key={f} onPress={() => setRecordFilter(f)} style={[styles.filter,recordFilter === f && styles.selectedFilter]}><Text style={[styles.filterText,recordFilter === f && {color:RED}]}>{f}</Text></Pressable>)}</View>
         <View style={styles.sectionRow}><Text style={styles.sectionLabel}>本机最近记录</Text><Text style={styles.caption}>{records.length} 条</Text></View>
         {records.length ? records.map(({raw,j}) => <View key={j.id} style={styles.card}>
-          <Pressable accessibilityRole="button" accessibilityState={{expanded:expandedRecord === j.id}} onPress={() => setExpandedRecord(expandedRecord === j.id ? undefined : j.id)} style={styles.recordHeader}>{platformBadge(j.snapshot?.channel || 'whatsapp')}<View style={{flex:1}}><Text style={styles.accountLabel}>{j.snapshot?.lead_name || '未命名客户'}</Text><Text style={styles.caption}>{channelLabel(j.snapshot?.channel)} · {ACTIONS[j.snapshot?.action || 'direct_message']}</Text></View><Text style={[styles.badge, ['sent','request_submitted'].includes(j.outcome || '') && styles.successBadge]}>{outcomeLabels[j.outcome || j.phase] || '处理中'}</Text></Pressable>
-          <View style={styles.sectionRow}><Text style={styles.caption}>{j.reported ? '已回填 Beacon' : '尚未回填'}</Text><Text style={styles.caption}>{j.updated_at ? '更新于 ' + new Date(j.updated_at).toLocaleString() : '历史时间未记录'}</Text></View>
+          <Pressable accessibilityRole="button" accessibilityState={{expanded:expandedRecord === j.id}} onPress={() => setExpandedRecord(expandedRecord === j.id ? undefined : j.id)} style={styles.recordHeader}>{platformBadge(j.snapshot?.channel || 'whatsapp')}<View style={{flex:1}}><Text style={styles.accountLabel}>{j.snapshot?.lead_name || '未命名客户'}</Text><Text style={styles.caption}>{channelLabel(j.snapshot?.channel)} · {ACTIONS[j.snapshot?.action || 'direct_message']}</Text></View><Text style={[styles.badge, ['sent','request_submitted'].includes(j.outcome || '') && styles.successBadge]}>{recordLabel(j)}</Text></Pressable>
+          <View style={styles.sectionRow}><Text style={styles.caption}>{j.reported ? j.outcome === 'unknown' ? '已上传记录，实际结果以网页核对为准' : '已回填 Beacon' : '尚未回填'}</Text><Text style={styles.caption}>{j.updated_at ? '更新于 ' + new Date(j.updated_at).toLocaleString() : '历史时间未记录'}</Text></View>
           {expandedRecord === j.id && <><Text selectable style={styles.small}>收件人：{j.snapshot?.target}</Text><Text style={styles.message}>{j.snapshot?.body}</Text>{!!j.detail && <Text style={styles.small}>{j.detail}</Text>}{j.navigation_history?.map((step, index) => <Text key={index} style={styles.caption}>{index + 1}. {step}</Text>)}
         {j.reported && <>
           {button('打开目标应用处理', 'open-' + j.id, () => Executor.openTarget(raw), true)}
-          {button('复制本次消息', 'copy-' + j.id, () => { Executor.copyMessage(j.snapshot.body); setNotice('已复制消息。请核对目标后人工处理，并在网页记录实际结果。'); }, true)}
+          {j.outcome !== 'unknown' && button('复制本次消息', 'copy-' + j.id, () => { Executor.copyMessage(j.snapshot.body); setNotice('已复制消息。请核对目标后人工处理，并在网页记录实际结果。'); }, true)}
           {button('记录客户回复', 'reply-' + j.id, () => { setReplyJob(j.id); setReply(''); }, true)}
           {replyJob === j.id && <>
             <Text style={styles.small}>只记录该目标发来的真实回复。读取当前聊天需先在官方 App 打开正确会话；无法识别时可手动粘贴。</Text>

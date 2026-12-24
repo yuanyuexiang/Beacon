@@ -1,6 +1,6 @@
 {
   "name": "beacon-mobile",
-  "version": "1.0.2",
+  "version": "1.0.5",
   "main": "index.ts",
   "dependencies": {
     "@expo/vector-icons": "^15.1.1",

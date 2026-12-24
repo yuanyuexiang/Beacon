@@ -33,7 +33,7 @@ pnpm --filter beacon-mobile android
 
 ## Android 正式签名
 
-当前版本为 1.0.2，构建号 3，沿用 1.0.1 的正式证书。更新时同步 `app.json` 的 `expo.version`、`expo.android.versionCode` 和 `package.json` 的版本。前台展示及心跳读取应用配置，后台服务读取已安装应用的版本。执行协议仍为 3。
+当前版本为 1.0.5，构建号 6，沿用 1.0.1 的正式证书。更新时同步 `app.json` 的 `expo.version`、`expo.android.versionCode` 和 `package.json` 的版本。前台展示及心跳读取应用配置，后台服务读取已安装应用的版本。执行协议仍为 3。
 
 - 生成目录 `android/` 不提交。Expo 插件 [withReleaseSigning.js](plugins/withReleaseSigning.js) 在 prebuild 时移除 Release 的模板调试签名并应用 [签名配置](plugins/android-release.gradle)。缺少正式密钥或口令时 Release 构建失败。
 - 本机 PKCS#12 密钥库为 `~/.config/beacon/android-release/beacon-release.p12`，别名为 `beacon-release`。macOS 钥匙串中的服务为 `com.beacon.mobile.android.release`，账户同别名。其他受控构建环境可通过 `BEACON_ANDROID_STORE_PASSWORD` 提供口令。密钥库与口令须分别安全备份，后续更新复用同一证书。不要将密钥或口令放进项目、日志或安装包。
@@ -47,6 +47,36 @@ apksigner verify --verbose --print-certs app/build/outputs/apk/release/app-relea
 ```
 
 2026-12-16 正式证书 SHA-256 为 `036bccb24ab07939f3f23624dcf9ac8842f7ede795deda2454e699ab564984c9`。APK 文件摘要随构建改变。工作台允许已登记的 1.0.0 开发证书一次性切换到该正式证书，须由管理员[核对并确认发布](../../docs/操作手册.md#首次切换正式签名)。旧签名手机无法直接覆盖安装，先处理未结算任务及未同步回复，再卸载重装并重新配对。Android 已禁止系统备份设备凭据和执行日志。
+
+### 安装包大小与设备架构
+
+1.0.5 默认生成四架构通用 APK。Expo 配置启用原生库与 JS 包压缩、R8 和资源裁剪，Release 构建同时压缩 DEX。当前网页只分发一个版本，机型不确定时选通用包。安装后系统会解压匹配的原生库，包体大小不能当作安装后的占用。
+
+需要单独交付 ARM 设备时，在上方 Gradle 构建命令中追加相应参数。每次构建会写入同一输出路径，先按架构另存上一份文件。
+
+| 目标 | Gradle 追加参数 | 体积检查参数 |
+| --- | --- | --- |
+| 通用，默认发布 | 无 | `--expect universal` |
+| 32 位和 64 位 ARM | `-PreactNativeArchitectures=armeabi-v7a,arm64-v8a` | `--expect arm` |
+| 仅 64 位 ARM | `-PreactNativeArchitectures=arm64-v8a` | `--expect arm64` |
+
+在仓库根目录核对目标架构和包内各类文件占用。可传多份 APK 比较大小。脚本不负责签名验证，上方 `apksigner` 检查保留。
+
+```sh
+python3 scripts/inspect_mobile_apk.py --expect universal apps/mobile-agent/android/app/build/outputs/apk/release/app-release.apk
+```
+
+已授权的连接设备可用 `adb shell getprop ro.product.cpu.abilist` 查看支持的架构。仅当结果包含 `arm64-v8a` 时使用 ARM64 专用包。详见[测量结果与实机验收](../../plan/mobile-apk-size.md)。
+
+## 手机执行中断与结果核对
+
+1.0.4 配合新版服务器使用时，手机可以在有待核对消息的情况下继续工作。任务页单独列出待核对数量。手动暂停、锁屏及权限检查仍然有效。
+
+- **消息待核对**。结果已上传，自动执行可继续领取其他已确认的任务。原消息不重发。可稍后到网页“我的手机”逐条核实并记录结果。
+- **上次执行尚未回填**。点“恢复并回填中断记录”，只上传本机记录，不重复发送。若任务仍在自动执行中，手机会自行重试回填。
+- **上一条任务尚未结束**。同一台手机每次只操作一条消息。等当前执行返回，或等领取满 5 分钟后再继续。超时的消息仍保留在核对列表。
+
+旧服务器可能仍要求先核对，单独安装新版 App 无法更改旧服务器的领取规则。详见[中断恢复操作](../../docs/操作手册.md#手机执行中断后如何恢复)。
 
 ## 连接本机 Beacon
 
@@ -92,7 +122,7 @@ App 各页面内容底部显示“© 当前年份 南京小当家文化咨询有
 
 连接平台后，Android `remoteMessaging` 前台服务维护跨设备消息会话，常驻通知提供“暂停执行”和“断开连接”。退出 Beacon 页面不再依赖 React Native 定时器保持在线；心跳正常间隔 15 秒，网络失败按 5／10／20／40／60 秒退避重连。通知正文不含客户消息或凭据。需允许 Beacon 显示通知，才能在通知栏操作。
 
-平台连接与社媒执行分开：暂停执行仍可在线和接收回复通知；锁屏／熄屏时不领取任务，服务器保留队列，解锁并恢复新鲜心跳后继续。领取请求结果不明、已有未结算记录仍停止执行，不自动重发。系统重建连接服务后只恢复通信，自动执行需重新开启。主动断开后不重连，可在“设备 → 连接与配对”重新连接或切换平台。
+平台连接与社媒执行分开：暂停执行仍可在线和接收回复通知；锁屏／熄屏时不领取任务，服务器保留队列，解锁并恢复新鲜心跳后继续。本机需先回填尚未上传的记录。已上传但结果未知的消息单独待核对，不自动重发，其他任务继续。系统重建连接服务后只恢复通信，自动执行需重新开启。主动断开后不重连，可在“设备 → 连接与配对”重新连接或切换平台。
 
 “后台运行设置”打开本应用系统设置。小米／HyperOS 用户可允许自启动、后台运行，并将省电策略设为无限制；各机型入口不同。无需 VPN、USB 网络转发或长期 WakeLock。前台服务不能保证永不被系统终止：用户强行停止、省电限制和长时间 Doze 仍可能中断网络。深度休眠后先恢复心跳，再领取任务，不沿用旧的在线判断。首次安装／重启手机后请打开 App 检查状态。
 

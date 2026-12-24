@@ -8,14 +8,16 @@ import { MOBILE_ACTIONS, MOBILE_LABELS } from "@/lib/mobile-channels";
 import { pairingAddress, pairingServer } from "@/lib/mobile-channels";
 import { useOperator } from "@/lib/auth";
 
-type Device = { id: string; label: string; account: string | null; status: string; online?: boolean; last_seen_at: string | null; capabilities?: { protocol?: number; accounts?: Record<string, string>; installed?: string[]; unlocked?: boolean | null } };
-type Job = { engine?: string; agent_history?: {step:number;action:string;detail:string;model?:string}[]; alternate_contact?: {channel:string;label:string;source:string;target?:string | null}; reason_code?: string; screenshot_url?: string | null; navigation_history?: string[]; id: string; status: string; error: string | null; finished_at: string | null; snapshot: { channel?: string; action?: string; target: string; sender: string; body: string; lead_name: string } };
+type Hold = { id: string; task_id: string; status: "claimed" | "sending" | "unknown"; wait_seconds: number; channel?: string; lead_name?: string };
+type Device = { reviews?: Hold[]; hold?: Hold | null; id: string; label: string; account: string | null; status: string; online?: boolean; last_seen_at: string | null; capabilities?: { protocol?: number; accounts?: Record<string, string>; installed?: string[]; unlocked?: boolean | null } };
+type Job = { hold?: Hold | null; engine?: string; agent_history?: {step:number;action:string;detail:string;model?:string}[]; alternate_contact?: {channel:string;label:string;source:string;target?:string | null}; reason_code?: string; screenshot_url?: string | null; navigation_history?: string[]; id: string; status: string; error: string | null; finished_at: string | null; snapshot: { channel?: string; action?: string; target: string; sender: string; body: string; lead_name: string } };
 import { canTakeOver, resultHelp } from "@/lib/mobile-channels";
 const labels: Record<string, string> = { paired: "待运行检查", ready: "已就绪", revoked: "已解除", queued: "等待手机领取", claimed: "手机正在准备", sending: "发送中", sent: "已发送", unknown: "结果待核对", failed: "执行失败", cancelled: "已取消", needs_action: "需要手机处理", unavailable: "已完成 · 不可联系", request_submitted: "请求已提交，等待接受" };
 
 export default function MobileDevices() {
   const { me } = useOperator();
   const writable = !!me && ["admin", "director", "member"].includes(me.role);
+  const [resolved, setResolved] = useState(false);
   const [devices, setDevices] = useState<Device[]>([]);
   const [pairing, setPairing] = useState<{ code: string; expires_at: string; owner: string; server?: string }>();
   const [server, setServer] = useState("");
@@ -35,6 +37,24 @@ export default function MobileDevices() {
   return <Card title="手机设备" extra={<Button loading={busy.refresh} onClick={() => action("refresh", refresh)}>刷新手机</Button>}>
     <Typography.Paragraph>绑定后，让手机保持联网和解锁，并在 Beacon 开启执行。设备显示「在线 · 执行就绪」后即可领取已确认的任务。</Typography.Paragraph>
     {error && <Alert type="error" message={error} />}
+    {resolved && <Alert type="success" showIcon closable onClose={() => setResolved(false)}
+      message="已保存核对结果。其他任务可以继续执行。" />}
+    {devices.map(d => {
+      const reviews = d.reviews ?? (d.hold?.status === "unknown" ? [d.hold] : []);
+      if (!reviews.length) return null;
+      return <Alert key={d.id} type="warning" showIcon style={{ marginBottom: 12 }}
+        message={`${d.label} · ${reviews.length} 条消息待核对`}
+        description={<>
+          <div>其他任务可以继续执行。请核实实际聊天，避免重复发送原消息。</div>
+          <div style={{ maxHeight: 210, overflowY: "auto" }}>
+            {reviews.map(item => <div key={item.id} style={{ display: "flex", gap: 12, flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", marginTop: 8 }}>
+              <span>{item.lead_name || "客户"} · {MOBILE_LABELS[item.channel || "whatsapp"] || item.channel}</span>
+              <MobileTask taskId={item.task_id} platform={item.channel} fromDevice
+                onChanged={() => { void refresh(); }} onResolved={() => setResolved(true)} />
+            </div>)}
+          </div>
+        </>} />;
+    })}
     <Typography.Paragraph type="secondary">准备社媒消息时，可选择手机触达或人工触达。人工触达时，复制消息并在对应平台发送，再回到客户沟通记录结果。</Typography.Paragraph>
     {writable && <Button type="primary" loading={busy.pair} onClick={() => action("pair", async () => setPairing(await api("/api/mobile/pairing", json({}))))}>绑定新手机</Button>}
     {pairing && <Card size="small" style={{ marginTop: 12 }} title="用 Beacon 手机助手扫码配对">
@@ -56,13 +76,15 @@ export default function MobileDevices() {
     </Card>}
     <Table rowKey="id" dataSource={devices} pagination={false} style={{ marginTop: 16 }} locale={{ emptyText: <Empty description="尚未绑定手机" /> }} columns={[
       { title: "手机", dataIndex: "label" }, { title: "本方渠道账号", render: (_, d) => <Space direction="vertical">{Object.entries(d.capabilities?.accounts || (d.account ? { whatsapp: d.account } : {})).map(([p, v]) => <span key={p} style={{ overflowWrap: "anywhere" }}>{MOBILE_LABELS[p] || p} · {v}</span>)}</Space> },
-      { title: "状态", render: (_, d) => <Space direction="vertical"><Tag>{phoneStatusLabel(d)}</Tag><small>{d.last_seen_at ? `最近连接 ${new Date(d.last_seen_at).toLocaleString("zh-CN")}` : "尚未连接"}</small></Space> },
+      { title: "状态", render: (_, d) => <Space direction="vertical"><Tag>{d.hold ? labels[d.hold.status] : phoneStatusLabel(d)}</Tag><small>{d.last_seen_at ? `最近连接 ${new Date(d.last_seen_at).toLocaleString("zh-CN")}` : "尚未连接"}</small></Space> },
       { title: "操作", render: (_, d) => writable && <Space wrap>{d.status !== "revoked" && <Button danger loading={busy[d.id]} onClick={() => action(d.id, async () => { await api(`/api/mobile/devices/${d.id}/revoke`, json({})); await refresh(); })}>解除绑定</Button>}<Popconfirm title="从列表删除这台手机？" description="同时解除绑定，历史任务和发送记录会保留。未开始的任务取消，已开始的需核对结果。" okText="删除设备" cancelText="取消" onConfirm={() => action(`delete:${d.id}`, async () => { await api(`/api/mobile/devices/${d.id}`, {method:"DELETE"}); await refresh(); })}><Button danger loading={busy[`delete:${d.id}`]}>删除</Button></Popconfirm></Space> },
     ]} />
   </Card>;
 }
 
-export function MobileTask({ taskId, onChanged, platform = "whatsapp" }: { taskId: string; onChanged: () => void; platform?: string }) {
+export function MobileTask({ taskId, onChanged, platform = "whatsapp", fromDevice, onResolved }: {
+  taskId: string; onChanged: () => void; platform?: string; fromDevice?: boolean; onResolved?: () => void;
+}) {
   const { me } = useOperator();
   const writable = !!me && ["admin", "director", "member"].includes(me.role);
   const [open, setOpen] = useState(false);
@@ -79,15 +101,18 @@ export function MobileTask({ taskId, onChanged, platform = "whatsapp" }: { taskI
   const [busy, setBusy] = useState<Record<string, boolean>>({});
   const [error, setError] = useState<string>();
   useEffect(() => afterCommit(() => { setContactAction(MOBILE_ACTIONS[platform]?.[0]?.value || "direct_message"); setDevice(undefined); setPreview(undefined); }), [platform, taskId]);
+  const review = job?.hold?.status === "unknown" || job?.status === "unknown";
+  const wait = job?.hold?.wait_seconds ?? 0;
   const refresh = useCallback(async () => { setJob(await api<Job | null>(`/api/mobile/tasks/${taskId}`)); }, [taskId]);
   const loadDevices = useCallback(async () => {
+    if (fromDevice) return;
     const rows = await api<Device[]>("/api/mobile/devices"); setDevices(rows);
     const available = rows.filter(supports);
     setDevice(current => current && available.some(d => d.id === current) ? current : available.length === 1 ? available[0].id : undefined);
-  }, [supports]);
+  }, [supports, fromDevice]);
   useEffect(() => { if (!open) return; const timer = setInterval(() => { void Promise.all([refresh(), loadDevices()]).catch(e => setError(String(e))); }, 5000); return () => clearInterval(timer); }, [open, refresh, loadDevices]);
   async function act(key: string, fn: () => Promise<void>) { setBusy(old => ({ ...old, [key]: true })); setError(undefined); try { await fn(); } catch (e) { setError(String(e)); } finally { setBusy(old => ({ ...old, [key]: false })); } }
-  return <><Button onClick={() => { setOpen(true); setPreview(undefined); void act("load", async () => { await Promise.all([loadDevices(), refresh()]); }); }}>手机执行／查看结果</Button>
+  return <><Button onClick={() => { setOpen(true); setReason(""); setPreview(undefined); void act("load", async () => { await Promise.all([loadDevices(), refresh()]); }); }}>{fromDevice ? "查看并核对" : "手机执行／查看结果"}</Button>
     <Modal title="转用其他联系渠道" zIndex={1200} open={transfer} onCancel={() => setTransfer(false)} okText="保存并准备消息" confirmLoading={busy.transfer} onOk={() => act("transfer", async () => {
       const result = await api<{lead_id:string;contact_id:string}>(`/api/mobile/tasks/${taskId}/alternate`, json({contact_ref:alternateValue}));
       window.location.assign(`/leads/${result.lead_id}?contact=${result.contact_id}&section=contacts`);
@@ -98,11 +123,11 @@ export function MobileTask({ taskId, onChanged, platform = "whatsapp" }: { taskI
     </Modal>
     <Drawer title={`${MOBILE_LABELS[platform] || platform} 手机执行`} open={open} onClose={() => setOpen(false)} width={620}>
       {error && <Alert type="error" showIcon message={error} style={{ marginBottom: 16 }} />}
-      {job ? <><Tag color={job.status === "sent" ? "green" : ["failed", "unknown"].includes(job.status) ? "orange" : "blue"}>{labels[job.status] || job.status}</Tag><p>{job.error}</p>{job.engine === "ai-agent-v1" && <Tag color="blue">AI 执行</Tag>}{!!job.agent_history?.length && <details><summary>AI 执行过程 · {job.agent_history.length} 步</summary><ol>{job.agent_history.map(step => <li key={step.step}>{step.detail} <Typography.Text type="secondary">{step.model}</Typography.Text></li>)}</ol></details>}{job.alternate_contact && <Alert style={{marginTop:12}} type="info" showIcon message={`发现其他联系入口：${MOBILE_LABELS[job.alternate_contact.channel] || job.alternate_contact.channel}`} description={<span>本次未跨渠道发送。{writable && <Button size="small" onClick={() => { setAlternateValue(job.alternate_contact?.target || ""); setTransfer(true); }}>转用此渠道</Button>} <a href={job.alternate_contact.source} target="_blank" rel="noreferrer">打开来源页面</a>，可在客户资料中补充该联系方式后准备消息。</span>} />}{!!job.navigation_history?.length && <details><summary>查看执行步骤</summary><ol>{job.navigation_history.map((step, index) => <li key={index}>{step}</li>)}</ol></details>}{job.finished_at && <p>更新时间：{new Date(job.finished_at).toLocaleString("zh-CN")}</p>}<p>动作：{MOBILE_ACTIONS[job.snapshot.channel || platform]?.find(a => a.value === job.snapshot.action)?.label || "发送消息"}</p><p>收件人：{job.snapshot.target}</p><p style={{ whiteSpace: "pre-wrap" }}>{job.snapshot.body}</p>
+      {job ? <><Tag color={job.status === "sent" ? "green" : review || job.status === "failed" ? "orange" : "blue"}>{review ? labels.unknown : labels[job.status] || job.status}</Tag><p>{job.error}</p>{job.engine === "ai-agent-v1" && <Tag color="blue">AI 执行</Tag>}{!!job.agent_history?.length && <details><summary>AI 执行过程 · {job.agent_history.length} 步</summary><ol>{job.agent_history.map(step => <li key={step.step}>{step.detail} <Typography.Text type="secondary">{step.model}</Typography.Text></li>)}</ol></details>}{job.alternate_contact && <Alert style={{marginTop:12}} type="info" showIcon message={`发现其他联系入口：${MOBILE_LABELS[job.alternate_contact.channel] || job.alternate_contact.channel}`} description={<span>本次未跨渠道发送。{writable && <Button size="small" onClick={() => { setAlternateValue(job.alternate_contact?.target || ""); setTransfer(true); }}>转用此渠道</Button>} <a href={job.alternate_contact.source} target="_blank" rel="noreferrer">打开来源页面</a>，可在客户资料中补充该联系方式后准备消息。</span>} />}{!!job.navigation_history?.length && <details><summary>查看执行步骤</summary><ol>{job.navigation_history.map((step, index) => <li key={index}>{step}</li>)}</ol></details>}{job.finished_at && <p>更新时间：{new Date(job.finished_at).toLocaleString("zh-CN")}</p>}<p>动作：{MOBILE_ACTIONS[job.snapshot.channel || platform]?.find(a => a.value === job.snapshot.action)?.label || "发送消息"}</p><p>客户：{job.snapshot.lead_name}</p><p>收件人：{job.snapshot.target}</p><p style={{ whiteSpace: "pre-wrap" }}>{job.snapshot.body}</p>
         {job.status === "queued" && <Alert type="info" showIcon message="已交给手机，等待自动执行。请在手机任务页开启“自动执行”并保持解锁；执行结果会自动回填。" />}
         {job.reason_code && resultHelp[job.reason_code] && <Alert style={{ marginBottom: 12 }} type={job.status === "unknown" ? "warning" : "info"} showIcon message={resultHelp[job.reason_code]} />}
         {job.finished_at && <details style={{ margin: "12px 0" }}><summary>查看执行截图{!job.screenshot_url && "（未获取）"}</summary>{job.screenshot_url ? <><p>任务结束时的手机页面，点击可放大。</p><Image src={job.screenshot_url} alt="手机执行结果截图" width={240} style={{ maxWidth: "100%" }} /></> : <p>本次未获取截图：可能是旧版记录、系统禁止截屏或已离开目标应用。文字结果仍保留。</p>}</details>}
-        {writable && ["queued", "claimed", "sending"].includes(job.status) && <Button danger loading={busy.cancel} onClick={() => act("cancel", async () => { setJob(await api(`/api/mobile/tasks/${taskId}/cancel`, json({}))); onChanged(); })}>停止本次执行</Button>}
+        {writable && !review && ["queued", "claimed", "sending"].includes(job.status) && <Button danger loading={busy.cancel} onClick={() => act("cancel", async () => { setJob(await api(`/api/mobile/tasks/${taskId}/cancel`, json({}))); onChanged(); })}>停止本次执行</Button>}
         {["needs_action", "request_submitted"].includes(job.status) && <Alert type="info" showIcon message={labels[job.status]} description="在手机执行记录中打开目标应用、复制消息或记录客户回复；完成手动操作后在沟通页回填实际结果。请求提交不会计为私信已发送。" />}
         {job.status === "unavailable" && <Alert type="info" showIcon message="本次任务已完成" description="已确认此目标无法通过本次渠道联系，原因及截图已保留，无需继续处理。未计为发送成功，手机可继续下一条任务。" />}
         {["failed", "cancelled"].includes(job.status) && <Alert type="info" message="本次没有确认发送成功，记录已保留。请核对手机聊天及上述原因；可返回任务切换为人工执行。" />}
@@ -110,8 +135,21 @@ export function MobileTask({ taskId, onChanged, platform = "whatsapp" }: { taskI
           await api(`/api/communication/tasks/${taskId}`,json({execution_mode:"manual"},"PATCH"));
           await onChanged(); setOpen(false);
         })}><Button style={{marginTop:12}} loading={busy.manual}>改为人工执行</Button></Popconfirm>}
-        {writable && job.status === "unknown" && <><Alert type="warning" message="先在手机暂停并核对实际消息，确认后记录结果。系统不会自动重发。" /><Input.TextArea placeholder="填写核对情况" value={reason} onChange={e => setReason(e.target.value)} style={{ marginTop: 12 }} /><Space style={{ marginTop: 12 }}>{[true, false].map(sent => <Button key={String(sent)} disabled={reason.trim().length < 4} loading={busy[String(sent)]} onClick={() => act(String(sent), async () => { setJob(await api(`/api/mobile/tasks/${taskId}/resolve`, json({ sent, reason }))); onChanged(); })}>{sent ? "确认已发出" : "确认未发出"}</Button>)}</Space></>}
-      </> : <>
+        {writable && review && <>
+          <Alert type="warning" showIcon message="请核实这条消息的实际聊天记录，再选择结果。"
+            description={wait > 0 ? `约 ${wait} 秒后可以保存本条结果，其他任务可继续。页面会自动更新。` : "这里只记录核对结果，不会重新发送。无法确定时请保留待核对状态。"} />
+          <Input.TextArea placeholder="填写核对情况（至少 4 个字）" maxLength={1000} value={reason}
+            onChange={e => setReason(e.target.value)} style={{ marginTop: 12 }} />
+          <Space wrap style={{ marginTop: 12 }}>{[true, false].map(sent => <Button key={String(sent)}
+            disabled={wait > 0 || reason.trim().length < 4 || busy.true || busy.false} loading={busy[String(sent)]}
+            onClick={() => act(String(sent), async () => {
+              setJob(await api<Job>(`/api/mobile/tasks/${taskId}/resolve`, json({ sent, reason: reason.trim() })));
+              setReason("");
+              onResolved?.();
+              onChanged();
+            })}>{sent ? "确认已发出" : "确认未发出"}</Button>)}</Space>
+        </>}
+      </> : fromDevice ? <Typography.Text type="secondary">{busy.load ? "正在读取执行记录…" : "记录不可用，请刷新手机列表。"}</Typography.Text> : <>
         <p>选择你绑定的手机，预览完整消息后确认。手机上仍会核对目标，防止用错会话。</p>
         <Select aria-label="手机联系动作" style={{ width: "100%", marginBottom: 12 }} value={contactAction} options={MOBILE_ACTIONS[platform] || []} onChange={v => { setContactAction(v); setPreview(undefined); }} />
         <Select placeholder="选择已就绪手机" style={{ width: "100%" }} value={device} onChange={v => { setDevice(v); setPreview(undefined); }} options={devices.filter(d => d.status !== "revoked").map(d => ({ value: d.id, disabled: !supports(d), label: `${d.label} · ${d.capabilities?.accounts?.[platform] || (platform !== "whatsapp" ? "App 当前登录账号" : d.account || "App 当前登录账号")} · ${!d.online ? "离线" : labels[d.status] || d.status}` }))} />

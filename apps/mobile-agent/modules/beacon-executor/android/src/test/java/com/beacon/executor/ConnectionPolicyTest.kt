@@ -25,6 +25,8 @@ class ConnectionPolicyTest {
     assertEquals("已连接 · 执行已暂停", ConnectionPolicy.label(true, false, true, true))
     assertEquals("已连接 · 等待开启无障碍", ConnectionPolicy.label(true, false, true, false))
     assertEquals("连接中断 · 正在重连", ConnectionPolicy.label(false, true, true, true))
-    assertFalse(AutomaticPolicy.canContinue("unknown", true))
+    // A review does not pause an enabled queue, but manual pause always wins.
+    assertTrue(AutomaticPolicy.canContinue("unknown", true))
+    assertFalse(AutomaticPolicy.canClaim(false, true, false, false))
   }
 }

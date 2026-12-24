@@ -51,7 +51,7 @@ actionlint .github/workflows/ci-cd.yml
 - **后台执行**：名单流水线是 API 进程 lifespan 内的线程（`modules/leads/worker.py`，测试中由 `BEACON_WORKFLOW_WORKER_ENABLED=false` 关闭）；`directory-worker`、`gmail-worker` 是用 API 镜像起的独立进程（`python -m app.modules.<x>.worker`）。`services/gmail` 是持有 Gmail 凭据的独立 HTTP 服务，API 通过 `BEACON_*_SERVICE_URL` + token 文件调用；`services/maps` 是 Playwright Chrome + Xvfb 执行器，主动连 API 领取任务。
 - **Web（`apps/web/`）**：Next.js 15 App Router + Ant Design；`next.config.ts` 把 `/api/*` 重写到后端以保持同源 cookie，所有请求走 `src/lib/api.ts`。可测试的纯逻辑放在 `src/lib/*.ts`，Vitest 测试在 `apps/web/tests/`；页面在 `src/app/`，大组件在 `src/components/`。
 - **手机端（`apps/mobile-agent/`）**：Expo + 本地原生模块 `modules/beacon-executor`（Android 无障碍／通知监听执行），通过 API `mobile` 模块配对与领取任务；`android/` 由 prebuild 生成、不提交。改 Expo API 前先读该目录的 `AGENTS.md`，原生构建见其 `README.md`。
-- Android 正式包的签名与版本见[手机助手构建说明](apps/mobile-agent/README.md#android-正式签名)。在 `apps/mobile-agent/android` 运行 `apksigner verify --verbose --print-certs app/build/outputs/apk/release/app-release.apk` 核对正式证书。
+- Android 正式包的签名与版本见[手机助手构建说明](apps/mobile-agent/README.md#android-正式签名)。在 `apps/mobile-agent/android` 运行 `apksigner verify --verbose --print-certs app/build/outputs/apk/release/app-release.apk` 核对正式证书。 在仓库根目录运行 `python3 scripts/inspect_mobile_apk.py --expect universal apps/mobile-agent/android/app/build/outputs/apk/release/app-release.apk` 核对通用包架构与大小。专用包改用 `--expect arm` 或 `--expect arm64`，见[APK 体积分析](plan/mobile-apk-size.md)。
 - 分发换签验收在 `apps/api` 运行 `uv run pytest tests/test_mobile_app_releases.py -q`。设置可用的 `JAVA_HOME`，并将 `BEACON_TEST_LEGACY_APK`、`BEACON_TEST_APK` 分别指向旧版和正式版 APK 的绝对路径，可追加两份真实文件的隔离测试。只允许已登记的旧开发证书一次性切换至指定正式证书，操作见[管理员换签说明](docs/操作手册.md#首次切换正式签名)。
 
 ### 改数据模型时的连带修改
@@ -97,7 +97,7 @@ actionlint .github/workflows/ci-cd.yml
 - **真实发送**：开发和测试默认不向真实客户或平台发送；真实发送、真实平台测试须用户逐次明确授权并指定目标与原文，不擅自选择测试目标。用户接受方案方向不等于授权代发营销消息。
 - **Gmail（D47/D73）**：独立容器持有凭据，网页 OAuth（PKCE、管理员会话绑定）；已确认邮件可由后台直接执行，可暂停待执行邮件。变更邮箱须重新确认，未知结果须先对账。见 `docs/Gmail邮件服务.md`。
 - **Meta API 已停用（2026-12-02）**：调研确认无法通过 Meta API 主动触达客户，FB／INS 等社媒全部走手机执行或人工执行。`services/meta`、outreach 接口与 worker、设置页入口已删除；历史社媒表保留只读，结果未知的历史记录由管理员经 `/api/outreach/legacy/deliveries/{id}/resolve` 人工结案。不要重新引入 Meta 发送路径。
-- **手机执行（2026-11-05 起）**：网页最终预览确认后入队；手机由用户开启工作模式后自动领取、执行并回填，锁屏、断网、未知结果或权限阻塞时暂停，进程重启不自动恢复发送。模型不能改写已确认的消息；通知监听默认关闭、按渠道开启，会上传所选渠道全部单聊通知，未关联的服务端只留 3 天。代码或模拟通过不代表各平台实机通过，验收记录见 `plan/mobile-*.md`。
+- **手机执行（2026-11-05 起）**：网页最终预览确认后入队；手机由用户开启工作模式后自动领取、执行并回填，锁屏、断网或权限阻塞时暂停领取，已回填但结果未知的消息单独核对，其他已确认任务可继续，进程重启不自动恢复发送。模型不能改写已确认的消息；通知监听默认关闭、按渠道开启，会上传所选渠道全部单聊通知，未关联的服务端只留 3 天。代码或模拟通过不代表各平台实机通过，验收记录见 `plan/mobile-*.md`。
 - **Maps 菜单（D43/D46/D50）**：仅单家手动触发，专用浏览器会话（不复制日常 Chrome、不自动登录、不存密码），最多菜单区前 5 张，核对名称／地址／邮编；服务器匿名会话可能 limited_view，未证明采集成功。命令见操作手册 D46/D50。
 - **网站与联系方式（D44/D64/D65，2026-11-11/12）**：Overture／Google Places 网站直接使用（已取消独立的官网身份 AI 核验），人工／导入网站保留；AI 只在候选地点地址含门店邮编时自动建立 Google 关联，且 Maps 取菜单仍会比对 AI 关联（2026-12-02）；所有未抑制的来源候选都保存为联系方式，AI 只做推荐排序（候选 ID + 原文引用校验）。
 - **名单流水线（D54～D57）**：持久化流水线由 API 后台线程推进；新建／追加获取所选地区与类型的全部商户（不随机抽样）；失败任务不锁名单，运行中任务互斥。

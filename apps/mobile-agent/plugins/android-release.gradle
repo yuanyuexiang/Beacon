@@ -21,6 +21,11 @@ def releaseKey = android.signingConfigs.create('beaconRelease') {
 }
 android.buildTypes.release.signingConfig = releaseKey
 
+// Beacon distributes standalone APKs directly. Compress DEX only in release builds.
+androidComponents.onVariants(androidComponents.selector().withBuildType('release')) { variant ->
+    variant.packaging.dex.useLegacyPackaging.set(true)
+}
+
 // Gradle otherwise permits an unsigned build when a signing property is absent.
 def hasReleasePassword = !!password
 tasks.matching { it.name == 'preReleaseBuild' }.configureEach {

@@ -85,7 +85,7 @@ def apply_result(j: Execution, t: ManualTask, body: "ResultIn", owner: str) -> N
 
 def reconcile(j: Execution, t: ManualTask, body: "Resolution", username: str) -> None:
     if j.lease_until and j.lease_until > service.now():
-        raise HTTPException(409, "手机执行可能仍在进行，请先在手机暂停，稍后再记录核对结果")
+        raise HTTPException(409, "领取后 5 分钟内暂不能保存这条核对结果，其他任务可以继续执行")
     data = dict(j.result or {})
     if data.get("resolution"):
         data["previous_resolution"] = data["resolution"]

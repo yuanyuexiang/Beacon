@@ -87,6 +87,9 @@ class Journal(private val c: Context) : SQLiteOpenHelper(c, "beacon-execution.db
     j.put("updated_at", System.currentTimeMillis())
     writableDatabase.execSQL("INSERT OR REPLACE INTO journal (id,value) VALUES (?,?)", arrayOf(j.getString("id"), j.toString()))
   }
+  fun byId(id: String): JSONObject? = readableDatabase.rawQuery("SELECT value FROM journal WHERE id=?", arrayOf(id)).use {
+    if (it.moveToFirst()) JSONObject(it.getString(0)) else null
+  }
   fun latest(): String = readableDatabase.rawQuery("SELECT value FROM journal ORDER BY rowid DESC LIMIT 1", null).use { if (it.moveToFirst()) it.getString(0) else "" }
   fun recent(): List<String> = readableDatabase.rawQuery("SELECT value FROM journal ORDER BY rowid DESC LIMIT 20", null).use {
     val rows = mutableListOf<String>(); while (it.moveToNext()) rows.add(it.getString(0)); rows

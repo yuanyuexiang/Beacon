@@ -175,7 +175,8 @@ def test_unknown_resolution_waits_for_lease_and_archives_late_result(client, db)
     client.post(base + "/start", headers=headers, json=b)
     client.post(base + "/result", headers=headers, json={**b, "status": "unknown"})
     path = f"/api/mobile/tasks/{tid}/resolve"
-    assert client.post(path, json={"sent": False, "reason": "Test reconciliation"}).status_code == 409
+    early = client.post(path, json={"sent": False, "reason": "Test reconciliation"})
+    assert early.status_code == 409 and "其他任务可以继续" in early.json()["detail"]
     row = db.scalar(select(Execution))
     row.lease_until = service.now() - timedelta(seconds=1)
     db.commit()
@@ -419,3 +420,172 @@ def test_late_failure_revokes_manual_sent_and_resolves_once(client, db):
     assert client.get("/api/communication/today").json()["mobile"] == 0
     msg = client.get(f"/api/communication/conversations/{task.lead_id}").json()["items"][0]["messages"][0]
     assert msg["status"] == "paused" and msg["deliveries"][0]["status"] == "failed"
+
+
+@pytest.mark.parametrize("start", [False, True])
+def test_interrupted_job_visible_and_resolvable_even_without_another_claim(client, db, start):
+    tid, d, headers, _ = setup(client, db)
+    job, _ = enqueue(client, tid, d)
+    claim = client.post("/api/mobile/device/claim", headers=headers).json()["job"]
+    attempt = {"attempt": claim["attempt"], "lease": claim["lease"]}
+    base = f"/api/mobile/device/jobs/{job['id']}"
+    if start:
+        assert client.post(base + "/start", headers=headers, json=attempt).status_code == 200
+    state = client.post("/api/mobile/device/state", headers=headers).json()
+    assert state["pending_count"] == 0 and state["hold"]["task_id"] == tid
+    assert state["hold"]["status"] == ("sending" if start else "claimed")
+    assert 0 < state["hold"]["wait_seconds"] <= 300
+    assert set(state["hold"]) == {"id", "task_id", "status", "wait_seconds"}
+    path = f"/api/mobile/tasks/{tid}"
+    resolution = {"sent": False, "reason": "已在实际聊天核实未发出"}
+    assert client.post(path + "/resolve", json=resolution).status_code == 409
+    db.query(Execution).filter_by(id=job["id"]).update({"lease_until": service.now() - timedelta(seconds=1)})
+    db.commit()
+    device = client.get("/api/mobile/devices").json()[0]
+    assert device["hold"] is None
+    [hold] = device["reviews"]
+    assert hold == {
+        **state["hold"],
+        "channel": "whatsapp",
+        "lead_name": job["snapshot"]["lead_name"],
+        "status": "unknown",
+        "wait_seconds": 0,
+    }
+    assert client.get(path).json()["hold"]["status"] == "unknown"
+    assert client.post(path + "/resolve", json={"sent": False, "reason": "    "}).status_code == 422
+    assert client.post(path + "/resolve", json=resolution).json()["status"] == "failed"
+    assert client.post("/api/mobile/device/state", headers=headers).json()["hold"] is None
+    assert client.get("/api/mobile/devices").json()[0]["reviews"] == []
+    assert client.post("/api/mobile/device/claim", headers=headers).json() == {"job": None}
+    assert client.post(base + "/start", headers=headers, json=attempt).status_code == 409
+
+
+def test_reported_unknown_is_not_a_device_hold_and_only_visible_on_own_device(client, db):
+    tid, d, headers, _ = setup(client, db)
+    job, _ = enqueue(client, tid, d)
+    c = client.post("/api/mobile/device/claim", headers=headers).json()["job"]
+    body = {"lease": c["lease"], "attempt": c["attempt"]}
+    base = f"/api/mobile/device/jobs/{job['id']}"
+    client.post(base + "/start", headers=headers, json=body)
+    client.post(base + "/result", headers=headers, json={**body, "status": "unknown"})
+    assert client.post("/api/mobile/device/claim", headers=headers).json() == {"job": None}
+    state = client.post("/api/mobile/device/state", headers=headers).json()
+    assert state["hold"] is None
+    [review_item] = state["reviews"]
+    assert review_item["status"] == "unknown" and review_item["wait_seconds"] > 0
+    assert review_item["id"] == job["id"] and "snapshot" not in state and c["lease"] not in str(state)
+    code = client.post("/api/mobile/pairing").json()["code"]
+    second = client.post("/api/mobile/device/pair", json={"code": code, "label": "Another phone"}).json()
+    other = {"Authorization": "Bearer " + second["token"]}
+    assert client.post("/api/mobile/device/state", headers=other).json()["reviews"] == []
+    devices = client.get("/api/mobile/devices").json()
+    assert [row["id"] for row in devices if row["reviews"]] == [d["device_id"]]
+
+
+def another_recipient(client, db, tid):
+    task = db.get(ManualTask, tid)
+    lead = str(task.lead_id)
+    e = _elig(client, lead, channel="whatsapp", contact_ref="+447700900567").json()
+    reviewed = client.post(f"/api/leads/{lead}/contacts/{e['id']}/conditions", json=review("whatsapp"))
+    assert reviewed.status_code == 200, reviewed.text
+    response = client.post(
+        f"/api/leads/{lead}/tasks", json={"eligibility_id": e["id"], "content_id": str(task.content_id)}
+    )
+    assert response.status_code == 201, response.text
+    return response.json()["id"]
+
+
+@pytest.mark.parametrize("first_result", ["unknown", "expired_claim", "expired_send"])
+def test_review_does_not_stop_next_recipient_or_replay_previous_attempt(client, db, first_result):
+    tid, d, headers, _ = setup(client, db)
+    first, args = enqueue(client, tid, d)
+    next_tid = another_recipient(client, db, tid)
+    second, _ = enqueue(client, next_tid, d)
+    claim = "/api/mobile/device/claim"
+    one = client.post(claim, headers=headers).json()["job"]
+    assert one["id"] == first["id"]
+    base = f"/api/mobile/device/jobs/{one['id']}"
+    attempt = {"lease": one["lease"], "attempt": one["attempt"]}
+    if first_result != "expired_claim":
+        assert client.post(base + "/start", headers=headers, json=attempt).status_code == 200
+    waiting = client.post(claim, headers=headers).json()
+    assert waiting["job"] is None and "waiting" in waiting and "blocked" not in waiting
+    if first_result == "unknown":
+        assert client.post(base + "/result", headers=headers, json={**attempt, "status": "unknown"}).status_code == 200
+    else:
+        db.query(Execution).filter_by(id=one["id"]).update({"lease_until": service.now() - timedelta(seconds=1)})
+        db.commit()
+    two = client.post(claim, headers=headers).json()["job"]
+    assert two["id"] == second["id"] and two["snapshot"]["target"] == "+447700900567"
+    state = client.post("/api/mobile/device/state", headers=headers).json()
+    assert state["hold"]["id"] == two["id"] and [r["id"] for r in state["reviews"]] == [one["id"]]
+    assert client.post(base + "/start", headers=headers, json=attempt).status_code == 409
+    assert client.post(f"/api/mobile/tasks/{tid}/confirm", json=args).json()["status"] == "unknown"
+    assert client.post(f"/api/tasks/{tid}/open").status_code == 409
+    assert client.post(f"/api/mobile/tasks/{tid}/preview", json=args).status_code == 409
+    next_base = f"/api/mobile/device/jobs/{two['id']}"
+    next_attempt = {"lease": two["lease"], "attempt": two["attempt"]}
+    assert client.post(next_base + "/start", headers=headers, json=next_attempt).status_code == 200
+    assert (
+        client.post(next_base + "/result", headers=headers, json={**next_attempt, "status": "unknown"}).status_code
+        == 200
+    )
+    device = client.get("/api/mobile/devices").json()[0]
+    assert device["hold"] is None and [j["id"] for j in device["reviews"]] == [one["id"], two["id"]]
+    assert client.post(claim, headers=headers).json() == {"job": None}
+    db.query(Execution).filter_by(id=one["id"]).update({"lease_until": service.now() - timedelta(seconds=1)})
+    db.commit()
+    response = client.post(f"/api/mobile/tasks/{tid}/resolve", json={"sent": True, "reason": "核实第一条已发出"})
+    assert response.status_code == 200
+    state = client.post("/api/mobile/device/state", headers=headers).json()
+    assert [r["id"] for r in state["reviews"]] == [two["id"]]
+    assert client.post(claim, headers=headers).json() == {"job": None}
+
+
+def test_stop_request_waits_only_for_actual_send_to_finish(client, db):
+    tid, device, headers, _ = setup(client, db)
+    job, _ = enqueue(client, tid, device)
+    claim = "/api/mobile/device/claim"
+    c = client.post(claim, headers=headers).json()["job"]
+    body = {"lease": c["lease"], "attempt": c["attempt"]}
+    base = f"/api/mobile/device/jobs/{job['id']}"
+    assert client.post(base + "/start", headers=headers, json=body).status_code == 200
+    assert client.post(f"/api/mobile/tasks/{tid}/cancel").json()["status"] == "unknown"
+    assert client.post(claim, headers=headers).json()["hold"]["status"] == "sending"
+    assert client.post(base + "/result", headers=headers, json={**body, "status": "unknown"}).status_code == 200
+    state = client.post("/api/mobile/device/state", headers=headers).json()
+    assert state["hold"] is None and state["reviews"][0]["wait_seconds"] > 0
+    assert client.post(claim, headers=headers).json() == {"job": None}
+
+
+def test_same_message_in_another_draft_cannot_bypass_review_or_block_next_recipient(client, db):
+    tid, device, headers, _ = setup(client, db)
+    first, args = enqueue(client, tid, device)
+    task = db.get(ManualTask, tid)
+    # Simulate another already-confirmed item in the legacy queue, with a different task ID.
+    copy = ManualTask(
+        lead_id=task.lead_id,
+        channel=task.channel,
+        eligibility_id=task.eligibility_id,
+        content_id=task.content_id,
+        content_hash=task.content_hash,
+        created_by=task.created_by,
+        assigned_to=task.assigned_to,
+    )
+    db.add(copy)
+    db.commit()
+    duplicate, _ = enqueue(client, str(copy.id), device)
+    following, _ = enqueue(client, another_recipient(client, db, tid), device)
+    claim = "/api/mobile/device/claim"
+    c = client.post(claim, headers=headers).json()["job"]
+    assert c["id"] == first["id"]
+    body = {"lease": c["lease"], "attempt": c["attempt"]}
+    base = f"/api/mobile/device/jobs/{first['id']}"
+    client.post(base + "/start", headers=headers, json=body)
+    client.post(base + "/result", headers=headers, json={**body, "status": "unknown"})
+    assert client.post(f"/api/mobile/tasks/{copy.id}/preview", json=args).status_code == 409
+    skipped = client.post(claim, headers=headers).json()
+    assert "blocked" not in skipped and "避免重复发送" in skipped["waiting"]
+    db.expire_all()
+    assert db.get(Execution, duplicate["id"]).status == "cancelled"
+    assert client.post(claim, headers=headers).json()["job"]["id"] == following["id"]

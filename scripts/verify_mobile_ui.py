@@ -14,6 +14,10 @@ async def main():
     errors = []
     calls = []
     device = dict(id="mock-device", label="验证手机", owner="tester", status="ready", online=True, account="+447700900001", last_seen_at="2026-11-05T09:00:00Z")
+    device["reviews"] = [
+        dict(id="check", task_id="task-1", status="unknown", channel="whatsapp", lead_name="Test Bistro", wait_seconds=40),
+        dict(id="other", task_id="task-2", status="unknown", channel="instagram", lead_name="Cafe Two", wait_seconds=0),
+    ]
     async def handle(route):
         path = urlsplit(route.request.url).path
         calls.append(path)
@@ -21,6 +25,14 @@ async def main():
             data = dict(id="tester", username="tester", role=role, must_change_password=False)
         elif path == "/api/mobile/app":
             data = dict(current=None, previous=None, drafts=[], max_bytes=256 * 1024**2)
+        elif path == "/api/mobile/tasks/task-1":
+            item = next((r for r in device["reviews"] if r["id"] == "check"), None)
+            data = dict(id="check", status="sending" if item else "failed", hold=item,
+                        snapshot=dict(target="+447700900002", channel="whatsapp", lead_name="Test Bistro", body="Mock only"))
+        elif path == "/api/mobile/tasks/task-1/resolve":
+            assert route.request.post_data_json == {"sent": False, "reason": "已核实聊天中没有发出"}
+            device["reviews"] = device["reviews"][1:]
+            data = dict(status="failed", snapshot=dict(target="mock", body="Mock only"))
         elif path == "/api/mobile/devices": data = [] if device.get("removed") else [device]
         elif path == "/api/mobile/devices/mock-device" and route.request.method == "DELETE":
             device["removed"] = True
@@ -49,6 +61,24 @@ async def main():
         await expect(page.get_by_text("下载手机 App", exact=True)).to_be_visible()
         await expect(page.get_by_text("设备显示「在线 · 执行就绪」", exact=False)).to_be_visible()
         await expect(page.get_by_text("验证手机", exact=True)).to_be_visible()
+        out = Path("data/devchecks/mobile"); out.mkdir(parents=True, exist_ok=True)
+        await page.screenshot(path=str(out / f"recovery-{role}-device.png"), full_page=True)
+        await expect(page.get_by_text("验证手机 · 2 条消息待核对")).to_be_visible()
+        await expect(page.get_by_text("其他任务可以继续执行。", exact=False)).to_be_visible()
+        await page.get_by_role("button", name="查看并核对").first.click()
+        await expect(page.get_by_text("客户：Test Bistro")).to_be_visible()
+        await page.get_by_placeholder("填写核对情况（至少 4 个字）").fill("已核实聊天中没有发出")
+        not_sent = page.get_by_role("button", name="确认未发出", exact=True)
+        await expect(not_sent).to_be_disabled()
+        device["reviews"][0]["wait_seconds"] = 0
+        await expect(not_sent).to_be_enabled(timeout=9000)
+        await page.screenshot(path=str(out / f"recovery-{role}-review.png"), full_page=True)
+        await not_sent.click()
+        await expect(page.get_by_text("已保存核对结果。", exact=False)).to_be_visible()
+        await expect(page.get_by_role("button", name="查看并核对")).to_have_count(1)
+        await expect(page.get_by_text("验证手机 · 1 条消息待核对")).to_be_visible()
+        await expect(page.get_by_text("Cafe Two · Instagram")).to_be_visible()
+        assert calls.count("/api/mobile/tasks/task-1/resolve") == 1
         await page.get_by_role("button", name="绑定新手机", exact=True).click()
         await expect(page.get_by_text("123456", exact=True)).to_be_visible()
         await expect(page.locator(".ant-qrcode")).to_be_visible()
@@ -61,7 +91,6 @@ async def main():
         await page.get_by_role("button", name="使用服务器推荐地址", exact=True).click()
         await expect(address).to_have_value("http://192.168.3.103:8000")
         await expect(page.get_by_role("button", name="刷新手机", exact=True)).not_to_have_class("ant-btn-loading")
-        out = Path("data/devchecks/mobile"); out.mkdir(parents=True, exist_ok=True)
         await page.screenshot(path=str(out / f"devices-{role}-desktop.png"), full_page=True)
         await page.get_by_role("button", name="解除绑定", exact=True).click()
         await expect(page.get_by_text("已解除", exact=True)).to_be_visible()
