@@ -2,7 +2,7 @@
 import { Alert, Card, Checkbox, Collapse, DatePicker, Form, Input, Modal, Radio, Select, Space, Typography } from "antd";
 import Link from "next/link";
 import dayjs from "dayjs";
-import { useEffect, useRef, useState } from "react";
+import { type ComponentRef, useEffect, useRef, useState } from "react";
 import Button from "@/components/AccessButton";
 import { phoneStatusLabel, MOBILE_ACTIONS, MOBILE_LABELS, mobilePlatform, phoneUnavailableReason, ExecutionPhone } from "@/lib/mobile-channels";
 import { MobileTask } from "./MobileChannel";
@@ -13,7 +13,7 @@ import { Assignee, Draft, MODES, taskLink } from "@/lib/communication";
 import { channelLabel } from "@/lib/format";
 import { contactRank } from "@/lib/contact-ranking";
 import { useOperator } from "@/lib/auth";
-import { nextSendIssue } from "@/lib/sendflow";
+import { displayIssues, nextSendIssue, shouldRecheckNumber } from "@/lib/sendflow";
 
 type Phone = ExecutionPhone;
 type Preview = { preview_hash: string; issues: string[]; payload: { from: string; to: string; subject: string; body: string; mode: string; mobile_context?: { device_id: string; device_label: string; payload: { sender: string; action: string } } } };
@@ -38,10 +38,14 @@ export default function MessageComposer({ draft, assignees, returnTo, sender, op
   const [phoneLoading, setPhoneLoading] = useState(false), [phoneError, setPhoneError] = useState<string>();
   const [action, setAction] = useState(MOBILE_ACTIONS[platform || ""]?.[0]?.value || "direct_message");
   const mail = platform === "gmail";
+  const calling = draft.channel === "phone";
+  const script = useRef<ComponentRef<typeof Input.TextArea>>(null);
+  const [rechecking, setRechecking] = useState(false);
+  const [recheckNote, setRecheckNote] = useState<string>();
   const mailbox = phones.find(d => d.id === deviceId)?.gmail;
   const personal = mail && phones.some(d => d.gmail);
   const [phoneRevision, setPhoneRevision] = useState(0);
-  useEffect(() => { queueMicrotask(() => {setAction(MOBILE_ACTIONS[platform || ""]?.[0]?.value || "direct_message"); setResult(undefined); setPreview(undefined); setIssues([]);}); }, [draft.id, draft.eligibility_id, draft.execution_mode, platform]);
+  useEffect(() => { queueMicrotask(() => {setAction(MOBILE_ACTIONS[platform || ""]?.[0]?.value || "direct_message"); setResult(undefined); setPreview(undefined); setIssues([]); setRecheckNote(undefined);}); }, [draft.id, draft.eligibility_id, draft.execution_mode, platform]);
   useEffect(() => {
     if (draft.execution_mode !== "mobile" && !mail) return;
     let active = true;
@@ -70,6 +74,7 @@ export default function MessageComposer({ draft, assignees, returnTo, sender, op
     if (pending.current) { await pending.current; return save(); }
     if (!dirty.current) return latest.current;
     const value = {...edits.current}, current = latest.current;
+    if (current.channel === "phone" && !value.body.trim()) throw new Error("请先填写拨打话术");
     setSaving(true);
     const request = api<Draft>(`/api/communication/drafts/${current.id}/message`, json({content_id:current.content_id,body_text:value.body,subject:value.subject},"PUT"));
     pending.current = request;
@@ -77,12 +82,12 @@ export default function MessageComposer({ draft, assignees, returnTo, sender, op
     finally { pending.current = null; setSaving(false); }
   };
   useEffect(() => {
-    if (!dirty.current) return;
+    if (!dirty.current || (calling && !body.trim())) return;
     const timer = setTimeout(() => { save().catch(e => setError(e.message)); }, 1000);
     return () => clearTimeout(timer);
     // The editor refs serialize saves and protect newer keystrokes from older responses.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [body,subject]);
+  }, [body,subject,calling]);
   useEffect(() => { const guard = (e: BeforeUnloadEvent) => { if (dirty.current || pending.current) { e.preventDefault(); e.returnValue = ""; } }; window.addEventListener("beforeunload",guard); return () => window.removeEventListener("beforeunload",guard); }, []);
   const act = async (fn: () => Promise<void>, action = "update") => { if (busy) return; setBusy(true); setOperation(action); setError(undefined); try { await fn(); } catch(e) { setError((e as Error).message); } finally { setBusy(false); setOperation(undefined); } };
   const patch = async (changes: Record<string,unknown>) => { await save(); const d = await api<Draft>(`/api/communication/drafts/${draft.id}`,json(changes,"PATCH")); update(d); setIssues([]); };
@@ -93,13 +98,51 @@ export default function MessageComposer({ draft, assignees, returnTo, sender, op
       const issue = phone && phoneUnavailableReason(phone, platform);
       if (!phone || issue) { setPhoneError(issue || "请重新选择 Gmail 手机"); return; }
     }
-    await save();
-    const d = latest.current;
-    const p = await api<Preview>(`/api/communication/drafts/${draft.id}/preview`,json(d.execution_mode === "mobile" ? {device_id:deviceId,action} : {}));
-    setIssues(p.issues); setConfirmed(false);
+    if (calling && dirty.current && !edits.current.body.trim()) {
+      setIssues(["请先填写拨打话术"]);
+      script.current?.focus();
+      return;
+    }
+    const d = await save();
+    const recipient = d.context.contacts.find(c => c.id === d.eligibility_id);
+    const getPreview = () => api<Preview>(`/api/communication/drafts/${d.id}/preview`,
+      json(d.execution_mode === "mobile" ? {device_id:deviceId,action} : {}));
+    setConfirmed(false);
+    let p = await getPreview();
+    if (recipient && !checked.current.has(recipient.id) && shouldRecheckNumber(recipient, p.issues)) {
+      // 仅在主动检查时复核一次。人工记录、号码筛查和同意不能从官网推断。
+      checked.current.add(recipient.id);
+      setRechecking(true);
+      try {
+        const result = await api<{ai?: {status: string; reason?: string}}>(
+          `/api/leads/${d.lead_id}/auto-admission?refresh=true&contact_id=${encodeURIComponent(recipient.id)}`,
+          {method:"POST"},
+        );
+        const fresh = await refresh();
+        if (fresh.eligibility_id !== d.eligibility_id || fresh.content_id !== d.content_id ||
+            fresh.execution_mode !== d.execution_mode || fresh.status !== "draft") {
+          setIssues(["联系方式或消息已变化，请重新核对"]);
+          return;
+        }
+        p = await getPreview();
+        setRecheckNote(result.ai?.status === "completed" ? undefined : "自动核验未完成，请人工核对号码归属。");
+      } catch {
+        // 不使用过期的检查结果放行，也不因官网或 AI 不可用移除人工入口。
+        setRecheckNote("自动核验未完成，请人工核对号码归属。");
+      } finally { setRechecking(false); }
+    }
+    setIssues(p.issues);
     if (!p.issues.length) setPreview(p);
   };
-  const issue = nextSendIssue(issues);
+  const details = displayIssues(issues, draft.channel);
+  const issue = nextSendIssue(details, draft.channel, contact);
+  const missingScript = calling && details.includes("请先填写拨打话术");
+  const afterReview = async () => {
+    const updated = await refresh();
+    setRecheckNote(undefined);
+    // 话术会在最终预览时确认。保存「待补充」或「不应联系」后继续展示当前缺项。
+    setIssues(calling ? updated.blockers.filter(x => !x.startsWith("文案审批无效")) : []);
+  };
   const modes = MODES.filter(m => m.value === "manual" || m.value === "mobile" && !!mobilePlatform(draft.channel, contact?.contact_ref) || draft.channel === "email" && m.value === "gmail");
   const actionLabel = draft.execution_mode === "mobile" ? mail ? "预览手机 Gmail" : "预览手机触达" : draft.execution_mode === "manual" ? draft.channel === "phone" ? "查看拨打准备" : "预览人工触达" : draft.channel === "email" ? "预览邮件" : "预览并发送";
   const generate = async (writing_action = "initial") => {
@@ -109,11 +152,11 @@ export default function MessageComposer({ draft, assignees, returnTo, sender, op
       ...(conversation ? {conversation_draft_id:draft.id,writing_action} : {})}));
     await patch({content_id:c.id});
   };
-  return <Card size="small" title={lockedRecipient ? undefined : "收件人与消息"} className={lockedRecipient ? "outreach-editor" : undefined} variant={lockedRecipient ? "borderless" : "outlined"}>
+  return <Card size="small" title={lockedRecipient ? undefined : calling ? "电话号码与话术" : "收件人与消息"} className={lockedRecipient ? "outreach-editor" : undefined} variant={lockedRecipient ? "borderless" : "outlined"}>
     {error && !preview && <Alert type="error" showIcon message={error} style={{marginBottom:12}} />}
-    {result ? <>{(result.status === "mobile" || result.status === "mobile_queued") && <MobileTask taskId={result.task_id} platform={mobilePlatform(draft.channel, contact?.contact_ref)} onChanged={() => { void refresh(); }} />}<Alert type={result.status === "mobile_queued" ? "success" : "info"} message={result.message} action={<Link href={taskLink({lead:draft.lead_id,task:result.task_id,returnTo})}>查看沟通记录</Link>} />{manual && <div style={{marginTop:16}}><Input.TextArea aria-label="人工触达消息" value={manual.text} readOnly autoSize={{minRows:5,maxRows:14}} /><Space wrap style={{marginTop:12}}><Button onClick={() => navigator.clipboard.writeText(manual.text).catch(() => setError("复制失败，请选择正文手动复制"))}>复制消息</Button>{manual.url && <a href={manual.url} target="_blank" rel="noreferrer">{draft.channel === "email" ? "打开邮箱客户端" : draft.channel === "whatsapp" ? "打开 WhatsApp 会话" : draft.channel === "contact_form" ? "打开联系表单" : `打开 ${channelLabel(draft.channel,contact?.contact_ref)} 主页`}</a>}<Button type="primary" disabled={busy || readOnly} onClick={() => {setSentAt(dayjs()); setRecordSent(true);}}>已发送，记录结果</Button></Space><Typography.Paragraph type="secondary" style={{marginTop:8}}>复制或打开主页不会标记已发送；请实际发送后再记录。</Typography.Paragraph></div>}</> : <>
+    {result ? <>{(result.status === "mobile" || result.status === "mobile_queued") && <MobileTask taskId={result.task_id} platform={mobilePlatform(draft.channel, contact?.contact_ref)} onChanged={() => { void refresh(); }} />}<Alert type={result.status === "mobile_queued" ? "success" : "info"} message={calling && result.status === "manual" ? "话术已确认，请核对号码后手动拨打。" : result.message} action={<Link href={taskLink({lead:draft.lead_id,task:result.task_id,returnTo})}>查看沟通记录</Link>} />{manual && <div style={{marginTop:16}}><Input.TextArea aria-label={calling ? "已核对的拨打话术" : "人工触达消息"} value={manual.text} readOnly autoSize={{minRows:5,maxRows:14}} /><Space wrap style={{marginTop:12}}><Button onClick={() => navigator.clipboard.writeText(manual.text).catch(() => setError("复制失败，请选择正文手动复制"))}>{calling ? "复制话术" : "复制消息"}</Button>{manual.url && <a href={manual.url} target="_blank" rel="noreferrer">{calling ? "打开拨号器" : draft.channel === "email" ? "打开邮箱客户端" : draft.channel === "whatsapp" ? "打开 WhatsApp 会话" : draft.channel === "contact_form" ? "打开联系表单" : `打开 ${channelLabel(draft.channel,contact?.contact_ref)} 主页`}</a>}<Button type="primary" disabled={busy || readOnly} onClick={() => {setSentAt(dayjs()); setRecordSent(true);}}>{calling ? "通话完成，记录结果" : "已发送，记录结果"}</Button></Space><Typography.Paragraph type="secondary" style={{marginTop:8}}>{calling ? "打开拨号器不会记录通话。请在完成通话后记录结果。" : "复制或打开主页不会标记已发送，请实际发送后再记录。"}</Typography.Paragraph></div>}</> : <>
       <Form layout="vertical">
-        {lockedRecipient && conversation ? null : lockedRecipient ? <div className="outreach-recipient" aria-label="当前收件人"><Typography.Text type="secondary">{channelLabel(draft.channel, contact?.contact_ref)}收件人</Typography.Text><Typography.Paragraph strong style={{margin:"6px 0 0",overflowWrap:"anywhere"}}>{contact?.contact_ref || "请从左侧选择联系方式"}</Typography.Paragraph></div> : <Form.Item label="发给谁"><Space.Compact style={{width:"100%"}}><Select aria-label="收件人" placeholder="选择联系方式" style={{flex:1,minWidth:0,width:0}} value={draft.eligibility_id || undefined} disabled={busy || readOnly} options={draft.context.contacts.filter(c => c.channel === draft.channel).sort((a,b) => contactRank(a.recommendation)-contactRank(b.recommendation)).map(c => ({value:c.id,label:`${c.contact_ref || "未填写"}${c.recommendation?.owner ? ` · ${c.recommendation.owner}` : ""}${c.suppressed ? " · 已拒收" : ""}`}))} onChange={id => act(() => patch({eligibility_id:id}))} /><Button disabled={busy || readOnly} onClick={() => setSection(["contact"])}>添加</Button></Space.Compact></Form.Item>}
+        {lockedRecipient && conversation ? null : lockedRecipient ? <div className="outreach-recipient" aria-label="当前收件人"><Typography.Text type="secondary">{calling ? "拨打号码" : channelLabel(draft.channel, contact?.contact_ref) + "收件人"}</Typography.Text><Typography.Paragraph strong style={{margin:"6px 0 0",overflowWrap:"anywhere"}}>{contact?.contact_ref || "请从左侧选择联系方式"}</Typography.Paragraph></div> : <Form.Item label={calling ? "拨打号码" : "发给谁"}><Space.Compact style={{width:"100%"}}><Select aria-label="收件人" placeholder="选择联系方式" style={{flex:1,minWidth:0,width:0}} value={draft.eligibility_id || undefined} disabled={busy || readOnly} options={draft.context.contacts.filter(c => c.channel === draft.channel).sort((a,b) => contactRank(a.recommendation)-contactRank(b.recommendation)).map(c => ({value:c.id,label:`${c.contact_ref || "未填写"}${c.recommendation?.owner ? ` · ${c.recommendation.owner}` : ""}${c.suppressed ? " · 已拒收" : ""}`}))} onChange={id => act(() => patch({eligibility_id:id}))} /><Button disabled={busy || readOnly} onClick={() => setSection(["contact"])}>添加</Button></Space.Compact></Form.Item>}
         {mail ? <Form.Item label="发件方式">
           <Radio.Group aria-label="发件方式" value={draft.execution_mode} disabled={busy || readOnly}
             onChange={e => act(() => patch({execution_mode:e.target.value}))}
@@ -129,19 +172,47 @@ export default function MessageComposer({ draft, assignees, returnTo, sender, op
           {!phoneLoading && !phones.length && <Typography.Paragraph type="secondary">尚未找到当前账号绑定的手机。<Link href="/devices">配对或管理手机</Link></Typography.Paragraph>}
         </Form.Item>}
         {draft.channel === "email" && <Form.Item label="主题"><Input aria-label="邮件主题" value={subject} disabled={(!piece && !conversation) || busy || readOnly} maxLength={200} onChange={e => { dirty.current=true; edits.current.subject=e.target.value; setSubject(e.target.value); setIssues([]); }} /></Form.Item>}
-        {conversation && <Select<string> aria-label="常用短语" placeholder="插入常用短语" value={undefined} style={{width:170,marginBottom:8}} options={QUICK_REPLIES} disabled={busy || readOnly || !!body.trim()} onChange={value => {
+        {conversation && !calling && <Select<string> aria-label="常用短语" placeholder="插入常用短语" value={undefined} style={{width:170,marginBottom:8}} options={QUICK_REPLIES} disabled={busy || readOnly || !!body.trim()} onChange={value => {
           if(edits.current.body.trim()) return;
           dirty.current=true; edits.current.body=value; setBody(value); setIssues([]);
         }} />}
-        <Form.Item label="消息正文"><Input.TextArea aria-label="文案内容" value={body} rows={conversation ? 4 : 9} disabled={(!piece && !conversation) || busy || readOnly} placeholder={conversation ? "直接填写消息，或让 AI 根据当前会话起草" : "点击 AI 起草，根据门店和菜单资料生成消息后可直接修改"} onChange={e => { dirty.current=true; edits.current.body=e.target.value; setBody(e.target.value); setIssues([]); }} /></Form.Item>
+        <Form.Item label={calling ? "拨打话术" : "消息正文"}>
+          <Input.TextArea ref={script} aria-label={calling ? "拨打话术" : "文案内容"} value={body} rows={conversation ? 4 : 9}
+            disabled={(!piece && !conversation && !calling) || busy || readOnly}
+            placeholder={calling ? "写下开场白、来电目的和想询问的问题，或用 AI 起草话术" : conversation ? "直接填写消息，或让 AI 根据当前会话起草" : "点击 AI 起草，根据门店和菜单资料生成消息后可直接修改"}
+            onChange={e => {
+              dirty.current=true;
+              edits.current.body=e.target.value;
+              setBody(e.target.value);
+              setIssues(old => calling ? displayIssues(old, "phone").filter(x => x !== "请先填写拨打话术") : []);
+            }} />
+        </Form.Item>
       </Form>
-      <Collapse ghost size="small" style={{marginBottom:8}} items={[{key:"identity",label:"查看发件署名与官网",children:<><Typography.Paragraph style={{whiteSpace:"pre-wrap"}}>{sender || "尚未配置署名"}</Typography.Paragraph><Typography.Paragraph type="secondary">署名来自个人账号和公司资料，不由 AI 自动改名。个人职务留空会沿用公司默认职务。</Typography.Paragraph><Space><Link href="/account">修改我的署名</Link>{me?.role === "admin" && <Link href="/settings?section=profile">修改品牌与官网</Link>}</Space></>}]} />
-      <Space wrap style={{display:"flex",marginBottom:16}}><Button loading={busy && operation === "ai"} disabled={busy || readOnly || !sender.trim() || !optOut.trim()} onClick={() => act(() => generate(conversation ? "followup" : "initial"), "ai")}>{conversation ? "AI 起草跟进" : piece ? "AI 重新起草" : "AI 起草消息"}</Button>{conversation && <Select aria-label="AI 写作操作" placeholder="更多 AI 写作" value={undefined} disabled={busy || readOnly || !sender.trim() || !optOut.trim()} style={{width:160}} options={[{value:"initial",label:"AI 首次介绍"},{value:"reply",label:"AI 回复客户"},{value:"shorten",label:"AI 缩短草稿"}]} onChange={value => act(() => generate(value), "ai")} />}<Typography.Text type="secondary">{saving ? "正在保存…" : body !== (piece?.body_text || "") || subject !== (piece?.subject || "") ? "修改尚未保存" : piece ? "草稿已保存" : "生成后可直接编辑"}</Typography.Text>{(!sender.trim() || !optOut.trim()) && <Link href="/account">完善发件署名</Link>}</Space>
+      <Collapse ghost size="small" style={{marginBottom:8}} items={[{key:"identity",label:calling ? "查看我方身份与官网" : "查看发件署名与官网",children:<><Typography.Paragraph style={{whiteSpace:"pre-wrap"}}>{sender || "尚未配置署名"}</Typography.Paragraph><Typography.Paragraph type="secondary">署名来自个人账号和公司资料，不由 AI 自动改名。个人职务留空会沿用公司默认职务。</Typography.Paragraph><Space><Link href="/account">修改我的署名</Link>{me?.role === "admin" && <Link href="/settings?section=profile">修改品牌与官网</Link>}</Space></>}]} />
+      <Space wrap style={{display:"flex",marginBottom:16}}><Button loading={busy && operation === "ai"} disabled={busy || readOnly || !sender.trim() || !optOut.trim()} onClick={() => act(() => generate(conversation ? "followup" : "initial"), "ai")}>{calling ? "AI 起草话术" : conversation ? "AI 起草跟进" : piece ? "AI 重新起草" : "AI 起草消息"}</Button>{conversation && <Select aria-label="AI 写作操作" placeholder="更多 AI 写作" value={undefined} disabled={busy || readOnly || !sender.trim() || !optOut.trim()} style={{width:160}} options={[{value:"initial",label:"AI 首次介绍"},{value:"reply",label:"AI 回复客户"},{value:"shorten",label:"AI 缩短草稿"}]} onChange={value => act(() => generate(value), "ai")} />}<Typography.Text type="secondary">{saving ? "正在保存…" : body !== (piece?.body_text || "") || subject !== (piece?.subject || "") ? "修改尚未保存" : piece ? "草稿已保存" : calling ? "仅准备话术，不自动拨号" : "生成后可直接编辑"}</Typography.Text>{(!sender.trim() || !optOut.trim()) && <Link href="/account">完善发件署名</Link>}</Space>
       {issue && <Alert type="warning" showIcon message={issue.title} description={<>
-        {issue.action === "settings" ? <Link href="/settings?section=gmail">检查发件邮箱</Link> : issue.action === "contact" ? <Button onClick={() => setSection(["contact"])}>查找或添加联系方式</Button> : issue.action === "ownership" ? <Space wrap><Button loading={busy} disabled={busy || readOnly} onClick={() => act(async () => { await save(); if (contact) checked.current.add(contact.id); await api(`/api/leads/${draft.lead_id}/auto-admission?refresh=true`,{method:"POST"}); await refresh(); await inspect(); })}>AI 补查联系方式</Button>{contact && <ChannelConditions leadId={draft.lead_id} contactId={contact.id} contact={contact.contact_ref} busy={busy} buttonLabel="人工核对" onChanged={async () => { await refresh(); setIssues([]); }} />}</Space> : issue.action === "basis" && contact ? <ChannelConditions leadId={draft.lead_id} contactId={contact.id} contact={contact.contact_ref} busy={busy} buttonLabel="补充确认" onChanged={async () => { await refresh(); setIssues([]); }} /> : null}
-        <Collapse ghost size="small" items={[{key:"details",label:"查看检查详情",children:<ul>{issues.map(x => <li key={x}>{x}</li>)}</ul>}]} />
+        {issue.description && <div>{issue.description}</div>}
+        {recheckNote && issue.action === "basis" && <div>{recheckNote}</div>}
+        <Space wrap style={{marginTop:6}}>
+          {issue.action === "settings" && <Link href="/settings?section=gmail">检查发件邮箱</Link>}
+          {issue.action === "contact" && <Button onClick={() => setSection(["contact"])}>查找或添加联系方式</Button>}
+          {issue.action === "ownership" && <Button loading={busy} disabled={busy || readOnly} onClick={() => act(async () => {
+            await save();
+            await api(`/api/leads/${draft.lead_id}/auto-admission?refresh=true`,{method:"POST"});
+            await refresh();
+            await inspect();
+          })}>AI 补查联系方式</Button>}
+          {contact && (issue.action === "basis" || issue.action === "ownership") &&
+            <ChannelConditions leadId={draft.lead_id} contactId={contact.id} contact={contact.contact_ref} busy={busy || readOnly}
+              buttonLabel={calling ? "核对电话依据" : issue.action === "ownership" ? "人工核对" : "补充确认"} onChanged={afterReview} />}
+          {missingScript && issue.action !== "none" && <Button size="small" onClick={() => script.current?.focus()}>
+            {issue.action === "message" ? "填写话术" : "请先填写拨打话术"}
+          </Button>}
+        </Space>
+        {(details.length > 1 || details[0] !== issue.title) &&
+          <Collapse ghost size="small" items={[{key:"details",label:"查看检查详情",children:<ul>{details.map(x => <li key={x}>{x}</li>)}</ul>}]} />}
       </>} style={{marginBottom:12}} />}
-      <Space wrap style={{display:"flex",marginBottom:16}}><Button type="primary" aria-label={actionLabel} loading={busy && operation === "preview"} disabled={readOnly || busy} onClick={() => act(inspect, "preview")}>{busy && operation === "preview" ? "正在准备…" : actionLabel}</Button><Button disabled={busy || readOnly} onClick={() => act(() => patch({queued:!draft.queued}))}>{draft.queued ? "移出准备待办" : "稍后处理"}</Button>{draft.queued && <Link href={taskLink({lead:draft.lead_id,returnTo})}>查看待办</Link>}</Space>
+      <Space wrap style={{display:"flex",marginBottom:16}}><Button type="primary" aria-label={actionLabel} loading={busy && operation === "preview"} disabled={readOnly || busy} onClick={() => act(inspect, "preview")}>{rechecking ? "正在核验号码归属…" : busy && operation === "preview" ? "正在准备…" : actionLabel}</Button><Button disabled={busy || readOnly} onClick={() => act(() => patch({queued:!draft.queued}))}>{draft.queued ? "移出准备待办" : "稍后处理"}</Button>{draft.queued && <Link href={taskLink({lead:draft.lead_id,returnTo})}>查看待办</Link>}</Space>
       <Collapse size="small" activeKey={section} onChange={keys => setSection(typeof keys === "string" ? [keys] : keys)} items={[
         {key:"options",label:`更多选项 · ${draft.execution_mode === "gmail" ? "Gmail 接口" : draft.execution_mode === "social" ? "Meta API（已停用）" : draft.execution_mode === "mobile" ? mail ? "手机 Gmail" : "手机执行" : "人工联系"}`,children:<Space wrap>
           {!platform && <Select aria-label="执行方式" value={draft.execution_mode} options={modes} disabled={busy || readOnly} style={{width:200}} onChange={execution_mode => act(() => patch({execution_mode}))} />}
@@ -152,7 +223,7 @@ export default function MessageComposer({ draft, assignees, returnTo, sender, op
           <Select aria-label="历史消息" placeholder="选择历史消息" value={draft.content_id || undefined} style={{width:220}} options={draft.context.contents.map(c => ({value:c.id,label:`v${c.version} · ${c.subject || "消息"}`}))} onChange={content_id => act(() => patch({content_id}))} />
         </Space>},
         {key:"contact",label:"联系方式与检查详情",children:<>
-          {contact && <ChannelConditions leadId={draft.lead_id} contactId={contact.id} contact={contact.contact_ref} busy={busy} onChanged={async () => { await refresh(); setIssues([]); }} />}
+          {contact && <ChannelConditions leadId={draft.lead_id} contactId={contact.id} contact={contact.contact_ref} busy={busy || readOnly} onChanged={afterReview} />}
           {!lockedRecipient && <><Button disabled={busy || readOnly} onClick={() => act(async () => { await api(`/api/leads/${draft.lead_id}/contact-review`,{method:"POST"}); await refresh(); })}>查找联系方式</Button>
           <Form form={form} layout="vertical" onFinish={v => act(async () => { await api(`/api/leads/${draft.lead_id}/contacts`,json({items:[{channel:draft.channel,...v}]})); const d=await refresh(); const c=d.context.contacts.find(c => c.channel===d.channel && c.contact_ref?.toLowerCase()===v.contact_ref.trim().toLowerCase()); if(c) await patch({eligibility_id:c.id}); setSection([]); })}>
             <Form.Item name="contact_ref" label="联系值" rules={[{required:true}]}><Input /></Form.Item><Form.Item name="contact_source" label="来源"><Input /></Form.Item><Button htmlType="submit" disabled={busy || readOnly}>添加并选择</Button>
@@ -161,13 +232,13 @@ export default function MessageComposer({ draft, assignees, returnTo, sender, op
         ...(piece?.rationale ? [{key:"evidence",label:"AI 起草依据",children:<><p>{piece.rationale}</p>{piece.missing?.map(x => <p key={x}>{x}</p>)}</>}] : []),
       ]} />
     </>}
-    <Modal title="记录人工发送" open={recordSent} onCancel={() => {if(!busy) setRecordSent(false);}} okText="确认已实际发送" cancelText="还未发送" confirmLoading={busy} onOk={() => act(async () => { await api(`/api/tasks/${result!.task_id}/sent`,json({sent_at:sentAt.toISOString(),notes:"用户在触达编辑区确认已人工发送"})); setRecordSent(false); setManual(undefined); setResult({...result!,status:"sent_manual",message:"已记录人工发送，可在沟通记录查看回复与跟进"}); await onResultChange?.({...result!,status:"sent_manual",message:"已记录人工发送"}); })}>
-      {error && <Alert type="error" showIcon message={error} />}<p>确认你已向 {contact?.contact_ref} 实际发送了这条消息。</p><DatePicker aria-label="人工发送时间" showTime value={sentAt} allowClear={false} onChange={value => {if(value) setSentAt(value);}} />
+    <Modal title={calling ? "记录人工拨打" : "记录人工发送"} open={recordSent} onCancel={() => {if(!busy) setRecordSent(false);}} okText={calling ? "确认已完成通话" : "确认已实际发送"} cancelText={calling ? "取消" : "还未发送"} confirmLoading={busy} onOk={() => act(async () => { await api(`/api/tasks/${result!.task_id}/sent`,json({sent_at:sentAt.toISOString(),notes:calling ? "用户确认已完成通话" : "用户在触达编辑区确认已人工发送"})); setRecordSent(false); setManual(undefined); setResult({...result!,status:"sent_manual",message:calling ? "已记录通话，可在沟通记录中查看" : "已记录人工发送，可在沟通记录查看回复与跟进"}); await onResultChange?.({...result!,status:"sent_manual",message:calling ? "已记录通话" : "已记录人工发送"}); })}>
+      {error && <Alert type="error" showIcon message={error} />}<p>{calling ? `请确认已完成通话 ${contact?.contact_ref}。` : `确认你已向 ${contact?.contact_ref} 实际发送了这条消息。`}</p><DatePicker aria-label={calling ? "实际拨打时间" : "人工发送时间"} showTime value={sentAt} allowClear={false} onChange={value => {if(value) setSentAt(value);}} />
     </Modal>
     {draft.execution_mode === "mobile" && action === "public_comment" && <Alert showIcon type="warning" message="本次将发布公开作品留言" description="内容会对外显示；请核对正文。不会将私信失败自动改为留言。" />}
-    <Modal title={preview?.payload.mode === "mobile" ? mail ? "确认手机 Gmail 邮件" : "确认手机触达" : preview?.payload.mode === "manual" ? "确认联系内容" : "确认发送"} open={!!preview} width={720} onCancel={() => { if(!busy) setPreview(undefined); }} styles={{body:{maxHeight:"65vh",overflowY:"auto"}}} footer={<Button type="primary" disabled={!confirmed || busy} loading={busy} onClick={() => act(async () => { const r=await api<{task_id:string;status:string;message:string}>(`/api/communication/drafts/${draft.id}/confirm`,json({preview_hash:preview!.preview_hash,confirmed:true,...(preview!.payload.mobile_context ? {device_id:preview!.payload.mobile_context.device_id,action:preview!.payload.mobile_context.payload.action} : {})})); setResult(r); setPreview(undefined); await onResultChange?.(r); if(r.status === "manual") setManual(await api(`/api/communication/tasks/${r.task_id}/manual-open`,{method:"POST"})); })}>{preview?.payload.mode === "mobile" ? mail ? "确认并交给手机 Gmail" : "确认并交给手机" : preview?.payload.mode === "manual" ? "确认并准备联系" : "确认发送"}</Button>}>
+    <Modal title={calling ? "确认拨打准备" : preview?.payload.mode === "mobile" ? mail ? "确认手机 Gmail 邮件" : "确认手机触达" : preview?.payload.mode === "manual" ? "确认联系内容" : "确认发送"} open={!!preview} width={720} onCancel={() => { if(!busy) setPreview(undefined); }} styles={{body:{maxHeight:"65vh",overflowY:"auto"}}} footer={<Button type="primary" disabled={!confirmed || busy} loading={busy} onClick={() => act(async () => { const r=await api<{task_id:string;status:string;message:string}>(`/api/communication/drafts/${draft.id}/confirm`,json({preview_hash:preview!.preview_hash,confirmed:true,...(preview!.payload.mobile_context ? {device_id:preview!.payload.mobile_context.device_id,action:preview!.payload.mobile_context.payload.action} : {})})); setResult(r); setPreview(undefined); await onResultChange?.(r); if(r.status === "manual") setManual(await api(`/api/communication/tasks/${r.task_id}/manual-open`,{method:"POST"})); })}>{calling ? "确认并准备拨打" : preview?.payload.mode === "mobile" ? mail ? "确认并交给手机 Gmail" : "确认并交给手机" : preview?.payload.mode === "manual" ? "确认并准备联系" : "确认发送"}</Button>}>
       {error && <Alert type="error" showIcon message={error} style={{marginBottom:12}} />}
-      {preview && <>{preview.payload.mobile_context?.payload.action === "send_email" && <Alert type="info" showIcon message="本人的手机 Gmail 将执行发送。请在已发送和发件箱核对结果，回复请在客户沟通中记录。" style={{marginBottom:12}} />}{preview.payload.mobile_context?.payload.action === "public_comment" && <Alert type="warning" showIcon message="本次发布公开作品留言，内容会对外显示" style={{marginBottom:12}} />}<Typography.Paragraph>发件账号：{preview.payload.mobile_context?.payload.sender || preview.payload.from || "人工联系"}</Typography.Paragraph>{preview.payload.mobile_context && <Typography.Paragraph>执行手机：{preview.payload.mobile_context.device_label} · {MOBILE_ACTIONS[platform || ""]?.find(a => a.value === preview.payload.mobile_context?.payload.action)?.label}</Typography.Paragraph>}<Typography.Paragraph strong>收件人：{preview.payload.to}</Typography.Paragraph>{preview.payload.subject && <Typography.Paragraph strong>主题：{preview.payload.subject}</Typography.Paragraph>}<Typography.Paragraph style={{whiteSpace:"pre-wrap"}}>{preview.payload.body}</Typography.Paragraph><Checkbox checked={confirmed} onChange={e => setConfirmed(e.target.checked)}>我已核对收件人和完整内容，确认{preview.payload.mode === "manual" ? "用于本次联系" : "发送"}</Checkbox></>}
+      {preview && <>{preview.payload.mobile_context?.payload.action === "send_email" && <Alert type="info" showIcon message="本人的手机 Gmail 将执行发送。请在已发送和发件箱核对结果，回复请在客户沟通中记录。" style={{marginBottom:12}} />}{preview.payload.mobile_context?.payload.action === "public_comment" && <Alert type="warning" showIcon message="本次发布公开作品留言，内容会对外显示" style={{marginBottom:12}} />}{calling ? <Typography.Paragraph>确认后可手动打开拨号器，系统不会自动拨打。</Typography.Paragraph> : <Typography.Paragraph>发件账号：{preview.payload.mobile_context?.payload.sender || preview.payload.from || "人工联系"}</Typography.Paragraph>}{preview.payload.mobile_context && <Typography.Paragraph>执行手机：{preview.payload.mobile_context.device_label} · {MOBILE_ACTIONS[platform || ""]?.find(a => a.value === preview.payload.mobile_context?.payload.action)?.label}</Typography.Paragraph>}<Typography.Paragraph strong>{calling ? "拨打号码" : "收件人"}：{preview.payload.to}</Typography.Paragraph>{preview.payload.subject && <Typography.Paragraph strong>主题：{preview.payload.subject}</Typography.Paragraph>}<Typography.Paragraph style={{whiteSpace:"pre-wrap"}}>{preview.payload.body}</Typography.Paragraph><Checkbox checked={confirmed} onChange={e => setConfirmed(e.target.checked)}>{calling ? "我已核对电话号码和拨打话术" : <>我已核对收件人和完整内容，确认{preview.payload.mode === "manual" ? "用于本次联系" : "发送"}</>}</Checkbox></>}
     </Modal>
   </Card>;
 }

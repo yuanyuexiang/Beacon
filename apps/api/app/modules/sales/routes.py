@@ -280,10 +280,18 @@ def review_contacts(
 
 @router.post("/leads/{lead_id}/auto-admission")
 def auto_admission(
-    lead_id: uuid.UUID, refresh: bool = True, db: Session = Depends(get_db), op: Operator = Depends(current_operator)
+    lead_id: uuid.UUID,
+    refresh: bool = True,
+    db: Session = Depends(get_db),
+    op: Operator = Depends(current_operator),
+    contact_id: uuid.UUID | None = None,
 ) -> dict:
     try:
-        if refresh:
+        if contact_id is not None:
+            if not refresh:
+                raise HTTPException(422, "指定联系方式时需要重新核验")
+            result = contacts.recheck_number(db, _lead(db, lead_id), contact_id)
+        elif refresh:
             result = contacts.review_contacts(db, _lead(db, lead_id))
         else:
             from app.modules.sales import admission
@@ -291,7 +299,10 @@ def auto_admission(
             result = {"admission": admission.apply(db, _lead(db, lead_id)), "ai": None}
     except ValueError as exc:
         raise HTTPException(409, str(exc)) from exc
-    audit.record(db, op, "run_auto_admission", "lead", lead_id, after=result.get("admission"))
+    summary_data = result.get("admission")
+    if contact_id is not None:
+        summary_data = {**(summary_data or {}), "contact_id": str(contact_id), "status": result["ai"]["status"]}
+    audit.record(db, op, "run_auto_admission", "lead", lead_id, after=summary_data)
     db.commit()
     return {"summary": result.get("admission"), "ai": result["ai"]}
 
@@ -595,8 +606,11 @@ def review_conditions(
         valid, why = content_service.source_still_valid(db, piece)
         if not valid:
             raise HTTPException(422, "回复来源已变化：" + (why or "请重新起草"))
-        if (piece.spec or {}).get("channel") and (piece.spec or {})["channel"] != row.channel.value:
+        spec = piece.spec or {}
+        if spec.get("channel") and spec["channel"] != row.channel.value:
             raise HTTPException(422, "回复消息渠道不匹配")
+        if spec.get("recipient_id") and spec["recipient_id"] != str(row.id):
+            raise HTTPException(422, "回复内容属于其他联系方式，请重新选择")
         record["content_hash"] = piece.content_hash
     errors = channel_conditions.missing(row.channel.value, record)
     if body.decision == "allowed":

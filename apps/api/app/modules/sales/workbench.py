@@ -241,6 +241,8 @@ def context(db: Session, lead: Lead, selected_content: uuid.UUID | None = None) 
                 "id": str(p.id),
                 "version": p.version,
                 "body_text": p.body_text,
+                "channel": (p.spec or {}).get("channel"),
+                "recipient_id": (p.spec or {}).get("recipient_id"),
                 "mode": (p.spec or {}).get("mode", "menu_analysis"),
                 "subject": (p.spec or {}).get("subject", ""),
                 "rationale": (p.spec or {}).get("rationale"),
@@ -258,6 +260,51 @@ def context(db: Session, lead: Lead, selected_content: uuid.UUID | None = None) 
         "tasks": [task_public(t) for t in tasks_for(db, lead.id)],
         "progress": progress(db, [lead.id])[lead.id],
     }
+
+
+def _review_issues(
+    db: Session, elig: ChannelEligibility, piece: ContentPiece | None, *, relaxed_recipient: bool
+) -> list[str]:
+    from app.modules.sales import admission
+
+    phone = elig.channel == Channel.phone
+    gaps: list[str] = []
+    if not relaxed_recipient and channel_conditions.requires_record(elig.channel.value, elig.conditions):
+        gaps = channel_conditions.missing(elig.channel.value, elig.conditions)
+        if phone and not elig.conditions:
+            gaps = ["尚未记录本渠道的联系依据，请分别记录 TPS 和 CTPS 的筛查结果，或针对本方的有效来电同意"]
+        if piece:
+            gaps.extend(channel_conditions.content_missing(elig.conditions, str(piece.id), piece.content_hash))
+
+    issues = []
+    if elig.eligibility != Eligibility.allowed and (not relaxed_recipient or elig.eligibility == Eligibility.blocked):
+        lead = db.get(Lead, elig.lead_id)
+        auto = (admission.public(db, lead, elig) if lead else None) or {}
+        reason = auto.get("reason")
+        if phone:
+            # 人工条件已列出缺项时，不重复提示运行 AI。过期和归属等独立核验原因仍需展示。
+            if not auto.get("needs_refresh") and (
+                auto.get("method") == "manual" or reason == admission.PHONE_SCREENING
+            ):
+                reason = None
+            if elig.eligibility == Eligibility.blocked:
+                issues.append("该电话号码已禁止联系")
+            if reason:
+                issues.append(reason)
+            elif not gaps and not issues:
+                issues.append("电话渠道准入尚未允许，请核对并确认本次联系依据")
+        else:
+            issues.append(reason or "渠道准入尚未允许，请运行 AI 自动准入或补充证据")
+    issues.extend(gaps)
+    # 自动审核和人工依据都可写入复核期限。保留具体过期原因，只有独立到期时才补通用提示。
+    explained = phone and (
+        admission.EXPIRED_EVIDENCE in issues
+        or admission.EXPIRED_REVIEW in issues
+        or any(gap.endswith("日期无效或已过期") for gap in gaps)
+    )
+    if not relaxed_recipient and elig.review_due_at and elig.review_due_at < service.now() and not explained:
+        issues.append("渠道准入复核已到期")
+    return issues
 
 
 def assess(
@@ -290,30 +337,21 @@ def assess(
             blockers.append(issue)
         if elig.lead_id != draft.lead_id or elig.channel.value != draft.channel:
             blockers.append("联系方式与客户或渠道不一致")
-        if elig.eligibility != Eligibility.allowed and (
-            not relaxed_recipient or elig.eligibility == Eligibility.blocked
-        ):
-            from app.modules.sales import admission
-
-            lead = db.get(Lead, draft.lead_id)
-            auto = admission.public(db, lead, elig) if lead else None
-            blockers.append((auto or {}).get("reason") or "渠道准入尚未允许，请运行 AI 自动准入或补充证据")
-        if not relaxed_recipient and channel_conditions.requires_record(elig.channel.value, elig.conditions):
-            blockers.extend(channel_conditions.missing(elig.channel.value, elig.conditions))
-            if piece:
-                blockers.extend(channel_conditions.content_missing(elig.conditions, str(piece.id), piece.content_hash))
+        blockers.extend(_review_issues(db, elig, piece, relaxed_recipient=relaxed_recipient))
         if elig.contact_usable == ContactUsable.invalid:
             blockers.append("联系方式无效")
-        if not relaxed_recipient and elig.review_due_at and elig.review_due_at < service.now():
-            blockers.append("渠道准入复核已到期")
         if (
             not issue
             and draft.execution_mode in {"manual", "mobile"}
             and not manual_target(draft.channel, elig.contact_ref)
         ):
             blockers.append("缺少有效邮箱、电话或该平台的 HTTPS 主页链接")
+    needs_script = draft.channel == "phone" and (not piece or not (piece.body_text or "").strip())
+    if needs_script:
+        blockers.append("请先填写拨打话术")
     if not piece:
-        blockers.append("尚未确认触达消息")
+        if not needs_script:
+            blockers.append("尚未确认触达消息")
     elif piece.lead_id != draft.lead_id or piece.kind != ContentKind.message_short:
         blockers.append("文案与客户不一致或不是短文案")
     else:
@@ -324,7 +362,7 @@ def assess(
             if require_approval
             else content_service.source_still_valid(db, piece)
         )
-        if not valid:
+        if not valid and not (needs_script and why == "文案不能为空"):
             blockers.append("文案审批无效：" + (why or "待审批"))
     if (
         elig

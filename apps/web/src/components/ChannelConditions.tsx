@@ -1,51 +1,233 @@
 "use client";
-import { Alert, Checkbox, DatePicker, Form, Input, Modal, Select, Space, Typography } from "antd";
-import dayjs, { Dayjs } from "dayjs";
-import { useState } from "react";
+
+import { Alert, Checkbox, DatePicker, Form, Input, Modal, Radio, Select, Space, Typography } from "antd";
+import dayjs from "dayjs";
+import { useEffect, useState } from "react";
 import Button from "@/components/AccessButton";
 import { api, json } from "@/lib/api";
-type Evidence = { key: string; source: string; detail: string; checked_at: string; expires_at: string; result: string };
-type Conditions = { reply_requirements: { key: string; label: string; hint: string }[]; requirements: { key: string; label: string; hint: string }[]; record?: {purpose?: string; content_id?: string; decision: string; note: string; evidence: Evidence[]}; missing: string[]; execution: string; legacy: boolean };
-export default function ChannelConditions({ leadId, contactId, contact, busy, onChanged, buttonLabel = "联系条件" }: { leadId: string; contactId: string; contact?: string | null; busy?: boolean; buttonLabel?: string; onChanged: () => Promise<void> }) {
-  const [open, setOpen] = useState(false), [loading, setLoading] = useState(false), [saving, setSaving] = useState(false);
-  const [researching, setResearching] = useState(false);
-  const [data, setData] = useState<Conditions>(), [error, setError] = useState<string>(), [confirmed, setConfirmed] = useState(false);
-  const [form] = Form.useForm();
+import {
+  type Conditions, type EvidenceInput, type Requirement, type ReviewInput,
+  evidenceDateIssue, restoreReview, reviewPayload, screening, screeningDeadline,
+} from "@/lib/channel-conditions";
+import type { LeadContext } from "@/lib/communication";
+
+type Props = {
+  leadId: string;
+  contactId: string;
+  contact?: string | null;
+  busy?: boolean;
+  buttonLabel?: string;
+  onChanged: () => Promise<void>;
+};
+
+const dateFormat = "YYYY-MM-DD HH:mm:ss";
+const gap = { marginBottom: 12 };
+
+function EvidenceFields({ requirement, required }: { requirement: Requirement; required: boolean }) {
+  const { key, label, hint } = requirement;
+  const form = Form.useFormInstance<ReviewInput>();
+  const entry: EvidenceInput | undefined = Form.useWatch(["evidence", key], form);
+  const deadline = screeningDeadline(entry);
+  const warning = evidenceDateIssue(entry);
+  const name = (field: keyof EvidenceInput) => ["evidence", key, field];
+  const isScreening = screening(key);
+  return <section aria-label={label} style={{ padding: 14, border: "1px solid #e6e6e6", borderRadius: 8, ...gap }}>
+    <Typography.Text strong>{label}</Typography.Text>
+    <Typography.Paragraph type="secondary">{hint}</Typography.Paragraph>
+    {isScreening && <Form.Item name={name("result")} label="筛查结果"
+      rules={required ? [{ required: true, message: "请选择实际核对结果" }] : []}>
+      <Select allowClear placeholder="请根据实际记录选择" options={[
+        { value: "clear", label: "查询未登记（系统有效期最长 28 天）" },
+        { value: "specific_consent", label: "已有针对本方的有效来电同意" },
+      ]} />
+    </Form.Item>}
+    <Form.Item name={name("source")} label="证据来源／记录编号"
+      rules={required ? [{ required: true, min: 3, transform: v => v?.trim(), message: "请填写至少 3 个字符的来源或编号" }] : []}>
+      <Input maxLength={500} placeholder={isScreening ? "填写筛查报告或客户同意记录的来源与编号" : "来源页面或客户授权记录编号"} />
+    </Form.Item>
+    <Form.Item name={name("detail")} label="原文及核对结果"
+      rules={required ? [{ required: true, min: 10, transform: v => v?.trim(), message: "请填写至少 10 个字符的核对记录" }] : []}>
+      <Input.TextArea rows={2} maxLength={2500} placeholder={isScreening
+        ? entry?.result === "specific_consent" ? "记录谁在何时允许本方拨打哪个号码，以及所同意的用途" : "记录实际查询的号码、日期和结果"
+        : "引用原文，说明本次联系适用的范围"} />
+    </Form.Item>
+    <Space wrap align="start">
+      <Form.Item name={name("checked_at")} label="实际核对时间" style={{ marginBottom: 4 }}
+        rules={required ? [{ required: true, message: "请选择实际核对时间" }] : []}>
+        <DatePicker showTime />
+      </Form.Item>
+      <Form.Item name={name("expires_at")} label="下次复核／依据到期" style={{ marginBottom: 4 }}
+        help={warning} validateStatus={warning ? required ? "error" : "warning" : undefined}
+        dependencies={[name("checked_at"), name("result")]}
+        rules={required ? [
+          { required: true, message: "请选择复核或到期时间" },
+          { validator: async () => {
+            const issue = evidenceDateIssue(form.getFieldValue(["evidence", key]));
+            if (issue) throw new Error(issue);
+          } },
+        ] : []}>
+        <DatePicker showTime />
+      </Form.Item>
+    </Space>
+    {deadline && <div><Typography.Text type="secondary">本次筛查最晚有效至 {deadline.format(dateFormat)}</Typography.Text></div>}
+  </section>;
+}
+
+export default function ChannelConditions(props: Props) {
+  const [open, setOpen] = useState(false);
+  return <>
+    <Button size="small" type="link" disabled={props.busy} onClick={() => setOpen(true)}>{props.buttonLabel || "联系条件"}</Button>
+    {open && <ReviewModal key={props.leadId + ":" + props.contactId} {...props} close={() => setOpen(false)} />}
+  </>;
+}
+
+function ReviewModal({ leadId, contactId, contact, onChanged, close }: Props & { close: () => void }) {
+  const [form] = Form.useForm<ReviewInput>();
+  const [modal, modalContext] = Modal.useModal();
+  const [loading, setLoading] = useState(true), [saving, setSaving] = useState(false);
+  const [researching, setResearching] = useState(false), [dirty, setDirty] = useState(false);
+  const [data, setData] = useState<Conditions>(), [error, setError] = useState<string>();
+  const [confirmed, setConfirmed] = useState(false);
+  const [openedAt] = useState(Date.now);
+  const [context, setContext] = useState<LeadContext>();
   const decision = Form.useWatch("decision", form);
   const purpose = Form.useWatch("purpose", form) || "business_marketing";
-  const [messages, setMessages] = useState<{id:string; subject?:string; approved:boolean; version:number}[]>([]);
-  const requirements = purpose === "requested_reply" ? data?.reply_requirements : data?.requirements;
-  const load = async () => { setOpen(true); setLoading(true); setData(undefined); setError(undefined); setConfirmed(false); form.resetFields(); try {
-    const next = await api<Conditions>(`/api/leads/${leadId}/contacts/${contactId}/conditions`); setData(next);
-    const context = await api<{contents: {id:string; subject?:string; approved:boolean; version:number}[]}>(`/api/communication/leads/${leadId}`); setMessages(context.contents);
-    form.setFieldsValue({ purpose: next.record?.purpose || "business_marketing", content_id: next.record?.content_id, decision: next.record?.decision || "unknown", note: next.record?.note || "", evidence: (next.record?.purpose === "requested_reply" ? next.reply_requirements : next.requirements).map(r => { const e = next.record?.evidence.find(e => e.key === r.key); return { ...e, key: r.key, checked_at: e?.checked_at ? dayjs(e.checked_at) : undefined, expires_at: e?.expires_at ? dayjs(e.expires_at) : undefined }; }) });
-  } catch(e) { setError((e as Error).message); } finally { setLoading(false); } };
-  return <><Button size="small" type="link" disabled={busy} onClick={load}>{buttonLabel}</Button>
-    <Modal title="核对本次业务联系条件" open={open} onCancel={() => { if (!saving && !loading && !researching) setOpen(false); }} onOk={() => form.submit()} okText="保存核对结果" confirmLoading={saving} okButtonProps={{disabled: loading || researching || !data || (decision === "allowed" && !confirmed)}} width={680} style={{top:24}} styles={{body:{maxHeight:"calc(100vh - 180px)",overflowY:"auto",paddingRight:8}}}>
-      <Typography.Paragraph strong>{contact}</Typography.Paragraph>
-      <Alert type="info" showIcon message="这里只记录实际依据，不发送消息，也不会授予平台 API 权限。" description={data?.execution} style={{marginBottom:16}} />
-      {data?.legacy && <Typography.Paragraph type="secondary">旧审核记录保留。本表保存后按本渠道依据及到期时间复核；没有依据可保存为待补充。</Typography.Paragraph>}
-      <Button loading={researching} disabled={loading || saving || researching} onClick={async () => { setResearching(true); setError(undefined); try { await api(`/api/leads/${leadId}/auto-admission`, {method:"POST"}); await onChanged(); const next = await api<Conditions>(`/api/leads/${leadId}/contacts/${contactId}/conditions`); setData(next); } catch(e) { setError((e as Error).message); } finally { setResearching(false); } }} style={{marginBottom:12}}>AI 补查归属与依据</Button>
-      <Typography.Paragraph type="secondary">AI 查找官网事实，不会推断客户同意、TPS 筛查结果或平台权限。表单中未保存的内容会保留。</Typography.Paragraph>
-      {error && <Alert type="error" message={error} />}
-      <Form form={form} layout="vertical" disabled={loading || saving || researching} onFinish={async values => { setSaving(true); setError(undefined); try {
-        await api(`/api/leads/${leadId}/contacts/${contactId}/conditions`, json({ purpose: values.purpose, content_id: values.purpose === "requested_reply" ? values.content_id : null, decision: values.decision, note: values.note, confirmed, evidence: (values.evidence || []).map((e: Evidence, i: number) => ({...e, key: requirements?.[i]?.key})).filter((e: Evidence) => e.source || e.detail).map((e: Omit<Evidence, "checked_at" | "expires_at"> & {checked_at?: Dayjs; expires_at?: Dayjs}) => ({ ...e, result: e.result || "verified", checked_at: e.checked_at?.toISOString(), expires_at: e.expires_at?.toISOString() })) }));
-        await onChanged(); setOpen(false);
-      } catch(e) { setError((e as Error).message); } finally { setSaving(false); } }}>
-        <Form.Item name="purpose" label="本次动作"><Select onChange={() => { form.setFieldsValue({evidence: [], decision:"unknown"}); setConfirmed(false); }} options={[{value:"business_marketing",label:"主动业务联系／营销跟进"},{value:"requested_reply",label:"回复客户明确提出的请求"}]} /></Form.Item>
-        {purpose === "requested_reply" && <Form.Item name="content_id" label="仅适用于这份回复" rules={decision === "allowed" ? [{required:true}] : []}><Select options={messages.map(m => ({value:m.id,label:`v${m.version} · ${m.subject || "回复消息"}`}))} /></Form.Item>}
-        <Form.Item name="decision" label="本次联系条件" rules={[{required:true}]}><Select options={[{value:"unknown",label:"待补充依据"},{value:"allowed",label:"依据已核对"},{value:"blocked",label:"不应联系"}]} /></Form.Item>
-        {requirements?.map((r,i) => <div key={r.key} style={{padding:12, border:"1px solid #eee",borderRadius:8,marginBottom:12}}>
-          <Typography.Text strong>{r.label}</Typography.Text><Typography.Paragraph type="secondary">{r.hint}</Typography.Paragraph>
-          <Form.Item name={["evidence",i,"key"]} initialValue={r.key} hidden><Input /></Form.Item>
-          <Form.Item name={["evidence",i,"source"]} label="证据来源／记录编号" rules={decision === "allowed" ? [{required:true,min:3}] : []}><Input placeholder="来源页面、客户授权记录或筛查记录编号" /></Form.Item>
-          <Form.Item name={["evidence",i,"detail"]} label="原文及核对结果" rules={decision === "allowed" ? [{required:true,min:10}] : []}><Input.TextArea rows={3} /></Form.Item>
-          {["tps","ctps"].includes(r.key) && <Form.Item name={["evidence",i,"result"]} label="筛查结果" rules={decision === "allowed" ? [{required:true}] : []}><Select options={[{value:"clear",label:"查询未登记（系统有效期最长 28 天）"},{value:"specific_consent",label:"已有针对本方的有效来电同意"}]} /></Form.Item>}
-          <Space wrap><Form.Item name={["evidence",i,"checked_at"]} label="实际核对时间" rules={decision === "allowed" ? [{required:true}] : []}><DatePicker showTime /></Form.Item><Form.Item name={["evidence",i,"expires_at"]} label="下次复核／依据到期" rules={decision === "allowed" ? [{required:true}] : []}><DatePicker showTime /></Form.Item></Space>
-        </div>)}
-        <Form.Item name="note" label="本次联系目的与审核说明" rules={[{required:true,min:5}]}><Input.TextArea rows={2} placeholder="说明本次业务联系目的；普通回复或同意不自动覆盖其他营销用途" /></Form.Item>
-        {decision === "allowed" && <Checkbox checked={confirmed} onChange={e => setConfirmed(e.target.checked)}>我已核对上述真实依据及适用范围</Checkbox>}
-      </Form>
-    </Modal>
-  </>;
+  const contentId = Form.useWatch("content_id", form);
+  const reply = purpose === "requested_reply";
+  const allowed = decision === "allowed";
+  const phone = data?.requirements.some(r => screening(r.key));
+  const requirements = (reply ? data?.reply_requirements : data?.requirements) || [];
+  const current = context?.contacts?.find(c => c.id === contactId);
+  const due = current?.review_due_at && dayjs(current.review_due_at);
+  const expired = due && due.valueOf() <= openedAt;
+  const messages = (context?.contents || []).filter(message =>
+    (!message.channel || message.channel === current?.channel) && (!message.recipient_id || message.recipient_id === contactId)
+  );
+  const selected = messages.find(m => m.id === contentId);
+  const locked = loading || saving || researching;
+  const endpoint = `/api/leads/${leadId}/contacts/${contactId}/conditions`;
+
+  useEffect(() => {
+    const controller = new AbortController();
+    const { signal } = controller;
+    Promise.all([
+      api<Conditions>(endpoint, { signal }),
+      api<LeadContext>(`/api/communication/leads/${leadId}`, { signal }),
+    ]).then(([conditions, lead]) => {
+      if (signal.aborted) return;
+      setData(conditions);
+      setContext(lead);
+      form.setFieldsValue(restoreReview(conditions.record));
+    }).catch(e => { if (!signal.aborted) setError(e.message); })
+      .finally(() => { if (!signal.aborted) setLoading(false); });
+    return () => controller.abort();
+  }, [endpoint, leadId, form]);
+
+  useEffect(() => {
+    if (!dirty) return;
+    const guard = (e: BeforeUnloadEvent) => { e.preventDefault(); e.returnValue = ""; };
+    window.addEventListener("beforeunload", guard);
+    return () => window.removeEventListener("beforeunload", guard);
+  }, [dirty]);
+
+  const cancel = () => {
+    if (saving || researching) return;
+    if (!dirty) return close();
+    modal.confirm({
+      title: "放弃未保存的核对内容？",
+      content: "关闭后，本次填写的联系依据和审核说明都会丢失。",
+      okText: "放弃修改", cancelText: "继续填写", okButtonProps: { danger: true }, onOk: close,
+    });
+  };
+
+  const research = async () => {
+    if (dirty || locked) return;
+    setResearching(true);
+    setError(undefined);
+    try {
+      await api(`/api/leads/${leadId}/auto-admission`, { method: "POST" });
+      setData(await api<Conditions>(endpoint));
+      await onChanged();
+    } catch (e) { setError((e as Error).message); }
+    finally { setResearching(false); }
+  };
+
+  const save = async (values: ReviewInput) => {
+    if (locked || !data || (values.decision === "allowed" && !confirmed)) return;
+    setSaving(true);
+    setError(undefined);
+    try {
+      await api(endpoint, json(reviewPayload(values, requirements, confirmed)));
+      setDirty(false);
+      setConfirmed(false);
+      await onChanged();
+      close();
+    } catch (e) { setError((e as Error).message); }
+    finally { setSaving(false); }
+  };
+
+  return <Modal title="核对本次业务联系条件" open onCancel={cancel} onOk={() => form.submit()}
+    okText="保存核对结果" confirmLoading={saving} okButtonProps={{ disabled: locked || !data || (allowed && !confirmed) }}
+    width={680} style={{ top: 24 }} styles={{ body: { maxHeight: "calc(100vh - 180px)", overflowY: "auto", paddingRight: 8 } }}>
+    {modalContext}
+    {loading && <Typography.Paragraph>正在读取联系依据…</Typography.Paragraph>}
+    {error && <Alert showIcon type="error" message={error} style={gap} />}
+    <Form form={form} layout="vertical" style={{ display: data ? "block" : "none" }} disabled={locked}
+      scrollToFirstError onFinish={save} onValuesChange={changed => {
+        setDirty(true);
+        setConfirmed(false);
+        setError(undefined);
+        if ("purpose" in changed) form.setFieldValue("decision", "unknown");
+      }}>
+      {phone ? <>
+        <Typography.Paragraph strong>核对电话联系依据 · {contact}</Typography.Paragraph>
+        <Alert type={expired ? "warning" : "info"} showIcon style={gap}
+          message={due ? `${expired ? "上次复核已到期" : "下次复核时间"} · ${due.format(dateFormat)}` : "请根据本次拨打目的填写实际依据"}
+          description="工作台不会代查 TPS 或 CTPS，也不会拨号。依据不全时可保存为「待补充依据」。" />
+      </> : <>
+        <Typography.Paragraph strong>{contact}</Typography.Paragraph>
+        <Alert type="info" showIcon message="这里只记录实际依据，不发送消息，也不会授予平台 API 权限。" description={data?.execution} style={gap} />
+        {data?.legacy && <Typography.Paragraph type="secondary">旧审核记录保留。本表保存后按本渠道依据及到期时间复核。没有依据可保存为待补充。</Typography.Paragraph>}
+        <Button loading={researching} disabled={dirty || locked} onClick={research} style={gap}>AI 补查归属与依据</Button>
+        <Typography.Paragraph type="secondary">{dirty ? "有未保存的修改，请先保存再补查。" : "AI 查找官网事实，不会推断客户同意、TPS 筛查结果或平台权限。"}</Typography.Paragraph>
+      </>}
+      <Form.Item name="purpose" label={phone ? "拨打目的" : "本次动作"} style={gap}>
+        {phone ? <Radio.Group options={[
+          { value: "business_marketing", label: "主动营销电话" },
+          { value: "requested_reply", label: "客户明确要求回电" },
+        ]} /> : <Select options={[
+          { value: "business_marketing", label: "主动业务联系／营销跟进" },
+          { value: "requested_reply", label: "回复客户明确提出的请求" },
+        ]} />}
+      </Form.Item>
+      {phone && <Typography.Paragraph type="secondary">{reply
+        ? "仅在客户明确要求回电时使用。请引用客户原话、时间和来源，并选择这次回复的具体话术。内容修改后需重新核对。"
+        : "分别填写 TPS 和 CTPS 的核对记录。查询未登记的结果最长有效 28 天。若号码已登记，需有客户针对本方的有效来电同意。"
+      }</Typography.Paragraph>}
+      {reply && <Form.Item name="content_id" label="仅适用于这份回复" rules={allowed ? [
+        { required: true, message: "请选择本次回复的内容" },
+        { validator: async (_, value) => {
+          if (value && !messages.some(m => m.id === value)) throw new Error("请重新选择可核对的回复内容");
+        } },
+      ] : []} extra={selected?.body_text || (!messages.length ? "暂无回复内容，请先起草并保存。" : undefined)}>
+        <Select placeholder="请选择本次回复" options={messages.map(m => ({ value: m.id, label: `v${m.version} · ${m.subject || m.body_text?.slice(0, 64) || "回复消息"}` }))} />
+      </Form.Item>}
+      <Form.Item name="decision" label="本次联系条件" rules={[{ required: true }]}>
+        <Select options={[
+          { value: "unknown", label: "待补充依据" },
+          { value: "allowed", label: "依据已核对" },
+          { value: "blocked", label: "不应联系" },
+        ]} />
+      </Form.Item>
+      {requirements.map(r => <EvidenceFields key={r.key} requirement={r} required={allowed} />)}
+      <Form.Item name={["notes", purpose]} label="本次联系目的与审核说明"
+        rules={[{ required: true, min: 5, transform: v => v?.trim(), message: "请填写至少 5 个字符的审核说明" }]}>
+        <Input.TextArea rows={2} maxLength={1500} placeholder="说明本次联系目的、审核结果及适用范围" />
+      </Form.Item>
+      {allowed && <Checkbox checked={confirmed} onChange={e => { setConfirmed(e.target.checked); setDirty(true); }}>
+        我已核对上述真实依据及适用范围
+      </Checkbox>}
+      {dirty && <div><Typography.Text type="secondary">有未保存的修改。保存时只提交当前用途的依据和说明。</Typography.Text></div>}
+    </Form>
+  </Modal>;
 }

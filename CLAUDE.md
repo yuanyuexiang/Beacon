@@ -117,3 +117,5 @@ actionlint .github/workflows/ci-cd.yml
 成本分 setup/processing/outreach，人工与工具同质量对照。真实联系须具备经营身份、预算、审核负责人、销售负责人、逐条渠道准入与明确执行安排。
 
 2026-12-29 社媒联系方式：从独立官网提取社媒主页，直接提供的社媒地址只识别账号，不抓平台正文。平台功能页从当前列表和触达目标中排除，原记录和沟通历史保留。专项 `cd apps/api && uv run pytest tests/test_social_profiles.py tests/test_social_intake.py tests/test_social_counts.py tests/test_social_visibility.py -q`，使用本地样例与隔离测试库。无迁移，无需重装手机助手。见 [操作手册](docs/操作手册.md)。
+
+2026-12-30 电话拨打准备与联系依据。先更新后端再更新网页，无迁移，无需重装手机助手。后端专项 `cd apps/api && uv run pytest tests/test_phone_preparation.py tests/test_channel_conditions.py tests/test_sendflow.py tests/test_review_fixes.py -q`，前端 `pnpm --filter beacon-web test tests/sendflow.test.ts tests/channel-conditions.test.ts`。本机网页 3000 端口，运行 `uv run --project apps/api --extra maps-worker python scripts/verify_phone_preparation_ui.py` 和 `uv run --project apps/api --extra maps-worker python scripts/verify_channel_conditions_ui.py`，全部接口模拟，不拨号、不发送。见[电话拨打准备](docs/操作手册.md#电话拨打准备)。

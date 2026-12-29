@@ -379,3 +379,71 @@ def collect(db: Session, lead: Lead, website_scan: dict[str, Any] | None = None)
     }
     lead.raw = {**(lead.raw or {}), "contacts_scan": scan}
     return scan
+
+
+def recheck_number(db: Session, lead: Lead, contact_id: uuid.UUID) -> dict:
+    """显式预览发现旧自动证据到期后，只更新指定号码的归属。筛查、同意仍由人工记录。"""
+    from app.integrations import ai_runtime
+    from app.modules.leads import policy, website_review
+    from app.modules.leads.google_places import _lead
+    from app.modules.sales import admission, channel_conditions
+
+    def pending(reason: str) -> dict:
+        return {"ai": {"status": "needs_review", "reason": reason}, "admission": None}
+
+    def eligible(row: ChannelEligibility) -> bool:
+        return (
+            row.channel in channel_conditions.STRICT_CHANNELS
+            and bool(row.contact_ref)
+            and row.eligibility == Eligibility.unknown
+            and row.contact_usable != ContactUsable.invalid
+            and not row.conditions
+            and not contact_ranking.manual_assessment(lead, row.channel, row.contact_ref)
+            and policy.current(db).auto_admission_enabled
+            and not service.is_suppressed(db, lead.id, row.contact_ref)
+            and admission.stale_reason(db, lead, row) in {admission.EXPIRED_EVIDENCE, admission.EXPIRED_REVIEW}
+        )
+
+    query = select(ChannelEligibility).where(ChannelEligibility.lead_id == lead.id, ChannelEligibility.id == contact_id)
+    row = db.scalar(query)
+    if not row:
+        raise ValueError("联系方式已变化，请重新选择")
+    if not eligible(row):
+        return pending("该号码无需自动更新或需要人工核对")
+    if not ai_runtime.available() or not crawl_sources(lead):
+        return pending("缺少可核验的官网或 AI 服务暂不可用")
+    original = (website_review.snapshot(lead), row.updated_at, lead.updated_at, policy.current(db).admission_valid_days)
+    found = find_contacts(db, lead)
+    selected = [c for c in found["candidates"] if c["channel"] == row.channel and c["value"] == row.contact_ref]
+    if not selected or not selected[0]["evidence"]:
+        return pending("官网未提供该号码的可核对原文")
+    found["candidates"] = selected
+    meta = contact_ranking.rank(lead, found)
+    candidate = selected[0]
+    assessment = candidate["assessment"]
+    if meta["status"] != "completed" or not assessment.get("citations") or assessment["recommendation"] == "review":
+        return pending("本次未能确认号码归属，已保留上次核验记录")
+
+    # 读官网和模型期间不持有行锁，写入前复查并发编辑、人工确认和拒收。
+    lead = _lead(db, lead.id, lock=True)
+    current = db.scalar(query.with_for_update().execution_options(populate_existing=True))
+    if (
+        not current
+        or original
+        != (website_review.snapshot(lead), current.updated_at, lead.updated_at, policy.current(db).admission_valid_days)
+        or not eligible(current)
+    ):
+        return pending("核验期间门店或联系方式已变化，请重新检查")
+    prior = (lead.raw or {}).get("contact_review") or {}
+    if prior and (
+        prior.get("website") != lead.website
+        or prior.get("version") not in {contact_ranking.VERSION, "contact-ranking-1"}
+    ):
+        return pending("官网或核验版本已变化，请在门店资料中重新查找联系方式")
+    # 保留其他候选的证据及整家核验时间，不能由一个号码刷新整家准入。
+    others = [
+        c for c in prior.get("candidates", []) if (c["channel"], c["value"]) != (current.channel, current.contact_ref)
+    ]
+    review = prior or {**meta, "website": lead.website}
+    lead.raw = {**(lead.raw or {}), "contact_review": {**review, "candidates": [*others, candidate]}}
+    return {"ai": meta, "admission": admission.apply(db, lead, contact_id=contact_id)}

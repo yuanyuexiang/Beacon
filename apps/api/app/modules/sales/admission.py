@@ -3,6 +3,7 @@
 import hashlib
 import json
 import re
+import uuid
 from datetime import UTC, datetime, timedelta
 from urllib.parse import urlsplit
 
@@ -21,6 +22,9 @@ from app.modules.sales.models import ChannelEligibility, ContactUsable, Eligibil
 VERSION = "ai-admission:uk-v3"
 SOURCE = "https://ico.org.uk/for-organisations/direct-marketing-and-privacy-and-electronic-communications/business-to-business-marketing/"
 SUBSCRIBER_VERSION = "subscriber-v1"
+EXPIRED_EVIDENCE = "自动准入证据已过期，请重新核验"
+EXPIRED_REVIEW = "自动准入已到期，请重新核验"
+PHONE_SCREENING = "请在联系条件中记录 TPS 和 CTPS 筛查来源、时间及结果"
 
 
 def policy_stamp(p: policy.Policy) -> dict:
@@ -193,11 +197,11 @@ def stale_reason(db: Session, lead: Lead, row: ChannelEligibility) -> str | None
     try:
         age = datetime.now(UTC) - datetime.fromisoformat(record["checked_at"])
         if age > timedelta(days=policy.current(db).admission_valid_days):
-            return "自动准入证据已过期，请重新核验"
+            return EXPIRED_EVIDENCE
     except (KeyError, ValueError, TypeError):
         return "自动准入缺少有效核验时间，请重新核验"
     if not row.review_due_at or row.review_due_at <= datetime.now(UTC):
-        return "自动准入已到期，请重新核验"
+        return EXPIRED_REVIEW
     if row.channel.value == "email" and not uk_scope(db, lead):
         return "当前名单地区不再符合英国准入规则，请重新审核"
     current = policy.current(db)
@@ -221,7 +225,14 @@ def public(db: Session, lead: Lead, row: ChannelEligibility) -> dict | None:
     }
 
 
-def apply(db: Session, lead: Lead, prepared: dict | None = None, expected_policy: dict | None = None) -> dict:
+def apply(
+    db: Session,
+    lead: Lead,
+    prepared: dict | None = None,
+    expected_policy: dict | None = None,
+    *,
+    contact_id: uuid.UUID | None = None,
+) -> dict:
     """在已有门店锁内调用，短事务内写实际 ChannelEligibility，保留人工审核。"""
     from app.modules.sales import service
 
@@ -230,14 +241,10 @@ def apply(db: Session, lead: Lead, prepared: dict | None = None, expected_policy
         lead.raw = {**(lead.raw or {}), "subscriber_review": prepared}
     subscriber = (lead.raw or {}).get("subscriber_review") or {}
     in_uk = uk_scope(db, lead)
-    rows = visible_contacts(
-        db.scalars(
-            select(ChannelEligibility)
-            .where(ChannelEligibility.lead_id == lead.id)
-            .with_for_update()
-            .execution_options(populate_existing=True)
-        )
-    )
+    query = select(ChannelEligibility).where(ChannelEligibility.lead_id == lead.id)
+    if contact_id is not None:
+        query = query.where(ChannelEligibility.id == contact_id)
+    rows = visible_contacts(db.scalars(query.with_for_update().execution_options(populate_existing=True)))
     records = dict((lead.raw or {}).get("admission_reviews") or {})
     totals = {"allowed": 0, "blocked": 0, "unknown": 0, "manual_preserved": 0}
     for row in rows:
@@ -313,7 +320,7 @@ def apply(db: Session, lead: Lead, prepared: dict | None = None, expected_policy
             if not missing:
                 decision, reason = "allowed", "AI 已核实官网运营公司与通用业务邮箱，符合英国公司 B2B 邮件准入规则"
         elif row.channel.value == "phone":
-            missing.extend(["请在联系条件中记录 TPS 和 CTPS 筛查来源、时间及结果"])
+            missing.append(PHONE_SCREENING)
         elif row.channel.value == "whatsapp":
             missing.append("缺少该收件人针对发送方与用途的 opt-in 授权证据")
         elif row.channel.value in {"facebook", "instagram", "tiktok", "linkedin", "other_social"}:

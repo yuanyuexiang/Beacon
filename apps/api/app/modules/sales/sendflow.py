@@ -126,7 +126,7 @@ def snapshot(db: Session, d: Preparation, choice: MobileChoice | None = None, op
         )
         if any((p.spec or {}).get("conversation_draft_id") == draft_key for p in newer):
             gaps.append("已有更新的消息，请选择最新版本")
-    if piece and not (piece.body_text or "").strip():
+    if d.channel != "phone" and piece and not (piece.body_text or "").strip():
         gaps.append("请先起草消息")
     sender, recipient = "", contact.contact_ref if contact else None
     if d.channel == "email" and piece and not (piece.spec or {}).get("subject", "").strip():

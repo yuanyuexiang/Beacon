@@ -125,6 +125,8 @@ If hospitality activity is not evidenced, make a brief conditional relevance enq
 Ask one easy next question. Do not ask for a meeting, files, specifications and a purchasing contact all at once.
 For initial email without reviewed menu evidence, use 35-65 words excluding signature; with evidence, use 55-90 words.
 For initial social messages, use 25-50 words, no subject, 2-3 short sentences.
+For phone, draft a short natural spoken opening and one question for a live call. No subject, email phrasing,
+sign-off or stage directions. Do not imply that the recipient asked for a call unless the conversation supports it.
 Use two short paragraphs separated by a blank line: a relevant service introduction, then one easy question.
 Do not list restaurants, cafes, takeaways and bars; refer simply to restaurants when relevant.
 Avoid vague filler such as "I'm happy to take a look first" and generic "Hello — we work with" openings.
@@ -482,6 +484,8 @@ def create(db: Session, lead: Lead, request: GenerateIn, by: str) -> ContentPiec
     sender = outreach_sender(request.sender_identity, offered)
     body = append_identity(format_outreach_body(result.body), sender, request.opt_out_text)
     if request.channel != "email" and len(body) > 1000:
+        if request.channel == "phone":
+            raise service.ContentError("拨打话术过长，请重新生成更简短的话术")
         raise service.ContentError("AI 社媒消息过长，请重新生成更简短的消息")
     if "\n" in result.subject or "\r" in result.subject or (request.channel == "email" and not result.subject.strip()):
         raise service.ContentError("AI 未生成有效的邮件主题，请重试")

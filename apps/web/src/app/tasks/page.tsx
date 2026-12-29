@@ -49,6 +49,7 @@ function TasksInner() {
   const [error,setError] = useState<string>(), [notice,setNotice] = useState<string>();
   const [busy,setBusy] = useState(false), [details,setDetails] = useState(false), [replyOpen,setReplyOpen] = useState(false);
   const [manual,setManual] = useState<ManualPreview>(), [confirmed,setConfirmed] = useState(false);
+  const calling = manual?.channel === "phone";
   const [apiTask,setApiTask] = useState<CommunicationTask>();
   const [suppression,setSuppression] = useState<Record<string,string>[]|null>(null);
   const [replyForm] = Form.useForm(), [sentForm] = Form.useForm();
@@ -140,7 +141,7 @@ function TasksInner() {
     const task=context?.tasks.find(t => t.id===m.task_id);if(!task || !context) return null;
     const contact=context.contacts.find(c => c.id===task.eligibility_id);
     return <Space wrap>
-      {task.execution_mode==="mobile" ? <MobileTask taskId={task.id} platform={mobilePlatform(task.channel,contact?.contact_ref)} onChanged={refresh} /> : task.execution_mode!=="manual" ? <Button readOnlySafe size="small" onClick={() => setApiTask(task)}>查看发送进度</Button> : ["pending","opened"].includes(task.status) ? <Button size="small" disabled={busy} onClick={() => act(async () => {setManual(await api<ManualPreview>(`/api/communication/tasks/${task.id}/manual-open`,{method:"POST"}));setConfirmed(false);sentForm.resetFields();})}>复制消息／记录发送</Button> : null}
+      {task.execution_mode==="mobile" ? <MobileTask taskId={task.id} platform={mobilePlatform(task.channel,contact?.contact_ref)} onChanged={refresh} /> : task.execution_mode!=="manual" ? <Button readOnlySafe size="small" onClick={() => setApiTask(task)}>查看发送进度</Button> : ["pending","opened"].includes(task.status) ? <Button size="small" disabled={busy} onClick={() => act(async () => {setManual(await api<ManualPreview>(`/api/communication/tasks/${task.id}/manual-open`,{method:"POST"}));setConfirmed(false);sentForm.resetFields();})}>{task.channel === "phone" ? "查看话术／记录通话" : "复制消息／记录发送"}</Button> : null}
       {task.status==="paused" && <Button size="small" disabled={busy} onClick={() => act(async () => {await api(`/api/tasks/${task.id}/resume`,json({reason:"负责人明确恢复这条消息"}));})}>恢复此消息</Button>}
       {["pending","opened","paused"].includes(task.status) && <Button danger size="small" disabled={busy} onClick={() => act(async () => {await api(`/api/tasks/${task.id}/cancel`,json({reason:"负责人结束此消息"}));})}>结束此消息</Button>}
       {m.deliveries.map(d => <Typography.Text type="secondary" key={d.id}>{d.error}</Typography.Text>)}
@@ -179,8 +180,8 @@ function TasksInner() {
           {conversation && conversation.messages.length > 0 && <Typography.Text type="secondary" style={{fontSize:12}}>{conversationBrief(conversation.messages, context.progress.status==="suppressed")}</Typography.Text>}
           {conversation ? <ConversationTimeline readOnly={!canWrite} conversation={conversation} contacts={context.contacts} actions={taskActions} onDelete={m => modal.confirm({title:"删除这条记录？",content:<><p>{context.lead.name} · {conversation.contact_ref || "未关联记录"}</p><p style={{whiteSpace:"pre-wrap",overflowWrap:"anywhere"}}>{m.body.slice(0,200)}</p><p>仅从 Beacon 会话中移除这一条，不会撤回平台消息；拒收状态、发送结果和去重记录保留。</p></>,okText:"删除记录",okButtonProps:{danger:true},cancelText:"取消",onOk:() => act(async () => {await api(`/api/communication/conversations/${leadId}/${conversation.id}/messages/${encodeURIComponent(m.id)}`,{method:"DELETE"});setNotice("记录已从会话中删除");})})} onLink={(eventId,contactId) => act(async () => {await api(`/api/communication/conversations/${leadId}/events/${eventId}/link`,json({contact_id:contactId}));})} /> : <Empty description={archivedView ? "当前没有已归档会话" : "当前没有未归档会话，可切换已归档列表查看"} />}
           {selected && !conversation?.archived && <div className="conversation-compose">
-            <div className="conversation-compose-heading"><b>写新消息</b><Typography.Text type="secondary">确认前请核对联系人和联系条件</Typography.Text></div>
-            {!activeDraft && <Button type="primary" loading={busy} disabled={!canWrite} onClick={() => act(startDraft)}>写消息／继续草稿</Button>}
+            <div className="conversation-compose-heading"><b>{selected.channel === "phone" ? "准备电话联系" : "写新消息"}</b><Typography.Text type="secondary">确认前请核对联系人和联系条件</Typography.Text></div>
+            {!activeDraft && <Button type="primary" loading={busy} disabled={!canWrite} onClick={() => act(startDraft)}>{selected.channel === "phone" ? "准备拨打／继续草稿" : "写消息／继续草稿"}</Button>}
             {Object.entries(drafts).filter(([,d]) => d.lead_id === leadId).map(([id,d]) => <div key={d.id} style={{display:id===contactId ? "block" : "none"}}>
               <MessageComposer draft={d} assignees={owners} returnTo={back} sender={identity.sender} optOut={identity.optOut} resolveIdentity={identity.resolve} lockedRecipient conversation onChange={value => setDrafts(old => ({...old,[id]:value}))} onWorkingChange={(key,active) => {if(active) working.current.add(key);else working.current.delete(key);setEditing(working.current.size>0);}} onResultChange={async result => {await refresh();if(result && result.status!=="manual") {setNotice(result.message);await startDraft();}}} />
             </div>)}
@@ -203,10 +204,40 @@ function TasksInner() {
         <Form.Item name="summary" label="回复原文／备注" rules={[{required:true}]}><Input.TextArea rows={5} maxLength={10000} /></Form.Item><Form.Item name="occurred_at" label="实际回复时间（可选）"><DatePicker showTime /></Form.Item><Button type="primary" htmlType="submit" loading={busy}>保存回复</Button>
       </Form>
     </Modal>
-    <Modal title="人工执行 · 打开平台不等于已发送" open={!!manual} onCancel={() => setManual(undefined)} footer={null} width={720}>
+    <Modal title={calling ? "人工拨打与通话记录" : "人工执行 · 打开平台不等于已发送"} open={!!manual} onCancel={() => setManual(undefined)} footer={null} width={720}>
       {error && <Alert type="error" message={error} style={{ marginBottom: 12 }} />}
-      {manual && <><Alert type="info" showIcon message="复制已审批文案，到平台人工发送；实际发送后再回填时间。" /><Typography.Paragraph style={{ whiteSpace: "pre-wrap", marginTop: 16 }}>{manual.text}</Typography.Paragraph><Space><Button disabled={busy} onClick={() => act(async () => { const fresh = await api<ManualPreview>(`/api/communication/tasks/${manual.task_id}/manual-open`, { method: "POST" }); setManual(fresh); await navigator.clipboard.writeText(fresh.text); setNotice("已复制已审批文案，尚未记录为发送"); })}>复制已审批文案</Button>{manual.url && <a href={manual.url} target="_blank" rel="noreferrer">打开 {channelLabel(manual.channel)} 联系入口 ↗</a>}</Space>
-        <Form form={sentForm} layout="vertical" disabled={!canWrite || busy} style={{ marginTop: 20 }} onFinish={(v) => act(async () => { if (!confirmed) throw new Error("请先确认已经在平台实际发送"); await api(`/api/tasks/${manual.task_id}/sent`, json({ sent_at: v.sent_at.toISOString(), notes: v.notes })); setManual(undefined); setNotice("已记录人工发送，客户进展已更新"); })}><Form.Item name="sent_at" label="实际发送时间" rules={[{ required: true }]}><DatePicker showTime /></Form.Item><Form.Item name="notes" label="发送备注"><Input.TextArea maxLength={1500} /></Form.Item><Checkbox checked={confirmed} onChange={(e) => setConfirmed(e.target.checked)}>我已在平台实际发送，并核对收件人和内容</Checkbox><Button type="primary" htmlType="submit" disabled={!confirmed} loading={busy} style={{ marginLeft: 12 }}>记录已人工发送</Button></Form></>}
+      {manual && <>
+        <Alert type="info" showIcon message={calling
+          ? "请核对号码和话术，手动拨打。完成通话后再记录，未接通时请勿确认。"
+          : "复制已审批文案，到平台人工发送。实际发送后再回填时间。"} />
+        <Typography.Paragraph style={{whiteSpace:"pre-wrap",marginTop:16}}>{manual.text}</Typography.Paragraph>
+        <Space>
+          <Button disabled={busy} onClick={() => act(async () => {
+            const fresh = await api<ManualPreview>(`/api/communication/tasks/${manual.task_id}/manual-open`, {method:"POST"});
+            setManual(fresh);
+            await navigator.clipboard.writeText(fresh.text);
+            setNotice(calling ? "已复制话术，尚未记录通话" : "已复制已审批文案，尚未记录为发送");
+          })}>{calling ? "复制话术" : "复制已审批文案"}</Button>
+          {manual.url && <a href={manual.url} target="_blank" rel="noreferrer">
+            {calling ? `打开拨号器 · ${manual.url.replace(/^tel:/, "")}` : `打开 ${channelLabel(manual.channel)} 联系入口 ↗`}
+          </a>}
+        </Space>
+        <Form form={sentForm} layout="vertical" disabled={!canWrite || busy} style={{marginTop:20}} onFinish={v => act(async () => {
+          if (!confirmed) throw new Error(calling ? "请先确认已完成通话" : "请先确认已经在平台实际发送");
+          await api(`/api/tasks/${manual.task_id}/sent`, json({sent_at:v.sent_at.toISOString(),notes:v.notes}));
+          setManual(undefined);
+          setNotice(calling ? "已记录通话，客户进展已更新" : "已记录人工发送，客户进展已更新");
+        })}>
+          <Form.Item name="sent_at" label={calling ? "实际拨打时间" : "实际发送时间"} rules={[{required:true}]}><DatePicker showTime /></Form.Item>
+          <Form.Item name="notes" label={calling ? "通话备注" : "发送备注"}><Input.TextArea maxLength={1500} /></Form.Item>
+          <Checkbox checked={confirmed} onChange={e => setConfirmed(e.target.checked)}>
+            {calling ? "我已核对号码并完成通话" : "我已在平台实际发送，并核对收件人和内容"}
+          </Checkbox>
+          <Button type="primary" htmlType="submit" disabled={!confirmed} loading={busy} style={{marginLeft:12}}>
+            {calling ? "记录通话" : "记录已人工发送"}
+          </Button>
+        </Form>
+      </>}
     </Modal>
     <Drawer title={apiTask?.execution_mode === "social" ? "Meta 历史发送记录" : "接口预览与发送记录"} width={1000} open={!!apiTask} onClose={() => setApiTask(undefined)} destroyOnHidden>
       {apiTask?.execution_mode === "gmail" ?
