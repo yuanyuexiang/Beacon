@@ -12,6 +12,7 @@ from app.modules.content.models import ContentKind, ContentPiece
 from app.modules.gmail import client
 from app.modules.gmail.models import EmailDelivery
 from app.modules.leads.models import Lead
+from app.modules.mobile import mail
 from app.modules.sales import service as sales
 from app.modules.sales.models import Channel, ChannelEligibility, ManualTask, TaskStatus
 
@@ -46,6 +47,8 @@ def checked_task(db: Session, task_id: uuid.UUID) -> tuple[ManualTask, ChannelEl
     )
     if not task or task.channel != Channel.email:
         raise sales.SalesError("只支持已有邮箱渠道任务")
+    if task.execution_mode == "mobile" or mail.binding(db, task.assigned_to or task.created_by):
+        raise sales.SalesError("该任务使用手机 Gmail，不能通过公共邮箱发送")
     if task.status not in (TaskStatus.pending, TaskStatus.opened):
         raise sales.SalesError("任务已暂停、取消或发送，不能执行 Gmail")
     elig = db.scalar(
@@ -67,11 +70,15 @@ def checked_task(db: Session, task_id: uuid.UUID) -> tuple[ManualTask, ChannelEl
         raise sales.SalesError("任务须使用当前已审批的邮件文案，内容版本不能改变")
     if not elig.contact_ref or "@" not in elig.contact_ref:
         raise sales.SalesError("任务未关联有效邮箱")
+    if mail.duplicate(db, elig.contact_ref, content.body_text, task.id):
+        raise sales.SalesError("该邮件已有在途或待核对的发送记录")
     return task, elig, content
 
 
 def preview(db: Session, task_id: uuid.UUID, subject: str, op: Operator, batch_key: str | None = None) -> EmailDelivery:
     db.execute(text(f"select pg_advisory_xact_lock({LOCK_KEY})"))
+    if mail.binding(db, op.username):
+        raise sales.SalesError("已启用个人邮箱，请使用手机 Gmail")
     task, elig, content = checked_task(db, task_id)
     delivery = db.scalar(select(EmailDelivery).where(EmailDelivery.task_id == task_id).with_for_update())
     if delivery and delivery.status not in {"preview", "failed", "blocked", "expired", "cancelled"}:
@@ -122,6 +129,8 @@ def recheck(db: Session, delivery: EmailDelivery) -> ManualTask:
 
 def approve(db: Session, ids: list[uuid.UUID], op: Operator, queued: bool, preview_keys: dict[str, str]) -> list[dict]:
     db.execute(text(f"select pg_advisory_xact_lock({LOCK_KEY})"))
+    if mail.binding(db, op.username):
+        raise sales.SalesError("已启用个人邮箱，请使用手机 Gmail")
     rows = []
     for did in sorted(ids):
         delivery = db.scalar(select(EmailDelivery).where(EmailDelivery.id == did).with_for_update())

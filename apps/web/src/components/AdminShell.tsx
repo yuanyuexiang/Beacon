@@ -66,12 +66,12 @@ export function AdminShell({ children }: { children: React.ReactNode }) {
           items={NAV_GROUPS.filter((g) => g.key !== "system" || me?.role === "admin" || me?.role === "director").map((g) => ({ key: g.key, type: "group" as const, label: g.label, children: g.items.filter((n) => !(me?.role === "member" && n.key === "/directory") && !(me?.role === "viewer" && n.key === "/devices") && !(me?.role === "director" && n.key === "/settings")).map((n) => ({ key: n.key, icon: n.icon, label: <Link href={n.key}>{n.label}</Link> })) }))} />
         <div className="beacon-sider-foot">
           {collapsed ? (
-            <Tooltip placement="right" title="邮件与已连接社媒会话预览确认后发送，其余渠道人工触达"><SafetyCertificateOutlined /></Tooltip>
+            <Tooltip placement="right" title="手机 Gmail 和社媒共用手机助手，请先预览并确认消息"><SafetyCertificateOutlined /></Tooltip>
           ) : (
             <>
               <div className="beacon-sider-note">
                 <SafetyCertificateOutlined />
-                <div><b>触达需确认</b>邮件与已连接社媒会话预览确认后发送，其余渠道人工触达。</div>
+                <div><b>触达需确认</b>手机 Gmail 和社媒共用手机助手，请先预览并确认消息。</div>
               </div>
               <div className="beacon-sider-company">南京小当家文化咨询有限公司</div>
             </>

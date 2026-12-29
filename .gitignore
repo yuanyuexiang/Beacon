@@ -54,6 +54,9 @@ apps/mobile-agent/ios/
 *.jks
 *.keystore
 keystore.properties
-docs/images/
-docs/
+# 客户手册正文可跟踪，演示图随源文件包单独交付。
+docs/*
+!docs/Beacon用户手册.md
 output/
+docs/images/
+tmp/

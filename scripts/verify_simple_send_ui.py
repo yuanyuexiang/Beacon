@@ -26,7 +26,8 @@ async def main():
     }
     f.selected_content = "message1"
     original = f.draft
-    f.draft = lambda: {**original(), "execution_mode": "gmail"}
+    mobile = False
+    f.draft = lambda: {**original(), "execution_mode": "mobile" if mobile else "gmail"}
     actions = []
     issues = []
     errors = []
@@ -35,7 +36,33 @@ async def main():
         nonlocal issues
         path = urlsplit(route.request.url).path
         body = route.request.post_data_json if route.request.post_data else {}
-        if path.endswith("/auto-admission"):
+        if path == "/api/mobile/devices":
+            value = (
+                [
+                    {
+                        "id": "other",
+                        "status": "ready",
+                        "label": "Other",
+                        "online": True,
+                        "capabilities": {"protocol": 3, "installed": ["whatsapp"]},
+                    },
+                    {
+                        "id": "mine",
+                        "status": "ready",
+                        "label": "My phone",
+                        "online": True,
+                        "capabilities": {
+                            "protocol": 4,
+                            "installed": ["gmail"],
+                            "accessibility": True,
+                        },
+                        "gmail": {"address": "alice@example.org", "revision": "r1"},
+                    },
+                ]
+                if mobile
+                else []
+            )
+        elif path.endswith("/auto-admission"):
             actions.append("research")
             issues = []
             value = {}
@@ -59,6 +86,19 @@ async def main():
                     "mode": "gmail",
                 },
             }
+            if mobile:
+                assert body == {"device_id": "mine", "action": "send_email"}
+                value["payload"].update(
+                    mode="mobile",
+                    mobile_context={
+                        "device_id": "mine",
+                        "device_label": "My phone",
+                        "payload": {
+                            "sender": "alice@example.org",
+                            "action": "send_email",
+                        },
+                    },
+                )
             actions.append("preview")
         elif path.endswith("/draft1/confirm"):
             assert body["confirmed"] and body["preview_hash"] == "a" * 64
@@ -67,6 +107,9 @@ async def main():
                 "status": "ready",
                 "message": "已提交发送，请在沟通记录查看结果",
             }
+            if mobile:
+                assert body["device_id"] == "mine" and body["action"] == "send_email"
+                value.update(status="mobile_queued", message="已交给本人手机 Gmail")
             actions.append("confirm")
         else:
             await f.handle(route)
@@ -76,9 +119,13 @@ async def main():
     async with async_playwright() as p:
         browser = await p.chromium.launch(channel="chrome", headless=True)
         page = await browser.new_page(viewport={"width": 1500, "height": 1050})
+        page.set_default_navigation_timeout(90000)
+        expect.set_options(timeout=15000)
         page.on("pageerror", lambda e: (errors.append(str(e)), print("PAGE ERROR:", e)))
         await page.route("**/api/**", handle)
-        await page.goto(f"{os.environ.get('BEACON_UI_URL', 'http://localhost:3000')}/leads/{f.ID}")
+        await page.goto(
+            f"{os.environ.get('BEACON_UI_URL', 'http://localhost:3000')}/leads/{f.ID}"
+        )
         await expect(
             page.get_by_role("button", name=re.compile("预览邮件$"))
         ).to_be_visible()
@@ -139,6 +186,34 @@ async def main():
         await dialog.get_by_role("button", name="确认发送", exact=True).click()
         await expect(
             page.get_by_text("已提交发送，请在沟通记录查看结果", exact=True)
+        ).to_be_visible()
+        assert actions.count("confirm") == 1
+        mobile = True
+        actions.clear()
+        await page.reload()
+        await expect(
+            page.get_by_text("手机 Gmail · alice@example.org · My phone", exact=True)
+        ).to_be_visible()
+        await page.get_by_role("button", name="预览手机 Gmail", exact=True).click()
+        mail = page.get_by_role("dialog", name="确认手机 Gmail 邮件", exact=True)
+        for label in [
+            "alice@example.org",
+            "My phone",
+            "hello@cafe.example",
+            "New menu enquiry",
+            "Hello, could",
+        ]:
+            await expect(mail).to_contain_text(label)
+        submit = mail.get_by_role("button", name="确认并交给手机 Gmail", exact=True)
+        await expect(submit).to_be_disabled()
+        await expect(mail).to_be_visible()
+        await page.wait_for_timeout(450)
+        await page.screenshot(path="data/devchecks/mobile-gmail-preview.png")
+        assert "confirm" not in actions
+        await mail.get_by_role("checkbox").check()
+        await submit.click()
+        await expect(
+            page.get_by_text("已交给本人手机 Gmail", exact=True)
         ).to_be_visible()
         assert actions.count("confirm") == 1
         assert not errors, errors

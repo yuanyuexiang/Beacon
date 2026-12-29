@@ -1,4 +1,5 @@
 export const MOBILE_ACTIONS: Record<string, { value: string; label: string }[]> = {
+  gmail: [{ value: 'send_email', label: '发送邮件' }],
   whatsapp: [{ value: 'direct_message', label: '发送消息' }],
   facebook: [{ value: 'direct_message', label: '发送私信' }, { value: 'message_request', label: '提交消息请求' }],
   instagram: [{ value: 'direct_message', label: '发送私信' }, { value: 'message_request', label: '提交消息请求' }],
@@ -11,29 +12,32 @@ export const MOBILE_ACTIONS: Record<string, { value: string; label: string }[]> 
 for (const channel of ['facebook', 'instagram', 'linkedin', 'tiktok', 'youtube', 'x']) {
   MOBILE_ACTIONS[channel].push({value:'public_comment',label:'作品公开留言'});
 }
-export const MOBILE_LABELS: Record<string, string> = { whatsapp: 'WhatsApp', facebook: 'Facebook', instagram: 'Instagram', linkedin: 'LinkedIn', tiktok: 'TikTok', youtube: 'YouTube', x: 'X' };
+export const MOBILE_LABELS: Record<string, string> = { gmail: 'Gmail', whatsapp: 'WhatsApp', facebook: 'Facebook', instagram: 'Instagram', linkedin: 'LinkedIn', tiktok: 'TikTok', youtube: 'YouTube', x: 'X' };
 export function pairingAddress(current: string, saved: string | null, origin: string, configured?: string): string {
   if (current.trim()) return current;
   const local = ['localhost', '127.0.0.1', '[::1]'].includes(new URL(origin).hostname);
   return local ? saved || configured || '' : origin;
 }
-export type ExecutionPhone = { id: string; label: string; status: string; online?: boolean; capabilities?: { protocol?: number; installed?: string[]; accounts?: Record<string,string>; accessibility?: boolean; unlocked?: boolean | null } };
+export type ExecutionPhone = { gmail?: {address: string; revision: string} | null; id: string; label: string; status: string; online?: boolean; capabilities?: { protocol?: number; installed?: string[]; accounts?: Record<string,string>; accessibility?: boolean; unlocked?: boolean | null } };
 export function phoneUnavailableReason(phone: ExecutionPhone, platform?: string): string | undefined {
   if (phone.status === 'revoked') return '已解除绑定';
+  if (platform === 'gmail' && (phone.capabilities?.protocol || 1) < 4) return '请升级手机助手以使用 Gmail';
   if (!phone.online) return '离线，请打开手机助手连接平台';
   if ((phone.capabilities?.protocol || 1) < 2 && platform !== 'whatsapp') return '请更新手机助手';
   if ((phone.capabilities?.protocol || 1) >= 2 && (!platform || !phone.capabilities?.installed?.includes(platform))) return `未安装 ${MOBILE_LABELS[platform || ''] || '对应应用'}`;
   if (phone.capabilities?.accessibility === false) return '请开启 Beacon 无障碍服务';
+  if (platform === 'gmail' && !phone.gmail) return '请在手机助手「设备 → Gmail 发件邮箱」检查并绑定本人工作邮箱';
   if (phone.status !== 'ready') return '在线，待开启执行：请在手机任务页点击“连接并检查任务”';
   return undefined;
 }
 export function mobilePlatform(channel: string, contact?: string | null): string | undefined {
+  if (channel === 'email') return 'gmail';
   if (channel !== 'other_social') return MOBILE_ACTIONS[channel] ? channel : undefined;
   try { const host = new URL(contact || '').hostname.toLowerCase().replace(/^(www|m)\./, ''); return host === 'youtube.com' ? 'youtube' : ['x.com', 'twitter.com'].includes(host) ? 'x' : undefined; } catch { return undefined; }
 }
 
-export function defaultExecutionMode(channel: string): string {
-  return channel === 'email' ? 'gmail' : MOBILE_ACTIONS[channel] || channel === 'other_social' ? 'mobile' : 'manual';
+export function defaultExecutionMode(channel: string, personalGmail = false): string {
+  return channel === 'email' ? personalGmail ? 'mobile' : 'gmail' : MOBILE_ACTIONS[channel] || channel === 'other_social' ? 'mobile' : 'manual';
 }
 
 export function pairingServer(value: string): string {

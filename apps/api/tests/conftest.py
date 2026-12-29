@@ -85,6 +85,7 @@ def db(migrated_db: str) -> Iterator[Session]:
                 "mobile_reply_notification",
                 "mobile_execution",
                 "mobile_pairing",
+                "mobile_gmail_binding",
                 "mobile_device",
                 "ai_configuration",
                 "outreach_delivery",

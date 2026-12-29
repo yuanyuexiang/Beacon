@@ -17,6 +17,7 @@ from app.modules.content import service as content
 from app.modules.content.models import ApprovalDecision, ContentKind, ContentPiece, ContentStatus
 from app.modules.gmail import client as gmail_client
 from app.modules.gmail import service as gmail
+from app.modules.mobile import mail
 from app.modules.mobile import routes as mobile
 from app.modules.mobile.models import Execution
 from app.modules.sales import service, workbench
@@ -130,7 +131,20 @@ def snapshot(db: Session, d: Preparation, choice: MobileChoice | None = None, op
     sender, recipient = "", contact.contact_ref if contact else None
     if d.channel == "email" and piece and not (piece.spec or {}).get("subject", "").strip():
         gaps.append("请填写邮件主题")
-    if d.execution_mode == "gmail":
+    personal = mail.binding(db, op.username) if d.channel == "email" and op else None
+    if d.channel == "email" and d.execution_mode == "mobile" and not (choice and choice.device_id and d.assigned_to):
+        gaps.append("请选择本人已绑定的手机 Gmail 并核对负责人")
+    if (
+        d.channel == "email"
+        and contact
+        and piece
+        and d.execution_mode != "mobile"
+        and mail.duplicate(db, contact.contact_ref or "", piece.body_text or "")
+    ):
+        gaps.append("已有相同的在途或待核对邮件，请先核实原邮件")
+    if d.execution_mode == "gmail" and personal:
+        gaps.append("已启用个人邮箱，请切换到手机 Gmail 并重新预览")
+    elif d.execution_mode == "gmail":
         try:
             status = gmail_client.call("GET", "/auth/status")
             sender = status.get("email", "")
@@ -140,7 +154,7 @@ def snapshot(db: Session, d: Preparation, choice: MobileChoice | None = None, op
             gaps.append("Gmail 服务暂不可用，请稍后重试")
     elif d.execution_mode == "social":
         gaps.append(workbench.META_RETIRED)
-    mobile_context = None
+    mobile_context: dict | None = None
     if choice and choice.device_id and d.execution_mode != "mobile":
         gaps.append("当前执行方式不是手机执行，请重新预览")
     if d.execution_mode == "mobile" and choice and choice.device_id and op and contact and piece:
@@ -161,6 +175,8 @@ def snapshot(db: Session, d: Preparation, choice: MobileChoice | None = None, op
                     choice.action,
                 ),
             }
+            if d.channel == "email":
+                sender = mobile_context["payload"]["sender"]
         except HTTPException as exc:
             gaps.append(str(exc.detail))
     payload = {

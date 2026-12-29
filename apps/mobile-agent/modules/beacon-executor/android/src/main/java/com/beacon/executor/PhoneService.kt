@@ -184,6 +184,101 @@ class PhoneService : AccessibilityService() {
   private fun <T> sendStep(fn: () -> T): T = try { ui(fn) } catch (e: UiTimeout) {
     throw ExecutionResultPolicy.sendStepError(e)
   }
+  private fun mailWindow(window: Int? = null): GmailCompose {
+    check(!stopRequested && ConnectionService.unlocked(this)) { "执行暂停或手机已锁屏" }
+    val page = GmailCompose(rootInActiveWindow ?: error("无法读取写信页"))
+    check(window == null || page.window == window) { "Gmail 写信窗口已改变" }
+    return page
+  }
+
+  private fun newMail(): GmailCompose {
+    ui {
+      check(ConnectionService.unlocked(this)) { "请先解锁手机" }
+      check(runCatching { mailWindow() }.isFailure) { "请先退出当前写信页，核对草稿后重试" }
+      GmailCompose.open(this)
+    }
+    repeat(24) {
+      Thread.sleep(300)
+      val page = ui { runCatching { mailWindow() }.getOrNull() }
+      if (page != null) return page
+    }
+    throw NeedsPhoneAction("无法识别 Gmail 发件地址，请检查登录和无障碍权限")
+  }
+
+  private fun fillMail(window: Int, message: GmailMessage) {
+    fun current() = mailWindow(window).also {
+      check(it.from.equals(message.sender, true)) { "Gmail 当前发件邮箱与绑定不符，请切换账号" }
+    }
+    // Gmail changes the hierarchy as focus moves. Wait for each observed state,
+    // never repeat a write, suggestion selection or send action.
+    fun step(delay: Long = 350, act: (GmailCompose) -> Unit) {
+      Thread.sleep(delay)
+      ui { act(current()) }
+    }
+    step { it.focusBody() }
+    step { it.checkEmptyBody(); it.expand() }
+    step { it.focusTo() }
+    step { it.fillTo(message) }
+    step(750) { it.confirmTo(message) }
+    step { it.focusSubject(message) }
+    step { it.fillSubject(message) }
+    step { it.focusBody() }
+    step { it.fillBody(message) }
+    step(600) { it.expand() }
+    Thread.sleep(450)
+    ui { current().verifiedButton(message) }
+  }
+
+  // A rehearsal has no lease, no start request and no path to a send action.
+  fun inspectGmail(rehearse: String): String {
+    synchronized(this) {
+      check(!autoEnabled && !running && Journal(this).use { it.unfinished().isEmpty() }) { "请先暂停工作并完成当前任务" }
+      running = true
+      stopRequested = false
+    }
+    try {
+      val page = newMail()
+      if (rehearse.isNotEmpty()) {
+        fillMail(page.window, GmailMessage(rehearse, "beacon-check@example.invalid", "Beacon Gmail 检查", "Test & verify\n仅供本机核对"))
+        getSharedPreferences("gmail-check", MODE_PRIVATE).edit().putString("version", GmailCompose.version(this)).apply()
+      }
+      return page.from
+    } finally {
+      running = false
+      ui {
+        packageManager.getLaunchIntentForPackage(packageName)?.let {
+          startActivity(it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP))
+        }
+      }
+    }
+  }
+
+  private fun executeMail(j: JSONObject, snapshot: JSONObject) {
+    check(snapshot.getString("engine") == "gmail-compose-v1" && snapshot.getString("action") == "send_email" &&
+      snapshot.getInt("protocol") == 4) { "手机邮件协议不匹配" }
+    val message = GmailMessage(snapshot.getString("sender"), snapshot.getString("target"),
+      snapshot.getString("subject"), snapshot.getString("body"))
+    check(getSharedPreferences("gmail-check", MODE_PRIVATE).getString("version", null) == GmailCompose.version(this)) {
+      "请在设备页重新检查当前版本的 Gmail 并绑定"
+    }
+    progress(j, "opening")
+    val window = newMail().window
+    progress(j, "composing")
+    fillMail(window, message)
+    check(!stopRequested) { "工作已暂停" }
+    j.put("phase", "preflight"); Journal(this).use { it.save(j) }
+    request("/jobs/${j.getString("id")}/start", attempt(j))
+    sendStep {
+      val button = mailWindow(window).verifiedButton(message)
+      j.put("phase", "click_attempted"); Journal(this).use { it.save(j) }
+      check(!stopRequested && button.refresh() && button.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+        "无法确认 Gmail 发送动作"
+      }
+    }
+    // Neither a transient snackbar nor leaving compose proves delivery (Undo / offline outbox).
+    settle(j, "unknown", "已请求 Gmail 发送。请核对本人的已发送、发件箱和撤销状态，在网页记录结果，不会自动重发。")
+  }
+
   fun inspectAccount(channel: String): String {
     synchronized(this) { check(!running) { "请先完成当前执行，再识别账号" }; running = true }
     return try { AccountInspector(this).inspect(channel) } finally { running = false }
@@ -279,7 +374,7 @@ class PhoneService : AccessibilityService() {
   private fun settle(j: JSONObject, status: String, detail: String) {
     // Persist the exact result before networking; retries replay this result, never the send action.
     j.put("reason_code", ExecutionResultPolicy.resultReason(j.optString("reason_code"), status, detail))
-    if (!j.optBoolean("screenshot_checked")) {
+    if (j.optJSONObject("snapshot")?.optString("channel") != "gmail" && !j.optBoolean("screenshot_checked")) {
       j.put("screenshot_checked", true)
       // Do not capture another app, lock screen or password page after an interruption.
       // A stuck main thread must not keep the result from being saved: skip the screenshot instead.
@@ -306,6 +401,15 @@ class PhoneService : AccessibilityService() {
       try {
         val snapshot = j.getJSONObject("snapshot"); val body = snapshot.getString("body")
         platform = snapshot.optString("channel", "whatsapp")
+        if (platform == "gmail") {
+          try { executeMail(j, snapshot) } catch (e: Exception) {
+            if (j.has("outcome")) throw e
+            if (j.optString("phase") in setOf("preflight", "click_attempted"))
+              throw SendUncertain("发件步骤中断，请核对 Gmail 已发送、发件箱和草稿，不会自动重发")
+            throw NeedsPhoneAction((e.message ?: "请检查 Gmail") + "。未点击发送，请核对残留草稿")
+          }
+          return@thread
+        }
         if (snapshot.optString("engine") == "ai-agent-v1") {
           executeAgent(j, snapshot)
           return@thread
@@ -366,8 +470,8 @@ class PhoneService : AccessibilityService() {
           try { settle(j, outcome, e.message?.take(500) ?: "执行中断") } catch (_: Exception) { }
         }
       } finally {
-        try { captureImmediateReplies(j) } catch (_: Exception) { /* Reply queue retries independently of sending. */ }
-        try { returnToBeacon(j) } catch (_: Exception) { /* Saved result remains authoritative. */ }
+        try { if (platform != "gmail") captureImmediateReplies(j) } catch (_: Exception) { /* Reply queue retries independently of sending. */ }
+        try { if (platform != "gmail") returnToBeacon(j) } catch (_: Exception) { /* Saved result remains authoritative. */ }
         running = false
       }
     }
@@ -824,7 +928,7 @@ class PhoneService : AccessibilityService() {
     thread {
       try {
         for (j in Journal(this).unfinished()) {
-          try { settle(j, j.optString("outcome", if (j.optString("phase") == "click_attempted") "unknown" else "failed"), j.optString("detail", "进程中断，需核对实际聊天")) } catch (e: Exception) { autoError = e.message ?: "结果尚未回填，请稍后重试" }
+          try { settle(j, j.optString("outcome", if (j.optString("phase") == "click_attempted" || j.optJSONObject("snapshot")?.optString("channel") == "gmail" && j.optString("phase") == "preflight") "unknown" else "failed"), j.optString("detail", "进程中断，请核对实际发送记录及草稿")) } catch (e: Exception) { autoError = e.message ?: "结果尚未回填，请稍后重试" }
         }
       } finally { running = false }
     }

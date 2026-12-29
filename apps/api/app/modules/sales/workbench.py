@@ -18,6 +18,7 @@ from app.modules.content import service as content_service
 from app.modules.content.models import ContentKind, ContentPiece
 from app.modules.leads.models import Batch, BatchLead, Lead
 from app.modules.menus.models import MenuAnalysis, MenuAsset
+from app.modules.mobile import mail
 from app.modules.sales import channel_conditions, service
 from app.modules.sales.activity import progress as progress
 from app.modules.sales.activity import task_public, tasks_for, timeline
@@ -104,7 +105,15 @@ META_RETIRED = "Meta API 已停用，请改为手机执行或人工执行"
 def check_mode(channel: str, mode: str) -> None:
     if mode == "social":
         raise HTTPException(422, META_RETIRED)
-    if mode == "mobile" and channel not in {"whatsapp", "facebook", "instagram", "linkedin", "tiktok", "other_social"}:
+    if mode == "mobile" and channel not in {
+        "email",
+        "whatsapp",
+        "facebook",
+        "instagram",
+        "linkedin",
+        "tiktok",
+        "other_social",
+    }:
         raise HTTPException(422, "该渠道不支持手机执行")
     if mode == "gmail" and channel != "email":
         raise HTTPException(422, "该渠道不支持所选接口执行方式，请选择人工执行")
@@ -390,6 +399,8 @@ def same_recipient(db: Session, task: ManualTask, eligibility_id: uuid.UUID | No
 def prepare(body: PrepareIn, db: Session = Depends(get_db), op: Operator = Depends(current_operator)):
     owner(db, body.assigned_to)
     check_mode(body.channel.value, body.execution_mode)
+    if body.channel.value == "email" and body.execution_mode == "gmail" and mail.binding(db, op.username):
+        body.execution_mode = "mobile"
     batch = db.scalar(select(Batch).where(Batch.batch_key == body.batch_key)) if body.batch_key else None
     if body.batch_key and not batch:
         raise HTTPException(404, "名单不存在")

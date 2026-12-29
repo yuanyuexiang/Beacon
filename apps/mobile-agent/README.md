@@ -33,7 +33,7 @@ pnpm --filter beacon-mobile android
 
 ## Android 正式签名
 
-当前版本为 1.0.5，构建号 6，沿用 1.0.1 的正式证书。更新时同步 `app.json` 的 `expo.version`、`expo.android.versionCode` 和 `package.json` 的版本。前台展示及心跳读取应用配置，后台服务读取已安装应用的版本。执行协议仍为 3。
+当前版本为 1.0.6，构建号 7，沿用 1.0.1 的正式证书。更新时同步 `app.json` 的 `expo.version`、`expo.android.versionCode` 和 `package.json` 的版本。前台展示及心跳读取应用配置，后台服务读取已安装应用的版本。执行协议为 4。Gmail 以外的手机渠道沿用原执行方式。先更新兼容协议 4 的后端，再更新手机。
 
 - 生成目录 `android/` 不提交。Expo 插件 [withReleaseSigning.js](plugins/withReleaseSigning.js) 在 prebuild 时移除 Release 的模板调试签名并应用 [签名配置](plugins/android-release.gradle)。缺少正式密钥或口令时 Release 构建失败。
 - 本机 PKCS#12 密钥库为 `~/.config/beacon/android-release/beacon-release.p12`，别名为 `beacon-release`。macOS 钥匙串中的服务为 `com.beacon.mobile.android.release`，账户同别名。其他受控构建环境可通过 `BEACON_ANDROID_STORE_PASSWORD` 提供口令。密钥库与口令须分别安全备份，后续更新复用同一证书。不要将密钥或口令放进项目、日志或安装包。
@@ -50,7 +50,7 @@ apksigner verify --verbose --print-certs app/build/outputs/apk/release/app-relea
 
 ### 安装包大小与设备架构
 
-1.0.5 默认生成四架构通用 APK。Expo 配置启用原生库与 JS 包压缩、R8 和资源裁剪，Release 构建同时压缩 DEX。当前网页只分发一个版本，机型不确定时选通用包。安装后系统会解压匹配的原生库，包体大小不能当作安装后的占用。
+默认生成四架构通用 APK。Expo 配置启用原生库与 JS 包压缩、R8 和资源裁剪，Release 构建同时压缩 DEX。当前网页只分发一个版本，机型不确定时选通用包。安装后系统会解压匹配的原生库，包体大小不能当作安装后的占用。
 
 需要单独交付 ARM 设备时，在上方 Gradle 构建命令中追加相应参数。每次构建会写入同一输出路径，先按架构另存上一份文件。
 
@@ -67,6 +67,12 @@ python3 scripts/inspect_mobile_apk.py --expect universal apps/mobile-agent/andro
 ```
 
 已授权的连接设备可用 `adb shell getprop ro.product.cpu.abilist` 查看支持的架构。仅当结果包含 `arm64-v8a` 时使用 ARM64 专用包。详见[测量结果与实机验收](../../plan/mobile-apk-size.md)。
+
+## 手机 Gmail
+
+配对后暂停工作，在「设备 → Gmail 发件邮箱」识别本机 Gmail 写信页的发件地址。确认本人工作邮箱后，点「检查写信页并绑定此邮箱」。助手用 `beacon-check@example.invalid` 检查写入和回读，不触发发送。检查可能留下草稿。Gmail 或系统版本变化后如提示重新检查，请再次绑定。
+
+Android 只在相同写信窗口核对指定发件人、唯一收件人、空抄送和密送、主题和完整正文。提交动作沿用手机任务租约和本地中断日志。Gmail 页面不上传截图，不接入 AI 导航和通知回填。发件后核对见[操作手册](../../docs/操作手册.md#手机-gmail-发信)。本地回归和真机草稿测试不代表真实发件验收。
 
 ## 手机执行中断与结果核对
 

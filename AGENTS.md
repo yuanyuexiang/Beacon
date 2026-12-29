@@ -4,7 +4,9 @@
 
 Beacon 是餐厅菜单销售线索工具。T0/T1 技术探索已完成（`plan/exploration.md`），研究脚本位于 `scripts/`，现有工作台持续迭代。
 
-当前工作台、迁移 `d186a0010001` 与验收边界见[五轮优化说明](plan/workbench-optimization.md)。可选独立名单进程为 `cd apps/api && uv run python -m app.modules.leads.worker`，采用时关闭 API 内的名单线程。默认部署不变。专项验证为 `cd apps/api && uv run pytest tests/test_communication.py tests/test_assignment.py tests/test_conversations.py tests/test_mobile.py tests/test_mobile_notifications.py tests/test_workflow_worker.py -q`。浏览器回归按说明使用全模拟接口。
+手机 Gmail 使用本人绑定的手机助手 1.0.6（协议 4），迁移头 `d187a0010001`。先更新后端再接入手机。验证用 `cd apps/api && uv run pytest tests/test_mobile_gmail.py tests/test_migrations.py tests/test_sendflow.py tests/test_mobile.py tests/test_gmail.py -q`，浏览器用 `uv run --project apps/api --extra maps-worker python scripts/verify_simple_send_ui.py`（全部接口模拟）。实际发信需另行授权，见[手机 Gmail 计划与实测](plan/mobile-gmail.md)。
+
+工作台基础迁移 `d186a0010001` 与验收边界见[五轮优化说明](plan/workbench-optimization.md)。可选独立名单进程为 `cd apps/api && uv run python -m app.modules.leads.worker`，采用时关闭 API 内的名单线程。默认部署不变。专项验证为 `cd apps/api && uv run pytest tests/test_communication.py tests/test_assignment.py tests/test_conversations.py tests/test_mobile.py tests/test_mobile_notifications.py tests/test_workflow_worker.py -q`。浏览器回归按说明使用全模拟接口。
 
 Android 正式包的签名与版本见[手机助手构建说明](apps/mobile-agent/README.md#android-正式签名)。在 `apps/mobile-agent/android` 运行 `apksigner verify --verbose --print-certs app/build/outputs/apk/release/app-release.apk` 核对正式证书。 在仓库根目录运行 `python3 scripts/inspect_mobile_apk.py --expect universal apps/mobile-agent/android/app/build/outputs/apk/release/app-release.apk` 核对通用包架构与大小。专用包改用 `--expect arm` 或 `--expect arm64`，见[APK 体积分析](plan/mobile-apk-size.md)。
 

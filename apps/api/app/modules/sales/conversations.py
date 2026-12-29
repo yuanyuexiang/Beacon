@@ -148,6 +148,7 @@ def project(db: Session, lead_id: uuid.UUID, operator: str, *, include_deleted: 
             body = social.payload.get("text", body)
         if key in phone_rows and task.execution_mode == "mobile":
             body = phone_rows[key].snapshot.get("body", body)
+            subject = phone_rows[key].snapshot.get("subject", subject)
         rows[contact_key]["messages"].append(
             {
                 "id": "task:" + key,
@@ -160,6 +161,11 @@ def project(db: Session, lead_id: uuid.UUID, operator: str, *, include_deleted: 
                 "subject": subject,
                 "status": latest["status"] if latest else task.status.value,
                 "source": task.execution_mode,
+                "mobile_sender": phone_rows[key].snapshot.get("sender")
+                if task.execution_mode == "mobile"
+                and key in phone_rows
+                and phone_rows[key].snapshot.get("channel") == "gmail"
+                else None,
                 "error": (latest or {}).get("error") or task.status_reason,
                 "deliveries": records,
             }

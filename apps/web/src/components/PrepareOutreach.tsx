@@ -8,13 +8,22 @@ import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 import { api, json } from "@/lib/api";
 import { Assignee, CHANNELS, Draft, LeadContext, MODES, Prepared, taskLink } from "@/lib/communication";
-import { defaultExecutionMode } from "@/lib/mobile-channels";
+import { defaultExecutionMode, ExecutionPhone } from "@/lib/mobile-channels";
 import { channelLabel } from "@/lib/format";
 
 export default function PrepareOutreach({ open, leadIds, batchKey, returnTo, onClose, onChanged, initialChannel = "email", savedDrafts, purpose = "initial", onViewMenus, embedded = false, initialContactId, preferredAnalysisId, dataRevision, selectionRequest, onSelectedContact, onSelectionBusyChange }: { onSelectedContact?: (id: string | null) => void; onSelectionBusyChange?: (busy: boolean) => void; onViewMenus?: () => void; embedded?: boolean; dataRevision?: string; selectionRequest?: number; initialContactId?: string; preferredAnalysisId?: string; open: boolean; leadIds: string[]; batchKey?: string; returnTo: string; onClose: () => void; onChanged?: () => void; initialChannel?: string; savedDrafts?: Draft[]; purpose?: "initial" | "followup" }) {
   const [channel, setChannel] = useState(initialChannel);
   const channelRef = useRef(channel);
   useEffect(() => { channelRef.current = channel; }, [channel]);
+  const [personal, setPersonal] = useState(false);
+  useEffect(() => {
+    if (!open || channel !== "email") return;
+    let active = true;
+    api<ExecutionPhone[]>("/api/mobile/devices").then(list => {
+      if (active) setPersonal(list.some(phone => !!phone.gmail && phone.status !== "revoked"));
+    }).catch(() => { /* The server also enforces the sender on every preview. */ });
+    return () => { active = false; };
+  }, [open, channel]);
   const [mode, setMode] = useState(defaultExecutionMode(initialChannel));
   const [assigned, setAssigned] = useState<string>();
   const [rows, setRows] = useState<Prepared[]>([]);
@@ -75,14 +84,15 @@ export default function PrepareOutreach({ open, leadIds, batchKey, returnTo, onC
     return () => { active = false; };
   }), [open, initialChannel, savedDrafts, embedded, initialContactId, leadKey, purpose, identity, dataRevision, selectionRequest]);
 
-  const check = async () => { rowsEpoch.current++; setBusy(true); setError(undefined); const collected: Prepared[] = []; try { for (let offset = 0; offset < leadIds.length; offset += 25) { const next = await api<{ items: Prepared[] }>("/api/communication/prepare", json({ lead_ids: leadIds.slice(offset, offset + 25), channel, execution_mode: mode, batch_key: batchKey, assigned_to: assigned, purpose })); collected.push(...next.items); setRows([...collected]); setNote(leadIds.length > 1 ? `已准备 ${collected.length}/${leadIds.length} 家` : undefined); } onChanged?.(); } catch (e) { setError((e as Error).message); } finally { setBusy(false); } };
+  const selectedMode = channel === "email" && mode === "gmail" ? defaultExecutionMode(channel,personal) : mode;
+  const check = async () => { rowsEpoch.current++; setBusy(true); setError(undefined); const collected: Prepared[] = []; try { for (let offset = 0; offset < leadIds.length; offset += 25) { const next = await api<{ items: Prepared[] }>("/api/communication/prepare", json({ lead_ids: leadIds.slice(offset, offset + 25), channel, execution_mode: selectedMode, batch_key: batchKey, assigned_to: assigned, purpose })); collected.push(...next.items); setRows([...collected]); setNote(leadIds.length > 1 ? `已准备 ${collected.length}/${leadIds.length} 家` : undefined); } onChanged?.(); } catch (e) { setError((e as Error).message); } finally { setBusy(false); } };
   const body = <>
     {embedded && context && !rows.length && <Typography.Paragraph type="secondary">请从左侧选择一个联系方式，开始准备消息。渠道会自动确定，无需重复选择。</Typography.Paragraph>}
 
 
     {error && <Alert type="error" showIcon message={error} style={{ marginBottom: 12 }} />}
     {!embedded && <Alert type="info" showIcon message="逐家准备和确认消息；打开页面或生成草稿不会发送。" style={{ marginBottom: 12 }} />}
-    {!embedded && <Space wrap style={{ marginBottom: 12 }}><Select aria-label="触达渠道" value={channel} options={[...CHANNELS, ...Array.from(new Set(context?.contacts.map((c) => c.channel) || [])).filter((c) => c !== "post" && !CHANNELS.some((o) => o.value === c)).map((value) => ({ value, label: Array.from(new Set(context?.contacts.filter((c) => c.channel === value).map((c) => channelLabel(c.channel, c.contact_ref)) || [])).join("／") || channelLabel(value) }))]} style={{ width: 180 }} disabled={locked || (!embedded && !!rows.length)} onChange={(v) => { setChannel(v); setMode(defaultExecutionMode(v)); if (embedded) { const existing = context?.drafts?.find((d) => d.channel === v); setRows(existing ? [{ lead_id: existing.lead_id, draft: existing }] : []); } }} />{!rows.length && <Select aria-label="默认执行方式" value={mode} style={{ width: 220 }} disabled={busy} options={MODES.filter((m) => m.value === "manual" || (m.value === "mobile" && defaultExecutionMode(channel) === "mobile") || (m.value === "gmail" && channel === "email") || (m.value === "social" && ["facebook", "instagram"].includes(channel)))} onChange={setMode} />}{!rows.length && <Select allowClear aria-label="默认负责人" placeholder="负责人（默认门店负责人）" value={assigned} onChange={setAssigned} disabled={busy} style={{ width: 200 }} options={assignees.map((a) => ({ value: a.username, label: a.display_name || a.username }))} /> }{!rows.length && <Button loading={busy} onClick={() => check()} disabled={!leadIds.length}>{embedded ? "准备消息" : "准备选中客户"}</Button>}</Space>}
+    {!embedded && <Space wrap style={{ marginBottom: 12 }}><Select aria-label="触达渠道" value={channel} options={[...CHANNELS, ...Array.from(new Set(context?.contacts.map((c) => c.channel) || [])).filter((c) => c !== "post" && !CHANNELS.some((o) => o.value === c)).map((value) => ({ value, label: Array.from(new Set(context?.contacts.filter((c) => c.channel === value).map((c) => channelLabel(c.channel, c.contact_ref)) || [])).join("／") || channelLabel(value) }))]} style={{ width: 180 }} disabled={locked || (!embedded && !!rows.length)} onChange={(v) => { setChannel(v); setMode(defaultExecutionMode(v)); if (embedded) { const existing = context?.drafts?.find((d) => d.channel === v); setRows(existing ? [{ lead_id: existing.lead_id, draft: existing }] : []); } }} />{!rows.length && <Select aria-label="默认执行方式" value={selectedMode} style={{ width: 220 }} disabled={busy} options={MODES.filter((m) => m.value === "manual" || (m.value === "mobile" && (channel === "email" || defaultExecutionMode(channel) === "mobile")) || (m.value === "gmail" && channel === "email" && !personal) || (m.value === "social" && ["facebook", "instagram"].includes(channel))).map(m => channel === "email" && m.value === "mobile" ? {...m,label:"手机 Gmail"} : m)} onChange={setMode} />}{!rows.length && <Select allowClear aria-label="默认负责人" placeholder="负责人（默认门店负责人）" value={assigned} onChange={setAssigned} disabled={busy} style={{ width: 200 }} options={assignees.map((a) => ({ value: a.username, label: a.display_name || a.username }))} /> }{!rows.length && <Button loading={busy} onClick={() => check()} disabled={!leadIds.length}>{embedded ? "准备消息" : "准备选中客户"}</Button>}</Space>}
     {identityError && <Alert type="warning" showIcon message={identityError} action={<Link href="/settings?section=profile">检查服务资料</Link>} style={{ marginBottom: 12 }} />}
     {(!embedded || rows.length > 0) && <Collapse size="small" ghost style={{ marginBottom: 12 }} items={[{ key: "sender", label: "署名设置", children: <div className="lead-sender-fields"><Space wrap><label>发件身份<Input.TextArea rows={3} aria-label="发件身份" value={sender} onChange={(e) => setSender(e.target.value)} placeholder="真实发件身份" /></label><label>退出说明<Input aria-label="退出说明" value={optOut} onChange={(e) => setOptOut(e.target.value)} /></label></Space></div> }]} />}
 

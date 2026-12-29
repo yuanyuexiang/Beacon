@@ -12,7 +12,7 @@ it('shows actual platform names and never treats arbitrary links as phone channe
   expect(mobilePlatform('other_social', 'https://www.youtube.com/@shop')).toBe('youtube');
   expect(mobilePlatform('other_social', 'https://x.com/shop')).toBe('x');
   expect(mobilePlatform('other_social', 'https://youtube.com.evil.test/shop')).toBeUndefined();
-  expect(mobilePlatform('email', 'mail@example.com')).toBeUndefined();
+  expect(mobilePlatform('email', 'mail@example.com')).toBe('gmail');
 });
 it('exposes explicit requests without a hidden public-comment fallback', () => {
   expect(MOBILE_ACTIONS.linkedin.map(a => a.value)).toContain('inmail');
@@ -33,4 +33,16 @@ it('keeps a locked phone online and accepts queued work without claiming readine
   expect(phoneUnavailableReason(phone,'facebook')).toBeUndefined();
   expect(phoneStatusLabel({...phone,status:'paired'})).toBe('在线 · 执行已暂停');
   expect(phoneStatusLabel({...phone,online:false})).toBe('离线');
+});
+
+it('uses only a verified Gmail phone for personal email, independent of social accounts', () => {
+  const d = {id:'mine', label:'Phone', online:true, status:'ready', capabilities:{protocol:4, installed:['gmail'], accessibility:true}};
+  expect(defaultExecutionMode('email', true)).toBe('mobile');
+  expect(MOBILE_ACTIONS.gmail.map(a => a.value)).toEqual(['send_email']);
+  expect(phoneUnavailableReason(d, 'gmail')).toContain('绑定');
+  const verified = {...d,gmail:{address:'sales@example.org',revision:'rev'}};
+  expect(phoneUnavailableReason(verified, 'gmail')).toBeUndefined();
+  expect(phoneUnavailableReason({...verified, capabilities:{...d.capabilities,protocol:3}}, 'gmail')).toContain('升级');
+  expect(phoneUnavailableReason({...verified, capabilities:{...d.capabilities,installed:[]}}, 'gmail')).toContain('未安装');
+  expect(phoneUnavailableReason({...verified,online:false}, 'gmail')).toContain('离线');
 });

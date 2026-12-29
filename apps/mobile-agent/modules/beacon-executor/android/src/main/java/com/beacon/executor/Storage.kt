@@ -33,11 +33,13 @@ class Vault(val c: Context) {
     val cipher = Cipher.getInstance("AES/GCM/NoPadding").apply { init(Cipher.DECRYPT_MODE, key(), GCMParameterSpec(128, Base64.decode(parts[0], Base64.NO_WRAP))) }
     return String(cipher.doFinal(Base64.decode(parts[1], Base64.NO_WRAP)))
   }
-  fun save(server: String, token: String) {
+  fun save(server: String, token: String, newPairing: Boolean = false) {
     check(validServer(server)) { "Invalid server address" }
     val cipher = Cipher.getInstance("AES/GCM/NoPadding").apply { init(Cipher.ENCRYPT_MODE, key()) }
     val encrypted = cipher.doFinal(token.toByteArray())
-    check(prefs.edit().putString("server", server).putString("token", Base64.encodeToString(encrypted, Base64.NO_WRAP))
+    val settings = prefs.edit()
+    if (newPairing) isolateHistory(settings)
+    check(settings.putString("server", server).putString("token", Base64.encodeToString(encrypted, Base64.NO_WRAP))
       .putString("iv", Base64.encodeToString(cipher.iv, Base64.NO_WRAP)).commit())
   }
   fun read(): Map<String, String> {
@@ -49,7 +51,13 @@ class Vault(val c: Context) {
   }
   fun disconnected(): Boolean = prefs.getBoolean("disconnected", false)
   fun setDisconnected(value: Boolean) { check(prefs.edit().putBoolean("disconnected", value).commit()) }
-  fun clearConnection() { check(prefs.edit().remove("server").remove("token").remove("iv").putBoolean("disconnected", true).commit()) }
+  private fun isolateHistory(settings: android.content.SharedPreferences.Editor) {
+    // Keep old on-device logs out of subsequent pairings, including after an offline re-pair.
+    settings.putString("journal", "beacon-${java.util.UUID.randomUUID()}.db").remove("account").remove("accounts")
+    c.getSharedPreferences("gmail-check", Context.MODE_PRIVATE).edit().clear().apply()
+  }
+  fun journalName() = prefs.getString("journal", "beacon-execution.db")
+  fun clearConnection() { check(prefs.edit().also(::isolateHistory).remove("server").remove("token").remove("iv").putBoolean("disconnected", true).commit()) }
   fun rememberAccount(account: String) {
     check(account.matches(Regex("^\\+[1-9][0-9]{6,14}$"))) { "请输入完整国际电话号码" }
     check(prefs.edit().putString("account", account).commit())
@@ -63,7 +71,7 @@ class Vault(val c: Context) {
   fun account(): String = prefs.getString("account", "") ?: ""
 }
 
-class Journal(private val c: Context) : SQLiteOpenHelper(c, "beacon-execution.db", null, 2) {
+class Journal(private val c: Context) : SQLiteOpenHelper(c, Vault(c).journalName(), null, 2) {
   override fun onCreate(db: SQLiteDatabase) { db.execSQL("CREATE TABLE journal (id TEXT PRIMARY KEY, value TEXT NOT NULL)"); noticesTable(db) }
   override fun onUpgrade(db: SQLiteDatabase, old: Int, new: Int) { if (old < 2) noticesTable(db) }
   private fun noticesTable(db: SQLiteDatabase) { db.execSQL("CREATE TABLE IF NOT EXISTS notices (id TEXT PRIMARY KEY, value TEXT NOT NULL, created INTEGER NOT NULL, reported INTEGER NOT NULL DEFAULT 0)") }

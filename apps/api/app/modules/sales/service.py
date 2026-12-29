@@ -248,6 +248,13 @@ def open_task(db: Session, t: ManualTask, by: str) -> ManualTask:
 
 
 def check_gmail_in_flight(db: Session, t: ManualTask) -> None:
+    if t.channel == Channel.email:
+        from app.modules.mobile import mail
+
+        contact = db.get(ChannelEligibility, t.eligibility_id)
+        piece = db.get(ContentPiece, t.content_id)
+        if contact and piece and mail.duplicate(db, contact.contact_ref or "", piece.body_text or "", t.id):
+            raise SalesError("该邮箱有相同的在途或待核对邮件，请先核实原邮件")
     from app.modules.mobile.models import Execution
 
     mobile = db.scalar(select(Execution).where(Execution.task_id == t.id))

@@ -27,6 +27,7 @@ export default function ConversationTimeline({ conversation, contacts, actions, 
     {conversation.messages.map(m => <article className={`conversation-message ${m.direction}`} key={m.id}>
       <div className="conversation-message-meta">{m.direction === "outbound" ? (["sent", "sent_manual", "sent_email", "sent_social"].includes(m.status) ? "我们发出" : "本次触达") : m.direction === "note" ? "备注" : "客户回复"} · {new Date(m.at).toLocaleString("zh-CN")}</div>
       <div className="conversation-bubble">
+        {m.mobile_sender && <Typography.Paragraph type="secondary" style={{overflowWrap:"anywhere",marginBottom:4}}>手机 Gmail · {m.mobile_sender}</Typography.Paragraph>}
         {m.subject && <Typography.Paragraph strong style={{marginBottom:8}}>{m.subject}</Typography.Paragraph>}
         <div style={{whiteSpace:"pre-wrap",overflowWrap:"anywhere"}}>{m.body}</div>
         {m.headers_only && <Typography.Paragraph type="secondary" style={{marginTop:8,marginBottom:0}}>仅同步了邮件头，尚未读取回复正文。</Typography.Paragraph>}

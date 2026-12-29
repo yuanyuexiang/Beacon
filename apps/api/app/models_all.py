@@ -16,4 +16,11 @@ from app.modules.sales.preparation import ConversationRead, Preparation  # noqa:
 
 __all__ = ["Base"]
 
-from app.modules.mobile.models import Device, Execution, Pairing, ReplyNotification, ReplyThread  # noqa: F401, E402
+from app.modules.mobile.models import (  # noqa: F401, E402
+    Device,
+    Execution,
+    GmailBinding,
+    Pairing,
+    ReplyNotification,
+    ReplyThread,
+)

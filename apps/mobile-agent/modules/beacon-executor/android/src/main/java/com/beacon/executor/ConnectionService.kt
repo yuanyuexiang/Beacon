@@ -51,11 +51,11 @@ class ConnectionService : Service() {
       if (vault.disconnected() || vault.read()["token"].isNullOrBlank()) { stopSelf(); return }
       val s = PhoneService.instance
       val unlocked = unlocked(this)
-      val installed = PlatformAdapters.packages.filterValues { pkgs -> pkgs.any { try { packageManager.getPackageInfo(it, 0); true } catch (_: Exception) { false } } }.keys
+      val installed = PlatformAdapters.installedApps.filterValues { pkgs -> pkgs.any { try { packageManager.getPackageInfo(it, 0); true } catch (_: Exception) { false } } }.keys
       val appVersion = packageManager.getPackageInfo(packageName, 0).versionName.orEmpty()
       val payload = JSONObject().put("account", vault.account()).put("accounts", JSONObject(vault.accounts()))
         .put("installed", JSONArray(installed.toList())).put("ready", s?.autoEnabled == true)
-        .put("accessibility", s != null).put("unlocked", unlocked).put("app_version", appVersion).put("protocol", 3)
+        .put("accessibility", s != null).put("unlocked", unlocked).put("app_version", appVersion).put("protocol", 4)
       post(this, "/heartbeat", payload)
       if (stopped || vault.disconnected() || vault.read() != session) return
       lastContact = System.currentTimeMillis(); executionReady = payload.optBoolean("ready"); connected = true; error = ""; failures = 0

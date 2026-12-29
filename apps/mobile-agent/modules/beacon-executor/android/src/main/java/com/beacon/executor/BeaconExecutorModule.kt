@@ -33,7 +33,10 @@ class BeaconExecutorModule : Module() {
         "unlocked" to ConnectionService.unlocked(c),
         "running" to (PhoneService.instance?.running ?: false), "journal" to Journal(c).latest(),
         "history" to Journal(c).recent(), "savedAccount" to Vault(c).account(), "savedAccounts" to Vault(c).accounts(),
-        "installed" to PlatformAdapters.packages.filterValues { pkgs -> pkgs.any { try { c.packageManager.getPackageInfo(it, 0); true } catch (_: Exception) { false } } }.keys.toList())
+        "installed" to PlatformAdapters.installedApps.filterValues { pkgs -> pkgs.any { try { c.packageManager.getPackageInfo(it, 0); true } catch (_: Exception) { false } } }.keys.toList())
+    }
+    AsyncFunction("inspectGmail") { address: String ->
+      (PhoneService.instance ?: error("请先开启 Beacon 无障碍服务")).inspectGmail(address)
     }
     AsyncFunction("inspectAccount") { channel: String -> (PhoneService.instance ?: error("请先在设备页开启 Beacon 无障碍服务")).inspectAccount(channel) }
     Function("notificationStatus") { NotificationMonitor.status(context()) }
@@ -46,7 +49,7 @@ class BeaconExecutorModule : Module() {
     Function("configure") { server: String, token: String ->
       check(Journal(context()).unfinished().isEmpty()) { "请先恢复未回填记录" }
       PhoneService.instance?.pauseAutomatic(); ConnectionService.stop(context())
-      NotificationMonitor.configure(context(), "[]"); Vault(context()).save(server, token); Vault(context()).setDisconnected(false)
+      NotificationMonitor.configure(context(), "[]"); Vault(context()).save(server, token, newPairing = true); Vault(context()).setDisconnected(false)
     }
     Function("updateAddress") { server: String, previous: String ->
       val c = context(); val old = Vault(c).read()

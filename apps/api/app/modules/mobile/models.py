@@ -84,3 +84,17 @@ class ReplyThread(UUIDPk, Timestamped, Base):
 Index("ix_mobile_reply_notification_status_created_at", ReplyNotification.status, ReplyNotification.created_at)
 
 Index("ix_mobile_execution_device_id_status_created_at", Execution.device_id, Execution.status, Execution.created_at)
+
+
+class GmailBinding(Base):
+    """Explicit, device-verified sender. A heartbeat must never be able to change this."""
+
+    __tablename__ = "mobile_gmail_binding"
+    owner: Mapped[str] = mapped_column(
+        String(64), ForeignKey("operator.username", ondelete="CASCADE"), primary_key=True
+    )
+    device_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("mobile_device.id", ondelete="CASCADE"), unique=True
+    )
+    address: Mapped[str] = mapped_column(String(254), unique=True)
+    revision: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), default=uuid.uuid4)

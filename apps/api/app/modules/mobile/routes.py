@@ -23,6 +23,7 @@ from app.core.db import get_db
 from app.core.models import Operator
 from app.modules.content.models import ContentPiece
 from app.modules.leads.models import Lead
+from app.modules.mobile import mail
 from app.modules.mobile.assistance import PageIn
 from app.modules.mobile.assistance import assist as assist_page
 from app.modules.mobile.channels import PLATFORMS, destination
@@ -61,7 +62,7 @@ class Heartbeat(Input):
     accessibility: bool = False
     unlocked: bool | None = None
     app_version: str = Field(max_length=64)
-    protocol: Literal[1, 2, 3] = 1
+    protocol: Literal[1, 2, 3, 4] = 1
 
 
 class QueueIn(Input):
@@ -292,7 +293,8 @@ def devices(db: Session = Depends(get_db), op: Operator = Depends(current_operat
     if not rows:
         return []
     activity = device_activity(db, [d.id for d in rows], web=True)
-    return [{**public_device(d), **activity[d.id]} for d in rows]
+    sender = mail.binding(db, op.username)
+    return [{**public_device(d), "gmail": mail.public_binding(sender, d), **activity[d.id]} for d in rows]
 
 
 @router.post("/devices/{identity}/revoke")
@@ -338,6 +340,18 @@ def unbind_device(d: Device = Depends(device_auth), db: Session = Depends(get_db
     return {"unbound": True}
 
 
+class GmailBindingIn(Input):
+    address: str | None
+    verified_from: str | None = None
+
+
+@worker_router.post("/gmail")
+def configure_gmail(body: GmailBindingIn, d: Device = Depends(device_auth), db: Session = Depends(get_db)):
+    if body.address is not None and mail.address(body.address) != mail.address(body.verified_from):
+        raise HTTPException(409, "实际发件地址不符，请在 Gmail 切换至工作邮箱")
+    return mail.bind(db, d, body.address)
+
+
 @worker_router.post("/heartbeat")
 def heartbeat(body: Heartbeat, d: Device = Depends(device_auth), db: Session = Depends(get_db)):
     if body.protocol == 1 and not re.fullmatch(r"\+[1-9][0-9]{6,14}", body.account):
@@ -356,7 +370,8 @@ def heartbeat(body: Heartbeat, d: Device = Depends(device_auth), db: Session = D
         for j in db.scalars(
             select(Execution).where(Execution.device_id == d.id, Execution.status.in_(["queued", "claimed"]))
         ):
-            j.status, j.error = "cancelled", "本方账号改变，请重新确认"
+            if j.snapshot.get("channel") != "gmail":
+                j.status, j.error = "cancelled", "本方账号改变，请重新确认"
     if body.label and body.label.strip():
         d.label = body.label.strip()
     d.account, d.last_seen_at = body.account, service.now()
@@ -377,6 +392,7 @@ def device_state(d: Device = Depends(device_auth), db: Session = Depends(get_db)
         "account": d.account,
         "accounts": (d.capabilities or {}).get("accounts", {"whatsapp": d.account} if d.account else {}),
         "label": d.label,
+        "gmail": mail.public_binding(mail.binding(db, d.owner), d),
         "pending_count": count or 0,
     }
 
@@ -424,8 +440,10 @@ def checks(db: Session, t: ManualTask, d: Device, confirmed_by: str, action: str
     service.check_can_contact(db, e, p)
     if t.content_hash != p.content_hash:
         raise HTTPException(409, "消息已变化，请重新确认")
+    if t.channel.value == "email" and (t.execution_mode != "mobile" or not t.assigned_to):
+        raise HTTPException(409, "请在邮件编辑区选择手机 Gmail 并重新预览确认")
     return destination_payload(
-        db, t.lead_id, t.channel.value, e.contact_ref, p, d, t.assigned_to or t.created_by, confirmed_by, action
+        db, t.lead_id, t.channel.value, e.contact_ref, p, d, t.assigned_to or t.created_by, confirmed_by, action, t.id
     )
 
 
@@ -439,8 +457,41 @@ def destination_payload(
     assigned_to: str | None,
     confirmed_by: str,
     action: str = "direct_message",
+    task_id: uuid.UUID | None = None,
 ) -> dict:
     check_device_access(db, lead_id, d, assigned_to, confirmed_by)
+    if channel == "email":
+        if (
+            d.status != "ready"
+            or d.capabilities.get("connection_paused")
+            or not d.last_seen_at
+            or d.last_seen_at < service.now() - timedelta(seconds=90)
+            or not d.capabilities.get("accessibility")
+            or "gmail" not in d.capabilities.get("installed", [])
+        ):
+            raise HTTPException(409, "请在已安装 Gmail 的绑定手机开启工作并保持连接")
+        lead = db.get(Lead, lead_id)
+        if not lead:
+            raise HTTPException(404, "门店不存在")
+        envelope = mail.payload(
+            db,
+            lead,
+            d,
+            confirmed_by,
+            assigned_to,
+            contact_ref,
+            (p.spec or {}).get("subject", ""),
+            p.body_text or "",
+            action,
+            task_id,
+        )
+        return {
+            **envelope,
+            "content_hash": p.content_hash,
+            "lead_name": lead.name,
+            "owner": d.owner,
+            "task_owner": assigned_to,
+        }
     try:
         platform, target = destination(channel, contact_ref)
     except ValueError as exc:
@@ -669,6 +720,11 @@ def result(identity: uuid.UUID, body: ResultIn, d: Device = Depends(device_auth)
 
     t = task_for(db, j.task_id)
     db.refresh(t, with_for_update=True)
+    if j.snapshot.get("channel") == "gmail":
+        if body.screenshot or body.status not in {"unknown", "failed", "needs_action"}:
+            raise HTTPException(422, "手机邮件需在工作台核实结果，不接受设备直接标记已发送或上传截图")
+        if j.started_at and body.status in {"failed", "needs_action"}:
+            raise HTTPException(409, "已进入发件阶段，需核对原邮件")
     apply_result(j, t, body, d.owner)
     db.commit()
     return public_job(j)
@@ -710,6 +766,8 @@ def inbound(identity: uuid.UUID, body: InboundIn, d: Device = Depends(device_aut
     j = db.get(Execution, identity)
     if not j or j.device_id != d.id:
         raise HTTPException(404, "执行记录不存在")
+    if j.snapshot.get("channel") == "gmail":
+        raise HTTPException(409, "请在网页客户沟通中按邮箱记录回复")
     t = task_for(db, j.task_id)
     try:
         check_device_access(db, j.lead_id, d, t.assigned_to or t.created_by, d.owner)
@@ -756,6 +814,8 @@ class ProgressIn(AttemptIn):
 
 def navigation_job(db: Session, identity: uuid.UUID, device: Device, body: AttemptIn) -> Execution:
     j = attempt(db, identity, device, body)
+    if j.snapshot.get("channel") == "gmail":
+        raise HTTPException(409, "手机 Gmail 禁用页面导航和截图")
     if j.status != "claimed" or not j.lease_until or j.lease_until < service.now():
         raise HTTPException(409, "任务已停止或执行租约过期")
     payload = checked(db, task_for(db, j.task_id), device, j.confirmed_by, j.snapshot.get("action", "direct_message"))
@@ -797,6 +857,8 @@ def execution_progress(
     j = attempt(db, identity, d, body)
     if j.status not in {"claimed", "sending"} or not j.lease_until or j.lease_until < service.now():
         raise HTTPException(409, "任务已停止或执行租约过期")
+    if j.snapshot.get("channel") == "gmail" and (body.navigation_history or body.detail):
+        raise HTTPException(422, "手机 Gmail 只上报执行阶段")
     stages = {
         "opening": "正在打开目标主页",
         "finding_entry": "正在查找联系入口",
@@ -804,6 +866,8 @@ def execution_progress(
         "composing": "正在填写消息",
         "verifying_send": "正在核对发送结果",
     }
+    if j.snapshot.get("channel") == "gmail":
+        stages.update(opening="正在打开 Gmail 写信页", composing="正在核对发件地址和邮件内容")
     j.error = stages[body.stage] + (f"：{body.detail}" if body.detail else "")
     j.result = {**(j.result or {}), "progress": j.error, "stage": body.stage}
     if body.navigation_history:
@@ -819,6 +883,8 @@ def agent_step(
     from app.modules.mobile.agent import decide
 
     j = attempt(db, identity, d, body)
+    if j.snapshot.get("channel") == "gmail":
+        raise HTTPException(409, "手机 Gmail 禁用 AI 导航")
     if j.status not in {"claimed", "sending"} or not j.lease_until or j.lease_until < service.now():
         raise HTTPException(409, "任务已停止或执行租约过期")
     payload = checked(db, task_for(db, j.task_id), d, j.confirmed_by, j.snapshot.get("action", "direct_message"))

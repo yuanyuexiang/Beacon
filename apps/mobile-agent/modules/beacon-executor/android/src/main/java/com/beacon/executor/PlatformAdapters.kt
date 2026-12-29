@@ -21,6 +21,8 @@ object PlatformAdapters {
     "youtube" to listOf("com.google.android.youtube"),
     "x" to listOf("com.twitter.android")
   )
+  // Mail is installed separately and is never a social adapter or a notification source.
+  val installedApps = packages + ("gmail" to listOf(GmailCompose.PACKAGE))
   private val hosts = mapOf("facebook" to setOf("facebook.com", "www.facebook.com", "m.facebook.com"), "instagram" to setOf("instagram.com", "www.instagram.com"), "linkedin" to setOf("linkedin.com", "www.linkedin.com"), "tiktok" to setOf("tiktok.com", "www.tiktok.com"), "youtube" to setOf("youtube.com", "www.youtube.com", "m.youtube.com"), "x" to setOf("x.com", "www.x.com", "twitter.com", "www.twitter.com"))
   fun open(c: Context, snapshot: JSONObject) {
     val channel = snapshot.getString("channel")
