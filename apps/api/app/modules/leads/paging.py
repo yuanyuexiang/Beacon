@@ -8,6 +8,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.core.models import Operator
+from app.integrations.social_profiles import is_platform_link
 from app.modules.leads.models import BatchLead, Lead, ScreeningClass
 from app.modules.menus.models import FetchStatus, MenuAnalysis, MenuAsset
 from app.modules.sales.activity import progress
@@ -91,8 +92,6 @@ def page(
     )
     if filters.missing == "website":
         query = query.where(func.coalesce(func.trim(Lead.website), "") == "")
-    if filters.missing == "contacts":
-        query = query.where(~contact.exists())
     if filters.missing == "menu":
         query = query.where(~fetched.exists())
     if filters.missing == "analysis":
@@ -112,9 +111,19 @@ def page(
         last_analysis = assets.join(MenuAnalysis).with_only_columns(func.max(MenuAnalysis.updated_at)).scalar_subquery()
         order = func.greatest(Lead.updated_at, last_contact, last_asset, last_analysis)
     ids = list(db.scalars(query.order_by(order.desc() if filters.descending else order.asc(), Lead.id)))
+    has_contact: set[uuid.UUID] = set()
+    if ids and (filters.missing == "contacts" or filters.sort == "follow_up"):
+        # 只判断是否存在，重复主页不影响结果。先按条件批量筛选，再分页。
+        rows = db.execute(
+            select(ChannelEligibility.lead_id, ChannelEligibility.channel, ChannelEligibility.contact_ref).where(
+                ChannelEligibility.lead_id.in_(query)
+            )
+        )
+        has_contact = {lead_id for lead_id, channel, value in rows if not is_platform_link(channel.value, value or "")}
+        if filters.missing == "contacts":
+            ids = [lead_id for lead_id in ids if lead_id not in has_contact]
     if filters.sort == "follow_up" and ids:
         states = progress(db, ids)
-        has_contact = set(db.scalars(query.where(contact.exists())))
         reviewed = set(
             db.scalars(
                 query.where(fetched.where(current.where(MenuAnalysis.review_state == "reviewed").exists()).exists())

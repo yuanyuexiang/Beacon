@@ -115,3 +115,5 @@ actionlint .github/workflows/ci-cd.yml
 区分流程已设计、桌面验证已运行、商业效果已验证。没有名单和结果，不勾选验证任务。关键规则测试优先于全局覆盖率；保留独立验收样本，报告实际分子/分母，不把样本零错误当线上保证。模拟 UI 回归、单元测试通过不等于真实授权、真实发送或云端部署通过，汇报时分开说明；镜像构建等未完成的验收如实标注。
 
 成本分 setup/processing/outreach，人工与工具同质量对照。真实联系须具备经营身份、预算、审核负责人、销售负责人、逐条渠道准入与明确执行安排。
+
+2026-12-29 社媒联系方式：从独立官网提取社媒主页，直接提供的社媒地址只识别账号，不抓平台正文。平台功能页从当前列表和触达目标中排除，原记录和沟通历史保留。专项 `cd apps/api && uv run pytest tests/test_social_profiles.py tests/test_social_intake.py tests/test_social_counts.py tests/test_social_visibility.py -q`，使用本地样例与隔离测试库。无迁移，无需重装手机助手。见 [操作手册](docs/操作手册.md)。

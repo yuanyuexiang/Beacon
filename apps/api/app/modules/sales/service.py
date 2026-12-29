@@ -10,9 +10,11 @@ from datetime import UTC, datetime
 from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
+from app.integrations.social_profiles import classify_profile, identity
 from app.modules.content import service as content_service
 from app.modules.content.models import ContentPiece
 from app.modules.leads.models import Lead
+from app.modules.sales.contact_visibility import PROFILE_REQUIRED, existing_contact, invalid_profile, target_issue
 from app.modules.sales.models import (
     Channel,
     ChannelEligibility,
@@ -48,17 +50,14 @@ def upsert_eligibility(db: Session, lead_id: uuid.UUID, data: dict, by: str) -> 
     if elig == Eligibility.allowed and (not (data.get("evidence") or "").strip() or not data.get("rule_version")):
         raise SalesError("eligibility=allowed 必须提供证据与规则版本")
     contact_ref = (data.get("contact_ref") or "").strip() or None
-    row = db.scalar(
-        select(ChannelEligibility).where(
-            ChannelEligibility.lead_id == lead_id,
-            ChannelEligibility.channel == Channel(data["channel"]),
-            ChannelEligibility.contact_ref.is_(None)
-            if contact_ref is None
-            else ChannelEligibility.contact_ref == contact_ref,
-        )
-    )
+    channel = Channel(data["channel"])
+    if invalid_profile(channel, contact_ref):
+        raise SalesError(PROFILE_REQUIRED)
+    row = existing_contact(db, lead_id, channel, contact_ref)
+    if row and row.contact_ref != contact_ref:
+        raise SalesError("该社媒账号已记录，请直接在原联系方式上核验与设置")
     if row is None:
-        row = ChannelEligibility(lead_id=lead_id, channel=Channel(data["channel"]), contact_ref=contact_ref)
+        row = ChannelEligibility(lead_id=lead_id, channel=channel, contact_ref=contact_ref)
         db.add(row)
     row.contact_source = data.get("contact_source")
     row.contact_collected_at = data.get("contact_collected_at")
@@ -82,7 +81,21 @@ def is_suppressed(db: Session, lead_id: uuid.UUID, contact_ref: str | None) -> S
         if "@" in value and "://" not in value:
             match = func.lower(func.trim(Suppression.contact_ref)) == value.lower()
         conds.append((Suppression.scope == SuppressionScope.contact) & match)
-    return db.scalar(select(Suppression).where(or_(*conds)).limit(1))
+    direct = db.scalar(select(Suppression).where(or_(*conds)).limit(1))
+    if direct or not contact_ref or not classify_profile(contact_ref):
+        return direct
+    # 既有抑制记录保存原地址，包含移动域、跟踪参数、数字主页和 profile.php 等写法。
+    key = identity("other_social", contact_ref)
+    query = select(Suppression).where(
+        Suppression.scope == SuppressionScope.contact, Suppression.contact_ref.contains("://")
+    )
+    # 通常只需比较带同一账号名或 ID 的少量地址。保留可能经转义的原始链接。
+    name = key.rsplit("/", 1)[-1]
+    if "%" not in name:
+        query = query.where(
+            or_(Suppression.contact_ref.icontains(name, autoescape=True), Suppression.contact_ref.contains("%"))
+        )
+    return next((s for s in db.scalars(query) if identity("other_social", s.contact_ref or "") == key), None)
 
 
 def recipient_confirmed(db: Session, elig: ChannelEligibility, piece: ContentPiece) -> bool:
@@ -111,6 +124,8 @@ def check_can_contact(
         db.refresh(elig)
     if elig.lead_id != content.lead_id:
         raise SalesError("准入记录与内容不属于同一线索")
+    if issue := target_issue(db, elig):
+        raise SalesError(issue)
     if (content.spec or {}).get("channel") and (content.spec or {})["channel"] != elig.channel.value:
         raise SalesError("消息生成渠道与所选联系方式不一致，请为当前渠道重新起草")
     if (content.spec or {}).get("recipient_id") and (content.spec or {})["recipient_id"] != str(elig.id):

@@ -11,10 +11,12 @@ from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import distinct_on
 from sqlalchemy.orm import Session, load_only
 
+from app.integrations.social_profiles import identity
 from app.modules.content.models import ContentPiece, ContentStatus
 from app.modules.leads.models import Batch, BatchLead, Lead, ScreeningClass
 from app.modules.menus.models import FetchStatus, MenuAnalysis, MenuAsset
 from app.modules.sales import channel_conditions
+from app.modules.sales.contact_visibility import visible_contacts
 from app.modules.sales.models import SENT as SENT_STATUSES
 from app.modules.sales.models import (
     ChannelEligibility,
@@ -147,7 +149,7 @@ def per_lead_rows(db: Session, batch: Batch) -> list[dict]:
         )
     )
     blocked_contacts = {
-        v.strip().lower() if "@" in v and "://" not in v else v
+        v.strip().lower() if "@" in v and "://" not in v else identity("other_social", v)
         for v in db.scalars(select(Suppression.contact_ref).where(Suppression.scope == SuppressionScope.contact))
         if v
     }
@@ -159,11 +161,16 @@ def per_lead_rows(db: Session, batch: Batch) -> list[dict]:
         confirmed_assets = any(a.id in reviewed for a in fetched)
         eligs = by_contact[lead.id]
         suppressed = lead.id in blocked
+        # 当前可联系渠道按展示规则统计，历史回复归属仍需匹配全部原始联系方式。
         allowed = [
             e
-            for e in eligs
+            for e in visible_contacts(eligs)
             if e.eligibility == Eligibility.allowed
-            and (e.contact_ref.strip().lower() if e.contact_ref and e.channel.value == "email" else e.contact_ref)
+            and (
+                e.contact_ref.strip().lower()
+                if e.contact_ref and e.channel.value == "email"
+                else identity("other_social", e.contact_ref or "")
+            )
             not in blocked_contacts
             and e.contact_usable != "invalid"
             and not (e.review_due_at and e.review_due_at < checked_at)

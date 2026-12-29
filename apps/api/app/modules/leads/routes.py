@@ -314,24 +314,16 @@ def list_leads(
         leads, metadata = paging.page(db, batch_id, screening_class, op, filters, offset, limit)
     else:
         leads = list(service.list_leads(db, batch_id, screening_class, min(limit, 500), offset))
-    from app.modules.sales.models import ChannelEligibility  # 延迟导入：sales 依赖 leads
-
-    counts = dict(
-        db.execute(
-            select(ChannelEligibility.lead_id, func.count())
-            .where(ChannelEligibility.lead_id.in_([x.id for x in leads]))
-            .group_by(ChannelEligibility.lead_id)
-        ).all()
-    )
     from app.modules.leads.list_summary import summarize
     from app.modules.sales.activity import progress
 
-    states = progress(db, [lead.id for lead in leads])
-    summaries = summarize(db, [lead.id for lead in leads])
+    identities = [lead.id for lead in leads]
+    states = progress(db, identities)
+    summaries, counts = summarize(db, identities)
     out = []
     for lead in leads:
         row = LeadOut.model_validate(lead)
-        row.contact_count = counts.get(lead.id, 0)
+        row.contact_count = counts[lead.id]
         row.communication_progress = states[lead.id]
         row.list_summary = summaries[lead.id]
         out.append(row)
@@ -345,15 +337,12 @@ def get_lead(lead_id: uuid.UUID, db: Session = Depends(get_db), op: Operator = D
         raise HTTPException(status.HTTP_404_NOT_FOUND, "线索不存在")
     from app.modules.leads.list_summary import summarize
     from app.modules.sales.activity import progress
-    from app.modules.sales.models import ChannelEligibility
 
     row = LeadOut.model_validate(lead)
-    row.list_summary = summarize(db, [lead.id])[lead.id]
+    summaries, counts = summarize(db, [lead.id])
+    row.list_summary = summaries[lead.id]
     row.communication_progress = progress(db, [lead.id])[lead.id]
-    row.contact_count = (
-        db.scalar(select(func.count()).select_from(ChannelEligibility).where(ChannelEligibility.lead_id == lead.id))
-        or 0
-    )
+    row.contact_count = counts[lead.id]
     return row
 
 

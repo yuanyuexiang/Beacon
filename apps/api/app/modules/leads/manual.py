@@ -17,6 +17,7 @@ from app.core.auth import current_operator
 from app.core.db import get_db
 from app.core.models import Operator
 from app.integrations import website_contacts as wc
+from app.integrations.social_profiles import classify_profile
 from app.modules.leads import workflows
 from app.modules.leads.models import Batch, BatchLead, Lead
 from app.modules.sales.contacts import record_contacts
@@ -88,9 +89,9 @@ def contact_values(body: ManualIn) -> list[dict]:
             except ValueError as exc:
                 raise HTTPException(422, str(exc)) from None
             if c.channel != "contact_form":
-                match = wc.classify_link(ref)
+                match = classify_profile(ref)
                 if not match or match[0] != c.channel:
-                    raise HTTPException(422, "社媒地址与所选平台不一致")
+                    raise HTTPException(422, "请填写所选平台的账号主页链接")
         values.append({"channel": c.channel, "contact_ref": ref, "contact_source": "用户手动录入"})
     return values
 

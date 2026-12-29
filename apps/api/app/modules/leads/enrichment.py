@@ -66,11 +66,9 @@ def items(db: Session, lead: Lead) -> list[dict]:
     days = policy.current(db).stale_days
     source = raw.get("source_sync") or {}
     scan = raw.get("contacts_scan") or {}
-    from app.modules.sales.models import ChannelEligibility
+    from app.modules.leads.list_summary import current_contacts
 
-    has_contacts = (
-        db.scalar(select(ChannelEligibility.id).where(ChannelEligibility.lead_id == lead.id).limit(1)) is not None
-    )
+    contact_count = len(current_contacts(db, [lead.id]))
     assets = list(db.scalars(select(MenuAsset).where(MenuAsset.lead_id == lead.id)))
     fetched = [a for a in assets if a.fetch_status == "fetched"]
     latest = [menus.latest_analysis(db, a.id) for a in fetched]
@@ -89,11 +87,11 @@ def items(db: Session, lead: Lead) -> list[dict]:
         (
             "contacts",
             "联系方式",
-            not has_contacts or runs._needs_contact_scan(lead) or not fresh(scan.get("at"), days),
+            not contact_count or runs._needs_contact_scan(lead) or not fresh(scan.get("at"), days),
             scan.get("at"),
-            f"已有候选 {scan.get('found', 0)} 项；页面读取失败 {scan.get('pages_failed', 0)} 页"
+            f"已记录 {contact_count} 项，页面读取失败 {scan.get('pages_failed', 0)} 页"
             if scan
-            else "尚未查找联系方式",
+            else f"已记录 {contact_count} 项，尚未查找联系方式",
         ),
         (
             "menus",

@@ -18,6 +18,7 @@ from app.modules.gmail.models import EmailDelivery
 from app.modules.mobile.models import Execution
 from app.modules.outreach.models import Conversation, OutreachDelivery
 from app.modules.sales import service, workbench
+from app.modules.sales.contact_visibility import visible_contacts
 from app.modules.sales.models import ChannelEligibility, Event, EventKind, TaskStatus
 from app.modules.sales.preparation import ConversationRead
 
@@ -247,7 +248,9 @@ def project(db: Session, lead_id: uuid.UUID, operator: str, *, include_deleted: 
         )
         row["messages"].sort(key=lambda m: (m["at"], m["id"]))
         row["read_through"] = max((m["arrived_at"] for m in row["messages"]), default=None)
-    return [r for r in rows.values() if r["id"] != "unlinked" or r["messages"] or r.get("archived")]
+    # 仍按原 ID 关联历史消息，最后才移除已隔离或重复的空会话。
+    current = {str(c.id) for c in visible_contacts(contacts)}
+    return [r for r in rows.values() if r["id"] in current or r["messages"] or r.get("archived")]
 
 
 @router.get("/conversations/{lead_id}")

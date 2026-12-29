@@ -85,13 +85,14 @@ def _needs_contact_scan(lead: Lead | None) -> bool:
         return False
     scan = raw.get("contacts_scan")
     from app.modules.sales.contact_ranking import VERSION
+    from app.modules.sales.contacts import crawl_sources
 
     configured = ai_runtime.available()
     if not scan or scan.get("ranking_version") != VERSION or (configured and scan.get("ai_status") != "completed"):
         return True
-    # 官网换了、没有读到页面或部分页面失败：允许再次查找，已记录联系方式不会重复新增。
+    # 只有社媒主页时不抓网页，零页不代表读取失败。有其他官网可回退时仍允许重试。
     return scan.get("website") != lead.website or bool(
-        lead.website and (not scan.get("pages_ok") or scan.get("pages_failed"))
+        crawl_sources(lead) and (not scan.get("pages_ok") or scan.get("pages_failed"))
     )
 
 

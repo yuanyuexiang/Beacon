@@ -13,9 +13,11 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.integrations import website_contacts as wc
+from app.integrations.social_profiles import identity, is_social_url
 from app.modules.leads.entity import site_fetch
 from app.modules.leads.models import Lead
 from app.modules.sales import contact_ranking, service
+from app.modules.sales.contact_visibility import invalid_profile, visible_contacts
 from app.modules.sales.models import Channel, ChannelEligibility, ContactUsable, Eligibility
 
 KIND_CHANNEL = {
@@ -38,17 +40,20 @@ NOTICE = (
 
 
 SCAN_WORKERS = 8  # 批量时同时读多少个站点
+SOURCE_SCAN_VERSION = 2  # 旧缓存无法区分餐厅正文和重定向后的社媒页面。
 
 
 def scan_website(website: str, web_transport: httpx.BaseTransport | None = None) -> dict[str, Any]:
     """读一个官网并提取联系方式。只有网络访问，不接触数据库，可在线程里调用。"""
+    if is_social_url(website):
+        return {"url": website, "pages": [], "contacts": [], "identity_documents": []}
     return wc.scan(website, site_fetch(web_transport))
 
 
 def scan_websites(urls: list[str]) -> dict[str, dict[str, Any] | Exception]:
     """并行读多个官网：不同站点同时进行；同一主机的多个地址排队，不对单个站点并发加压；相同地址只读一次。
     单个站点出错不影响其余，错误作为该地址的结果返回。"""
-    unique = list(dict.fromkeys(urls))
+    unique = list(dict.fromkeys(url for url in urls if not is_social_url(url)))
     if not unique:
         return {}
     locks = {(urlparse(u).hostname or u).lower(): threading.Lock() for u in unique}
@@ -76,16 +81,26 @@ def website_sources(lead: Lead) -> list[str]:
     for url in urls:
         if not isinstance(url, str):
             continue
-        parsed = urlparse(url)
-        if parsed.scheme not in {"http", "https"} or not parsed.hostname or parsed.username or parsed.password:
+        try:
+            parsed = urlparse(url)
+        except ValueError:
+            continue
+        if parsed.scheme not in {"http", "https"} or not parsed.hostname or parsed.username is not None:
             continue
         key = parsed.netloc.lower() + parsed.path.rstrip("/") + ("?" + parsed.query if parsed.query else "")
         unique.setdefault(key, url)
-    return list(unique.values())[:4]
+    return list(unique.values())
+
+
+def crawl_sources(lead: Lead) -> list[str]:
+    """社媒主页作为直接联系值保留，不占用四个官网回退名额。"""
+    return [url for url in website_sources(lead) if not is_social_url(url)][:4]
 
 
 def cached_scan(lead: Lead, url: str) -> dict[str, Any] | None:
     saved = ((lead.raw or {}).get("contact_source_scans") or {}).get(url) or {}
+    if is_social_url(url) or saved.get("version") != SOURCE_SCAN_VERSION:
+        return None
     try:
         if service.now() - datetime.fromisoformat(saved["at"]) > timedelta(hours=1):
             return None
@@ -101,14 +116,14 @@ def scan_sources(lead: Lead, primary: dict[str, Any] | None = None) -> tuple[dic
     scans: dict[str, Any] = {}
     combined: dict[str, Any] = {"url": lead.website, "pages": [], "contacts": [], "identity_documents": []}
     useful_complete = False
-    for index, url in enumerate(website_sources(lead)):
+    for index, url in enumerate(crawl_sources(lead)):
         scan = cached_scan(lead, url)
         if useful_complete and scan is None:
             continue
         cached_at = (((lead.raw or {}).get("contact_source_scans") or {}).get(url) or {}).get("at") if scan else None
         if scan is None:
             try:
-                scan = dict(primary) if index == 0 and primary is not None else scan_website(url)
+                scan = dict(primary) if url == lead.website and primary is not None else scan_website(url)
             except Exception as exc:
                 scan = {
                     "url": url,
@@ -116,7 +131,14 @@ def scan_sources(lead: Lead, primary: dict[str, Any] | None = None) -> tuple[dic
                     "contacts": [],
                     "identity_documents": [],
                 }
-        scans[url] = {"at": cached_at or service.now().isoformat(), "scan": scan}
+        # 预读结果也先过滤，避免只含平台导航的页面阻止回退到其他官网。
+        scan["contacts"] = [
+            c
+            for c in scan.get("contacts") or []
+            if not invalid_profile(KIND_CHANNEL[c["kind"]], c["value"]) and not is_social_url(c["page_url"])
+        ]
+        scan["identity_documents"] = [d for d in scan.get("identity_documents") or [] if not is_social_url(d["url"])]
+        scans[url] = {"version": SOURCE_SCAN_VERSION, "at": cached_at or service.now().isoformat(), "scan": scan}
         for key in ("pages", "contacts"):
             combined[key].extend(scan.get(key) or [])
         combined["identity_documents"].extend(
@@ -128,13 +150,22 @@ def scan_sources(lead: Lead, primary: dict[str, Any] | None = None) -> tuple[dic
     return (combined if scans else None), scans
 
 
+def _recorded(db: Session, lead_id: uuid.UUID) -> dict[tuple[str, str], ChannelEligibility]:
+    rows = db.scalars(select(ChannelEligibility).where(ChannelEligibility.lead_id == lead_id)).all()
+    return {
+        (row.channel.value, identity(row.channel.value, row.contact_ref)): row
+        for row in visible_contacts(rows)
+        if row.contact_ref
+    }
+
+
 def find_contacts(db: Session, lead: Lead, website_scan: dict[str, Any] | None = None) -> dict[str, Any]:
     """只读：不写库。官网抓取失败只记录在 website.pages。website_scan 为已读好的官网结果（批量并行时传入）。"""
     found: dict[tuple[str, str], dict[str, Any]] = {}
 
-    def add(kind: str, value: str, source_type: str, ref: str) -> None:
+    def add(kind: str, value: str, source_type: str, ref: str) -> dict[str, Any]:
         cur = found.setdefault(
-            (kind, value),
+            (kind, identity(kind, value)),
             {
                 "id": contact_ranking.candidate_id(kind, value),
                 "kind": kind,
@@ -146,6 +177,7 @@ def find_contacts(db: Session, lead: Lead, website_scan: dict[str, Any] | None =
         )
         if not any(s["type"] == source_type and s["ref"] == ref for s in cur["sources"]):
             cur["sources"].append({"type": source_type, "ref": ref})
+        return cur
 
     # A source website may itself be a social profile, not an HTML contact page.
     for url in website_sources(lead):
@@ -155,9 +187,11 @@ def find_contacts(db: Session, lead: Lead, website_scan: dict[str, Any] | None =
 
     website, source_scans = scan_sources(lead, website_scan)
     if website:
+        for page in website["pages"]:
+            if page.get("social_profile") and (hit := wc.classify_link(page["social_profile"])):
+                add(*hit, "website", page["url"])
         for c in website.pop("contacts"):
-            add(c["kind"], c["value"], "website", c["page_url"])
-            cur = found[(c["kind"], c["value"])]
+            cur = add(c["kind"], c["value"], "website", c["page_url"])
             for evidence in c.get("evidence") or []:
                 if evidence not in cur["evidence"]:
                     cur["evidence"].append(evidence)
@@ -183,16 +217,17 @@ def find_contacts(db: Session, lead: Lead, website_scan: dict[str, Any] | None =
                 f"Google Places:{place.get('place_id')}",
             )
 
-    recorded = {
-        (row.channel.value, row.contact_ref): row
-        for row in db.scalars(select(ChannelEligibility).where(ChannelEligibility.lead_id == lead.id)).all()
-    }
+    recorded = _recorded(db, lead.id)
     out = sorted(found.values(), key=lambda c: KIND_ORDER.index(c["kind"]))
     for c in out:
+        row = recorded.get((c["channel"], identity(c["channel"], c["value"])))
+        if row and row.contact_ref:
+            # 等价主页沿用已记录的原值，人工核对、渠道准入和历史引用继续精确绑定。
+            c["value"] = row.contact_ref
+            c["id"] = contact_ranking.candidate_id(c["kind"], row.contact_ref)
         c["assessment"] = contact_ranking.stored(lead, c["channel"], c["value"]) or contact_ranking.pending()
         c["personal"] = c["kind"] == "email" and wc.is_personal_email(c["value"])
         c["mobile"] = c["kind"] in ("phone", "whatsapp") and c["value"].startswith("+447")
-        row = recorded.get((c["channel"], c["value"]))
         c["recorded"] = row is not None
         c["eligibility"] = row.eligibility.value if row else None
         c["suppressed"] = service.is_suppressed(db, lead.id, c["value"]) is not None
@@ -208,16 +243,12 @@ def find_contacts(db: Session, lead: Lead, website_scan: dict[str, Any] | None =
 def record_contacts(db: Session, lead_id: uuid.UUID, items: list[dict[str, Any]]) -> dict[str, int]:
     """把人工勾选的联系方式记为渠道准入行：只新增，已存在的（含已审核过的）一律跳过，不改其状态。"""
     created = skipped = 0
+    db.scalar(select(Lead.id).where(Lead.id == lead_id).with_for_update())
+    existing = set(_recorded(db, lead_id))
     for item in items:
         channel, ref = Channel(item["channel"]), item["contact_ref"].strip()
-        exists = db.scalar(
-            select(ChannelEligibility.id).where(
-                ChannelEligibility.lead_id == lead_id,
-                ChannelEligibility.channel == channel,
-                ChannelEligibility.contact_ref == ref,
-            )
-        )
-        if exists or not ref:
+        key = (channel.value, identity(channel.value, ref))
+        if not ref or key in existing or invalid_profile(channel.value, ref):
             skipped += 1
             continue
         db.add(
@@ -232,6 +263,7 @@ def record_contacts(db: Session, lead_id: uuid.UUID, items: list[dict[str, Any]]
             )
         )
         db.flush()
+        existing.add(key)
         created += 1
     return {"created": created, "skipped": skipped}
 
@@ -242,20 +274,37 @@ def preserve_partial_review(lead: Lead, found: dict, meta: dict) -> None:
     prior = (lead.raw or {}).get("contact_review") or {}
     if not any(not page.get("ok") for page in pages) or prior.get("website") != lead.website:
         return
-    current = {(c["channel"], c["value"]): c for c in found["candidates"]}
+    current = {(c["channel"], identity(c["channel"], c["value"])): c for c in found["candidates"]}
     for old in prior.get("candidates", []):
-        key = (old["channel"], old["value"])
+        channel, value = old["channel"], old["value"]
+        if invalid_profile(channel, value):
+            continue
+        # 社媒页面的正文及页脚不能作为门店证据。来源主页已在本轮直接识别。
+        if any(is_social_url(e.get("page_url", "")) for e in old.get("evidence") or []):
+            continue
+        sources = [
+            s for s in old.get("sources") or [] if s.get("type") != "website" or not is_social_url(s.get("ref", ""))
+        ]
+        if not sources:
+            continue
+        key = (channel, identity(channel, value))
         new = current.get(key)
-        if new and new.get("evidence"):
+        if new and (new.get("evidence") or new["value"] != value):
             continue
-        if not old.get("sources"):
-            continue
-        saved = {**old, "assessment": {**old["assessment"]}}
+        saved = {
+            **old,
+            **(new or {}),
+            "sources": sources,
+            "evidence": old.get("evidence") or [],
+            "assessment": {**old["assessment"]},
+        }
         saved["assessment"]["confirmed_at"] = saved["assessment"].get("confirmed_at") or prior.get("checked_at")
         saved["refresh_warning"] = "本次官网读取不完整，保留上次证据及核验时间"
         if new:
+            sources.extend(s for s in new["sources"] if s not in sources)
             found["candidates"].remove(new)
         found["candidates"].append(saved)
+        current[key] = saved
     meta["read_warning"] = "本次官网读取不完整，既有证据保留；未找到新证据不代表联系方式失效"
 
 

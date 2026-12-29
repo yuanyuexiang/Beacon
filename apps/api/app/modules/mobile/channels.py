@@ -1,7 +1,9 @@
 """Versioned phone capabilities and canonical destinations; no network or implicit public posting."""
 
 import re
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import urlsplit
+
+from app.integrations.social_profiles import classify_profile
 
 PLATFORMS = {
     "whatsapp": {"label": "WhatsApp", "actions": ["direct_message"]},
@@ -34,7 +36,8 @@ def destination(channel: str, value: str | None) -> tuple[str, str]:
         if u.scheme not in {"http", "https"} or u.username or u.password or u.port not in {None, 80, 443}:
             raise ValueError
         platform = next((p for p, hosts in DOMAINS.items() if u.hostname in hosts), "")
-        if not platform or channel not in {platform, "other_social"}:
+        profile = classify_profile(value)
+        if not platform or channel not in {platform, "other_social"} or not profile:
             raise ValueError
         path = u.path.rstrip("/")
         if platform == "facebook":
@@ -42,24 +45,20 @@ def destination(channel: str, value: str | None) -> tuple[str, str]:
             legacy_page = re.fullmatch(r"/(?:pages|p|people)/[A-Za-z0-9._%-]+/([0-9]+)", path)
             if legacy_page:
                 path = "/" + legacy_page.group(1)
+        # 平台功能页由公共规则排除。这里额外限制手机执行器能打开的路径格式。
         valid = {
-            "facebook": bool(re.fullmatch(r"/[A-Za-z0-9._-]+", path))
-            and path.lower() not in {"/watch", "/reel", "/groups", "/share", "/login", "/messages"},
-            "instagram": bool(re.fullmatch(r"/[A-Za-z0-9._]+", path))
-            and path.lower() not in {"/direct", "/p", "/reels", "/accounts", "/explore"},
+            "facebook": bool(re.fullmatch(r"/[A-Za-z0-9._-]+", path)),
+            "instagram": bool(re.fullmatch(r"/[A-Za-z0-9._]+", path)),
             "linkedin": bool(re.fullmatch(r"/(in|company)/[A-Za-z0-9._%-]+", path)),
             "tiktok": bool(re.fullmatch(r"/@[A-Za-z0-9._]+", path)),
             "youtube": bool(
                 re.fullmatch(r"/(@[A-Za-z0-9._%-]+|channel/[A-Za-z0-9_-]+|(?:c|user)/[A-Za-z0-9._%-]+)", path)
             ),
-            "x": bool(re.fullmatch(r"/[A-Za-z0-9_]+", path))
-            and path.lower() not in {"/home", "/messages", "/i", "/search", "/settings", "/intent"},
+            "x": bool(re.fullmatch(r"/[A-Za-z0-9_]+", path)),
         }[platform]
         query = ""
-        if platform == "facebook" and path == "/profile.php":
-            identity = parse_qs(u.query).get("id", [""])[0]
-            valid = bool(re.fullmatch(r"[0-9]+", identity))
-            query = "?id=" + identity
+        if platform == "facebook" and path.lower() == "/profile.php":
+            path, query = "/profile.php", "?" + urlsplit(profile[1]).query
         if not valid:
             raise ValueError
         host = sorted(DOMAINS[platform], key=lambda h: (h.startswith(("www.", "m.")), len(h)))[0]

@@ -9,6 +9,8 @@ from html.parser import HTMLParser
 from typing import Any
 from urllib.parse import urldefrag, urljoin, urlparse
 
+from app.integrations import social_profiles
+
 MAX_PAGES = 5  # 含首页
 MAX_REFS = 8
 # 先看最可能披露主体的页面
@@ -128,7 +130,11 @@ def legal_links(links: list[tuple[str, str]], base_url: str, priority: list[str]
         if u.scheme not in ("http", "https") or (u.hostname or "").removeprefix("www.") != host:
             continue
         hay = f"{u.path} {label}".lower()
-        rank = next((i for i, k in enumerate(priority) if k in hay), None)
+        # 允许 book、booking、book-now，避免把 Facebook Lite 当成订座入口。
+        rank = next(
+            (i for i, k in enumerate(priority) if k in hay and (k != "book" or re.search(r"(?<![a-z])book", hay))),
+            None,
+        )
         if rank is not None and url.rstrip("/") != base_url.rstrip("/"):
             ranked[url] = min(rank, ranked.get(url, rank))
     return sorted(ranked, key=lambda x: ranked[x])[: MAX_PAGES - 1]
@@ -164,10 +170,20 @@ def crawl(
     queue = [website]
     while queue and len(pages) < MAX_PAGES:
         url = queue.pop(0)
+        # 联系方式与邮件准入都会走此处。平台页脚也不是餐厅的公司披露信息。
+        if social_profiles.is_social_url(url):
+            continue
         try:
             r = fetch(url)
             if r.status != 200 or r.kind != "html":
                 raise ValueError(f"HTTP {r.status}（{r.kind}）")
+            if social_profiles.is_social_url(r.final_url):
+                # 官网跳转只保留可识别的主页地址，不读平台正文、页脚或二级链接。
+                profile = social_profiles.classify_profile(r.final_url)
+                if not profile:
+                    raise ValueError("网页跳转至社交平台，未识别出主页")
+                pages.append({"url": url, "ok": True, "error": None, "social_profile": profile[1]})
+                continue
         except Exception as e:
             pages.append({"url": url, "ok": False, "error": f"{e.__class__.__name__}: {e}"[:200]})
             continue

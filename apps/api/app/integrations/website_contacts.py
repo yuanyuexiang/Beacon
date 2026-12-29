@@ -8,6 +8,7 @@ from typing import Any
 from urllib.parse import parse_qs, unquote, urljoin, urlparse
 
 from app.integrations import website_entity
+from app.integrations.social_profiles import classify_profile, identity, is_social_url
 
 # 联系页优先，其次关于/订位，再到法律页
 PAGE_PRIORITY = ["contact", "find-us", "find us", "visit", "about", "book", "reserv", "privacy", "terms"]
@@ -91,51 +92,6 @@ GENERIC_LOCAL = {
 }
 PHONE_TEXT = re.compile(r"(?<![\d+])(?:\+44[\s\-.]?\(?0?\)?[\s\-.]?|\(?0)\d(?:[\s\-.()]{0,2}\d){8,9}(?!\d)")
 
-SOCIAL_HOSTS = {
-    "instagram.com": "instagram",
-    "facebook.com": "facebook",
-    "fb.com": "facebook",
-    "tiktok.com": "tiktok",
-    "twitter.com": "x",
-    "x.com": "x",
-    "linkedin.com": "linkedin",
-    "youtube.com": "youtube",
-}
-# 分享、登录、单条内容等路径不是账号
-NOT_ACCOUNT = {
-    "instagram": {"p", "reel", "reels", "explore", "stories", "accounts", "tv", "share", "direct"},
-    "facebook": {
-        "sharer",
-        "sharer.php",
-        "share",
-        "share.php",
-        "dialog",
-        "tr",
-        "plugins",
-        "login",
-        "login.php",
-        "policies",
-        "privacy",
-        "help",
-        "hashtag",
-        "watch",
-        "events",
-        "groups",
-    },
-    "tiktok": {"share", "tag", "discover", "music"},
-    "x": {"intent", "share", "home", "hashtag", "search", "i", "login"},
-    "linkedin": {"sharing", "sharearticle", "share", "feed", "login"},
-    "youtube": {"watch", "embed", "results", "playlist", "shorts"},
-}
-CANONICAL = {
-    "instagram": "https://www.instagram.com/",
-    "facebook": "https://www.facebook.com/",
-    "tiktok": "https://www.tiktok.com/",
-    "x": "https://x.com/",
-    "linkedin": "https://www.linkedin.com/",
-    "youtube": "https://www.youtube.com/",
-}
-
 
 def normalize_uk_phone(raw: str) -> str | None:
     """规范为 +44 开头的写法；不像英国号码的返回 None。"""
@@ -172,6 +128,8 @@ def _email(raw: str) -> str | None:
 def classify_link(href: str, base_url: str = "") -> tuple[str, str] | None:
     """把链接归为联系方式：（类型，规范化的值）。不是联系方式返回 None。"""
     href = (href or "").strip()
+    if not href or href.startswith("#"):
+        return None
     low = href.lower()
     if low.startswith("mailto:"):
         e = _email(href[7:].split("?")[0])
@@ -179,50 +137,36 @@ def classify_link(href: str, base_url: str = "") -> tuple[str, str] | None:
     if low.startswith("tel:"):
         n = normalize_uk_phone(unquote(href[4:]))
         return ("phone", n) if n else None
-    u = urlparse(urljoin(base_url, href))
-    if u.scheme not in ("http", "https") or not u.hostname:
+    try:
+        url = urljoin(base_url, href)
+        u = urlparse(url)
+        if u.scheme not in ("http", "https") or not u.hostname or u.username is not None:
+            return None
+    except ValueError:
         return None
     host = u.hostname.lower()
-    if host == "wa.me" or (host.endswith("whatsapp.com") and "phone=" in u.query):
-        digits = re.sub(r"\D", "", u.path if host == "wa.me" else (parse_qs(u.query).get("phone") or [""])[0])
-        number = normalize_uk_phone(digits) or (f"+{digits}" if len(digits) >= 8 else None)
+    if host == "wa.me" or ((host == "whatsapp.com" or host.endswith(".whatsapp.com")) and "phone=" in u.query):
+        raw = unquote(u.path.strip("/")) if host == "wa.me" else (parse_qs(u.query).get("phone") or [""])[0]
+        # /message/ 后面是短码，不能把其中的数字拼成电话号码。
+        if not re.fullmatch(r"\+?[0-9\s().-]+", raw):
+            return None
+        digits = re.sub(r"\D", "", raw)
+        number = normalize_uk_phone(digits) or (f"+{digits}" if 8 <= len(digits) <= 15 else None)
         return ("whatsapp", number) if number else None
-    kind = next((k for h, k in SOCIAL_HOSTS.items() if host == h or host.endswith("." + h)), None)
-    if kind is None:
-        return None
-    segs = [s for s in u.path.split("/") if s]
-    if not segs or segs[0].lower() in NOT_ACCOUNT[kind]:
-        return None
-    if kind == "facebook" and segs[0].lower() == "profile.php":
-        fid = (parse_qs(u.query).get("id") or [""])[0]
-        return ("facebook", f"{CANONICAL[kind]}profile.php?id={fid}") if fid else None
-    if kind == "tiktok" and not segs[0].startswith("@"):
-        return None
-    if kind == "linkedin" and (len(segs) < 2 or segs[0].lower() not in ("company", "in")):
-        return None
-    if kind == "youtube" and not (segs[0].startswith("@") or segs[0].lower() in ("channel", "c", "user")):
-        return None
-    # 账号路径：多数平台取第一段；LinkedIn、YouTube 的 channel/c/user、Facebook 的 pages/名称/ID 取到账号为止
-    keep = 1
-    if kind == "linkedin" or (kind == "youtube" and not segs[0].startswith("@")):
-        keep = 2
-    elif kind == "facebook" and segs[0].lower() in ("pages", "p", "people"):
-        keep = 3
-    if len(segs) < keep:
-        return None
-    path = "/".join(segs[:keep])
-    # YouTube channel ID 等账号标识须保留原始大小写。
-    return kind, CANONICAL[kind] + (path if kind == "youtube" else path.lower())
+    return classify_profile(url, from_link=True)
 
 
 def extract_contacts(doc: dict[str, Any]) -> list[dict[str, Any]]:
     """提取值与原文窗口；链接值来自 href，周围文字保留用途和所属门店。"""
+    base_url = doc.get("base_url") or doc["url"]
+    if is_social_url(doc["url"]) or (base_url != doc["url"] and is_social_url(base_url)):
+        return []
     found: dict[tuple[str, str], dict[str, Any]] = {}
     text = doc["text"]
 
     def add(kind: str, value: str, raw: str, start: int = -1, label: str = "") -> None:
         c = found.setdefault(
-            (kind, value),
+            (kind, identity(kind, value)),
             {
                 "kind": kind,
                 "value": value,
@@ -238,7 +182,7 @@ def extract_contacts(doc: dict[str, Any]) -> list[dict[str, Any]]:
             c["evidence"].append(evidence)
 
     for index, (href, label) in enumerate(doc["links"]):
-        hit = classify_link(href, doc.get("base_url") or doc["url"])
+        hit = classify_link(href, base_url)
         if hit:
             offsets = doc.get("link_offsets") or []
             add(*hit, href, offsets[index] if index < len(offsets) else -1, label=label)
@@ -261,7 +205,7 @@ def scan(website: str, fetch: Callable[[str], Any]) -> dict[str, Any]:
     found: dict[tuple[str, str], dict[str, Any]] = {}
     for doc in docs:
         for c in extract_contacts(doc):
-            key = (c["kind"], c["value"])
+            key = (c["kind"], identity(c["kind"], c["value"]))
             if key not in found:
                 found[key] = c
             else:

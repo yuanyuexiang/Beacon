@@ -14,6 +14,7 @@ from app.core.auth import current_operator
 from app.core.db import get_db
 from app.core.models import Operator
 from app.integrations.fetcher import FetchBlocked, check_url
+from app.integrations.social_profiles import identity as profile_identity
 from app.modules.content import service as content_service
 from app.modules.content.models import ContentKind, ContentPiece
 from app.modules.leads.models import Batch, BatchLead, Lead
@@ -22,6 +23,7 @@ from app.modules.mobile import mail
 from app.modules.sales import channel_conditions, service
 from app.modules.sales.activity import progress as progress
 from app.modules.sales.activity import task_public, tasks_for, timeline
+from app.modules.sales.contact_visibility import SOCIAL, invalid_profile, target_issue, visible_contacts
 from app.modules.sales.models import SENT as SENT
 from app.modules.sales.models import (
     Channel,
@@ -152,6 +154,8 @@ def manual_target(channel: str, value: str | None) -> str | None:
             u.hostname.lower() == d or u.hostname.lower().endswith("." + d) for d in domains[channel]
         ):
             return None
+        if invalid_profile(channel, value):
+            return None
         check_url(value, resolve=False)
         return value
     except (ValueError, FetchBlocked):
@@ -161,7 +165,7 @@ def manual_target(channel: str, value: str | None) -> str | None:
 def context(db: Session, lead: Lead, selected_content: uuid.UUID | None = None) -> dict:
     from app.modules.sales import admission, contact_ranking
 
-    contacts = list(
+    contacts = visible_contacts(
         db.scalars(
             select(ChannelEligibility)
             .where(ChannelEligibility.lead_id == lead.id)
@@ -282,6 +286,8 @@ def assess(
     if not elig:
         blockers.append("尚未选择联系方式")
     else:
+        if issue := target_issue(db, elig):
+            blockers.append(issue)
         if elig.lead_id != draft.lead_id or elig.channel.value != draft.channel:
             blockers.append("联系方式与客户或渠道不一致")
         if elig.eligibility != Eligibility.allowed and (
@@ -300,7 +306,11 @@ def assess(
             blockers.append("联系方式无效")
         if not relaxed_recipient and elig.review_due_at and elig.review_due_at < service.now():
             blockers.append("渠道准入复核已到期")
-        if draft.execution_mode in {"manual", "mobile"} and not manual_target(draft.channel, elig.contact_ref):
+        if (
+            not issue
+            and draft.execution_mode in {"manual", "mobile"}
+            and not manual_target(draft.channel, elig.contact_ref)
+        ):
             blockers.append("缺少有效邮箱、电话或该平台的 HTTPS 主页链接")
     if not piece:
         blockers.append("尚未确认触达消息")
@@ -383,16 +393,21 @@ def lead_context(lead_id: uuid.UUID, db: Session = Depends(get_db)):
 
 
 def same_recipient(db: Session, task: ManualTask, eligibility_id: uuid.UUID | None) -> bool:
-    if eligibility_id is None:
+    if eligibility_id is None and task.channel not in SOCIAL:
         return True
     left = db.get(ChannelEligibility, task.eligibility_id)
+    if not left or invalid_profile(left.channel, left.contact_ref):
+        # 旧任务仍保留供查看，但功能页不应占用这家店的整个社媒渠道。
+        return False
+    if eligibility_id is None:
+        return True
     right = db.get(ChannelEligibility, eligibility_id)
-    return bool(
-        left
-        and right
-        and left.channel == right.channel
-        and (left.contact_ref or "").strip().casefold() == (right.contact_ref or "").strip().casefold()
-    )
+    if not right or left.channel != right.channel:
+        return False
+    a, b = (left.contact_ref or "").strip(), (right.contact_ref or "").strip()
+    if left.channel in SOCIAL:
+        return profile_identity(left.channel, a) == profile_identity(right.channel, b)
+    return a.casefold() == b.casefold()
 
 
 @router.post("/prepare")
@@ -419,6 +434,8 @@ def prepare(body: PrepareIn, db: Session = Depends(get_db), op: Operator = Depen
                     chosen = db.get(ChannelEligibility, body.eligibility_id)
                     if not chosen or chosen.lead_id != identity or chosen.channel != body.channel:
                         raise HTTPException(422, "所选联系方式不属于当前门店或渠道")
+                    if issue := target_issue(db, chosen):
+                        raise HTTPException(422, issue)
                 prior = next(
                     (
                         t
@@ -442,7 +459,7 @@ def prepare(body: PrepareIn, db: Session = Depends(get_db), op: Operator = Depen
                     continue
                 target = body.eligibility_id
                 if target is None:
-                    contacts = list(
+                    contacts = visible_contacts(
                         db.scalars(
                             select(ChannelEligibility).where(
                                 ChannelEligibility.lead_id == identity, ChannelEligibility.channel == body.channel
@@ -550,6 +567,8 @@ def patch_draft(
         eligibility = db.get(ChannelEligibility, changes["eligibility_id"])
         if eligibility is None or eligibility.lead_id != d.lead_id or eligibility.channel.value != d.channel:
             raise HTTPException(422, "联系方式不属于该客户或渠道")
+        if issue := target_issue(db, eligibility):
+            raise HTTPException(422, issue)
     if "eligibility_id" in changes and changes["eligibility_id"] != d.eligibility_id:
         duplicate = db.scalar(
             select(Preparation.id).where(

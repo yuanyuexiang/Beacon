@@ -974,6 +974,7 @@ def adopt_alternate(
     """Explicitly adopt a discovered contact; preparing another channel never sends it."""
     from app.core import audit
     from app.modules.sales import contacts
+    from app.modules.sales.contact_visibility import existing_contact
     from app.modules.sales.models import Channel
 
     task = task_for(db, identity)
@@ -1007,14 +1008,9 @@ def adopt_alternate(
             }
         ],
     )
-    contact = db.scalar(
-        select(ChannelEligibility).where(
-            ChannelEligibility.lead_id == task.lead_id,
-            ChannelEligibility.channel == channel,
-            ChannelEligibility.contact_ref == ref,
-        )
-    )
-    assert contact is not None
+    contact = existing_contact(db, task.lead_id, channel, ref)
+    if not contact:
+        raise HTTPException(409, "该联系方式已被抑制或不可用")
     audit.record(
         db,
         op,

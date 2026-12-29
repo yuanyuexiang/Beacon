@@ -1,7 +1,7 @@
 """名单销售视图摘要：批量读取，避免逐店请求文件和联系方式。"""
 
 import uuid
-from collections import defaultdict
+from collections import Counter, defaultdict
 from typing import Any
 from urllib.parse import urlparse
 
@@ -11,25 +11,44 @@ from sqlalchemy.orm import Session, load_only
 
 from app.modules.leads.models import Lead
 from app.modules.menus.models import FetchStatus, MenuAnalysis, MenuAsset
+from app.modules.sales.contact_visibility import visible_contacts
 from app.modules.sales.models import ChannelEligibility
 
 
-def summarize(db: Session, identities: list[uuid.UUID]) -> dict[uuid.UUID, dict]:
+def current_contacts(db: Session, identities: list[uuid.UUID]) -> list[ChannelEligibility]:
+    rows = db.scalars(
+        select(ChannelEligibility)
+        .where(ChannelEligibility.lead_id.in_(identities))
+        .options(
+            load_only(
+                ChannelEligibility.id,
+                ChannelEligibility.lead_id,
+                ChannelEligibility.channel,
+                ChannelEligibility.contact_ref,
+                ChannelEligibility.reviewed_by,
+                ChannelEligibility.eligibility,
+                ChannelEligibility.contact_usable,
+                ChannelEligibility.created_at,
+            )
+        )
+        .order_by(ChannelEligibility.channel)
+    )
+    return visible_contacts(rows)
+
+
+def summarize(db: Session, identities: list[uuid.UUID]) -> tuple[dict[uuid.UUID, dict], Counter[uuid.UUID]]:
     result: dict[uuid.UUID, dict[str, Any]] = {
         identity: {"menu_status": "missing", "channels": []} for identity in identities
     }
+    counts: Counter[uuid.UUID] = Counter()
     if not identities:
-        return result
-    contacts = db.execute(
-        select(ChannelEligibility.lead_id, ChannelEligibility.channel, ChannelEligibility.contact_ref)
-        .where(ChannelEligibility.lead_id.in_(identities))
-        .distinct()
-        .order_by(ChannelEligibility.channel)
-    )
-    for lead_id, channel, contact_ref in contacts:
-        name = channel.value
+        return result, counts
+    for row in current_contacts(db, identities):
+        lead_id = row.lead_id
+        counts[lead_id] += 1
+        name = row.channel.value
         if name == "other_social":
-            host = (urlparse(contact_ref or "").hostname or "").lower().removeprefix("www.")
+            host = (urlparse(row.contact_ref or "").hostname or "").lower().removeprefix("www.")
             platforms = {"x.com": "X", "twitter.com": "X", "youtube.com": "YouTube", "youtu.be": "YouTube"}
             name = next((v for k, v in platforms.items() if host == k or host.endswith("." + k)), host or "平台待确认")
         if name not in result[lead_id]["channels"]:
@@ -140,4 +159,4 @@ def summarize(db: Session, identities: list[uuid.UUID]) -> dict[uuid.UUID, dict]
             for key, value in summary["activity_times"].items()
         }
         summary["completeness"] = {"website": website, "contacts": contact, "menus": menu, "analysis": analysis}
-    return result
+    return result, counts

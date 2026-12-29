@@ -11,15 +11,16 @@ from sqlalchemy.orm import Session
 
 from app.core import audit
 from app.integrations import ai_runtime, research_judge, website_contacts, website_entity
+from app.integrations.social_profiles import is_social_url
 from app.modules.leads import entity, policy
 from app.modules.leads.models import Lead
 from app.modules.sales import contact_ranking
+from app.modules.sales.contact_visibility import AI_ACTOR, visible_contacts
 from app.modules.sales.models import ChannelEligibility, ContactUsable, Eligibility
 
 VERSION = "ai-admission:uk-v3"
 SOURCE = "https://ico.org.uk/for-organisations/direct-marketing-and-privacy-and-electronic-communications/business-to-business-marketing/"
 SUBSCRIBER_VERSION = "subscriber-v1"
-AI_ACTOR = "AI+规则引擎"
 
 
 def policy_stamp(p: policy.Policy) -> dict:
@@ -100,7 +101,7 @@ def prepare(lead: Lead, found: dict, p: policy.Policy) -> dict:
         return {**result, "reason": "自动公司邮箱准入已关闭"}
     if not any(c["kind"] == "email" for c in found["candidates"]):
         return {**result, "reason": "当前没有邮箱，无需识别邮件订户类型"}
-    if not lead.website:
+    if not lead.website or is_social_url(lead.website):
         return {**result, "reason": "缺少官网，不能核验公司主体"}
     if not ai_runtime.available():
         return {**result, "status": "retry", "reason": "真实 AI 未配置，暂不能自动识别公司订户"}
@@ -229,7 +230,7 @@ def apply(db: Session, lead: Lead, prepared: dict | None = None, expected_policy
         lead.raw = {**(lead.raw or {}), "subscriber_review": prepared}
     subscriber = (lead.raw or {}).get("subscriber_review") or {}
     in_uk = uk_scope(db, lead)
-    rows = list(
+    rows = visible_contacts(
         db.scalars(
             select(ChannelEligibility)
             .where(ChannelEligibility.lead_id == lead.id)

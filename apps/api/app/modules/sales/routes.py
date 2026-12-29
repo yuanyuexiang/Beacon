@@ -16,6 +16,7 @@ from app.core.db import get_db
 from app.core.models import Operator
 from app.modules.leads.models import Batch, BatchLead, Lead
 from app.modules.sales import channel_conditions, contacts, service, summary
+from app.modules.sales.contact_visibility import PROFILE_REQUIRED, invalid_profile, visible_contacts
 from app.modules.sales.models import (
     Channel,
     ChannelEligibility,
@@ -182,7 +183,7 @@ def list_eligibility(lead_id: uuid.UUID, db: Session = Depends(get_db), op: Oper
     from app.modules.sales import admission, contact_ranking
 
     lead = _lead(db, lead_id)
-    rows = list(db.scalars(select(ChannelEligibility).where(ChannelEligibility.lead_id == lead_id)).all())
+    rows = visible_contacts(db.scalars(select(ChannelEligibility).where(ChannelEligibility.lead_id == lead_id)))
     return [
         {
             **EligibilityOut.model_validate(row).model_dump(),
@@ -341,6 +342,8 @@ def confirm_contact(
     )
     if lead is None or row is None:
         raise HTTPException(404, "门店或联系方式不存在")
+    if invalid_profile(row.channel, row.contact_ref):
+        raise HTTPException(422, PROFILE_REQUIRED)
     before = contact_ranking.stored(lead, row.channel.value, row.contact_ref)
     assessment = {
         **body.model_dump(mode="json", exclude={"source_url", "contact_usable"}),
@@ -370,6 +373,8 @@ def record_contacts(
     """记录人工勾选的联系方式：可用性与准入均为 unknown；已存在的跳过，不覆盖审核结果。"""
     _lead(db, lead_id)
     items = [i.model_dump(mode="json") for i in body.items]
+    if any(invalid_profile(i.channel, i.contact_ref) for i in body.items):
+        raise HTTPException(422, PROFILE_REQUIRED)
     result = contacts.record_contacts(db, lead_id, items)
     from app.modules.sales import admission
 
@@ -595,6 +600,8 @@ def review_conditions(
         record["content_hash"] = piece.content_hash
     errors = channel_conditions.missing(row.channel.value, record)
     if body.decision == "allowed":
+        if invalid_profile(row.channel, row.contact_ref):
+            raise HTTPException(422, PROFILE_REQUIRED)
         if not body.confirmed:
             errors.append("请确认已核对真实依据")
         if service.is_suppressed(db, lead_id, row.contact_ref):

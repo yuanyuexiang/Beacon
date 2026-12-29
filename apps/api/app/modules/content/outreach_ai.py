@@ -19,6 +19,7 @@ from app.modules.content.models import ContentKind, ContentPiece, ContentStatus
 from app.modules.leads.models import Lead
 from app.modules.menus.models import MenuAnalysis, MenuAsset
 from app.modules.sales import contact_ranking
+from app.modules.sales.contact_visibility import PROFILE_REQUIRED, invalid_profile
 from app.modules.sales.models import ChannelEligibility
 
 
@@ -352,6 +353,8 @@ def create(db: Session, lead: Lead, request: GenerateIn, by: str) -> ContentPiec
     ):
         raise service.ContentError("联系人不属于当前门店或渠道")
     if contact:
+        if invalid_profile(contact.channel, contact.contact_ref):
+            raise service.ContentError(PROFILE_REQUIRED)
         role = contact_ranking.stored(lead, contact.channel.value, contact.contact_ref) or {}
         if role.get("affiliation") == "target" and role.get("citations"):
             sources.append(
