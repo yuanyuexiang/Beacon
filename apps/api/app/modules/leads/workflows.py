@@ -22,8 +22,8 @@ from app.core.models_base import Base, Timestamped, UUIDPk
 from app.integrations.ai_runtime import revision as ai_revision
 from app.integrations.ai_runtime import workflow_scope
 from app.modules.directory import service as directory
-from app.modules.leads import policy, runs, service
-from app.modules.leads.models import Batch
+from app.modules.leads import email_backfill, policy, runs, service
+from app.modules.leads.models import Batch, BatchLead, Lead
 
 
 class Workflow(UUIDPk, Timestamped, Base):
@@ -48,7 +48,7 @@ class Workflow(UUIDPk, Timestamped, Base):
 
 class WorkflowIn(BaseModel):
     kind: Literal["create", "enrich", "append"] = "enrich"
-    phase: Literal["sync", "review"] = "sync"
+    phase: Literal["sync", "review", "email_backfill"] = "sync"
     lead_ids: list[uuid.UUID] | None = Field(default=None, min_length=1, max_length=5000)
     authority_id: int | None = Field(default=None, gt=0)
     authority_name: str | None = None
@@ -117,6 +117,8 @@ def ensure_idle(db: Session, batch: Batch) -> None:
 
 def start(db: Session, batch: Batch, body: WorkflowIn, by: str) -> Workflow:
     ensure_idle(db, batch)
+    if body.phase == email_backfill.PHASE and body.kind != "enrich":
+        raise HTTPException(422, "仅支持对已有名单补查邮箱")
     if body.kind != "enrich":
         if body.authority_id is None or not batch.region or body.authority_name != batch.region:
             raise HTTPException(422, "追加或获取商户必须使用名单所属地区；其他地区请建立新名单")
@@ -152,12 +154,27 @@ def start(db: Session, batch: Batch, body: WorkflowIn, by: str) -> Workflow:
         params["selection"] = "ordered"
         params["source"] = "directory"
     if body.lead_ids is not None:
-        members = {x.id for x in service.list_leads(db, batch.id, None, None, 0)}
-        if body.kind != "enrich" or body.phase != "review" or not set(body.lead_ids) <= members:
-            raise HTTPException(422, "Selected stores must belong to this review list")
+        members = set(
+            db.scalars(
+                select(BatchLead.lead_id).where(BatchLead.batch_id == batch.id, BatchLead.lead_id.in_(body.lead_ids))
+            )
+        )
+        if (
+            body.kind != "enrich"
+            or body.phase not in {"review", email_backfill.PHASE}
+            or not set(body.lead_ids) <= members
+        ):
+            raise HTTPException(422, "所选门店必须属于当前名单且支持所选完善方式")
         params["lead_ids"] = [str(x) for x in dict.fromkeys(body.lead_ids)]
     if body.kind == "enrich":
-        scope_ids = params.get("lead_ids") or [str(x.id) for x in service.list_leads(db, batch.id, None, None, 0)]
+        # 仅冻结 ID，避免为了范围校验加载整批官网原文和菜单快照。
+        ordered_ids = (
+            select(Lead.id)
+            .join(BatchLead, BatchLead.lead_id == Lead.id)
+            .where(BatchLead.batch_id == batch.id)
+            .order_by(BatchLead.sample_order.nulls_last(), Lead.name, Lead.id)
+        )
+        scope_ids = params.get("lead_ids") or [str(i) for i in db.scalars(ordered_ids)]
         params["history_scope"] = {
             "kind": "selected" if body.lead_ids else "batch",
             "count": len(scope_ids),
@@ -166,14 +183,17 @@ def start(db: Session, batch: Batch, body: WorkflowIn, by: str) -> Workflow:
     params["ai_revision"] = ai_revision(db)
     params["phase"] = body.phase if body.kind == "enrich" else "sync"
     params["policy"] = policy.current(db).model_dump()
+    steps: list[str]
+    if body.phase == email_backfill.PHASE:
+        steps = [email_backfill.PHASE]
+    elif params["phase"] == "review":
+        steps = ["google_sync", "screen", "contacts"]
+    else:
+        steps = (["pool"] if body.kind != "enrich" else []) + ["overture", "google_sync"]
     task = Workflow(
         batch_id=batch.id,
         kind=body.kind,
-        steps=(
-            ["google_sync", "screen", "contacts"]
-            if params["phase"] == "review"
-            else (["pool"] if body.kind != "enrich" else []) + ["overture", "google_sync"]
-        ),
+        steps=steps,
         params={k: v for k, v in params.items() if k != "history_scope"},
         history_scope=params.get("history_scope"),
         results=[],
@@ -278,10 +298,12 @@ def advance(db: Session, batch: Batch, task: Workflow) -> Workflow:
                 db, batch, policy_data=task.params.get("policy"), lead_ids=task.params.get("lead_ids")
             )
         else:
+            backfill = stage == email_backfill.PHASE
+            scope = (task.history_scope or {}).get("lead_ids", [])
             if task.contact_run_id is None:
                 run = runs.BatchRun(
                     batch_id=batch.id,
-                    steps=["contacts"],
+                    steps=[email_backfill.PHASE] if backfill else ["contacts"],
                     status=runs.RunStatus.running,
                     started_by=task.started_by,
                     started_at=datetime.now(UTC),
@@ -289,6 +311,10 @@ def advance(db: Session, batch: Batch, task: Workflow) -> Workflow:
                 db.add(run)
                 db.flush()
                 task.contact_run_id = run.id
+                if backfill:
+                    # 与运行记录同事务冻结计划。恢复、重试都不得引入后来追加的门店。
+                    for lead in email_backfill.eligible(db, batch.id, [uuid.UUID(i) for i in scope]):
+                        db.add(runs.BatchJob(run_id=run.id, lead_id=lead.id, step="contacts"))
                 save_progress(db, task)
             saved_run = db.get(runs.BatchRun, task.contact_run_id)
             assert saved_run is not None
@@ -298,11 +324,14 @@ def advance(db: Session, batch: Batch, task: Workflow) -> Workflow:
                 if job.status == runs.JobStatus.running or (retry and job.status == runs.JobStatus.failed):
                     job.status, job.error = runs.JobStatus.pending, None
             save_progress(db, task)
-            runs.plan_jobs(db, run, batch, lead_ids=task.params.get("lead_ids"))
+            if not backfill:
+                runs.plan_jobs(db, run, batch, lead_ids=task.params.get("lead_ids"))
             remaining_before = (run.totals or {}).get("pending")
             started = time.monotonic()
-            runs.execute(db, run, max_jobs=20, should_stop=lambda: cancelled(db, task.id))
+            runs.execute(db, run, max_jobs=5 if backfill else 20, should_stop=lambda: cancelled(db, task.id))
             result = {"totals": run.totals, "run_id": str(run.id)}
+            if backfill:
+                result["scope_count"] = len(scope)
             totals = run.totals or {}
             if totals.get("pending"):
                 count = (

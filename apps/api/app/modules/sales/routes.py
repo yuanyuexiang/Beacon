@@ -59,6 +59,10 @@ class EligibilityOut(EligibilityIn):
     model_config = {"from_attributes": True}
 
 
+class EligibilityListOut(EligibilityOut):
+    suppressed: bool
+
+
 class TaskIn(BaseModel):
     eligibility_id: uuid.UUID
     content_id: uuid.UUID
@@ -178,7 +182,7 @@ def upsert_eligibility(
     return row
 
 
-@router.get("/leads/{lead_id}/eligibility", response_model=list[EligibilityOut])
+@router.get("/leads/{lead_id}/eligibility", response_model=list[EligibilityListOut])
 def list_eligibility(lead_id: uuid.UUID, db: Session = Depends(get_db), op: Operator = Depends(current_operator)):
     from app.modules.sales import admission, contact_ranking
 
@@ -190,6 +194,7 @@ def list_eligibility(lead_id: uuid.UUID, db: Session = Depends(get_db), op: Oper
             "recommendation": contact_ranking.stored(lead, row.channel.value, row.contact_ref),
             "auto_admission": admission.public(db, lead, row),
             "contact_conditions": channel_conditions.public(row),
+            "suppressed": bool(service.is_suppressed(db, lead.id, row.contact_ref)),
         }
         for row in rows
     ]

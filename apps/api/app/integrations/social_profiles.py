@@ -157,6 +157,9 @@ def classify_profile(url: str, *, from_link: bool = False) -> tuple[str, str] | 
 
 def identity(kind: str, value: str) -> str:
     """去重键不替换原始来源。不猜测别名和数字 ID 是否指向同一账号。"""
+    if kind == "email":
+        # 与拒收匹配保持一致，仅用于去重，不改动已保存地址或其核验记录。
+        return value.strip().lower()
     if kind not in _BASE and kind != "other_social":
         return value
     profile = classify_profile(value)

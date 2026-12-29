@@ -13,6 +13,7 @@ from sqlalchemy.orm import Mapped, Session, mapped_column
 
 from app.core.models_base import Base, Timestamped, UUIDPk
 from app.integrations import ai_runtime
+from app.modules.leads import email_backfill
 from app.modules.leads.models import Batch, BatchLead, Lead
 from app.modules.menus import analysis as rules
 from app.modules.menus import service as menu_service
@@ -210,7 +211,9 @@ def _execute_pending(
     chunk = pending if max_jobs is None else pending[:max_jobs]
     if should_stop and should_stop():
         return
-    scans = _prefetch_websites(db, chunk)  # 联系方式步骤：先并行读完这一块的官网，数据库写入仍逐条进行
+    # 专项补查逐店复查资格后才访问网站，避免访问已有人补齐邮箱或刚刚拒收的门店。
+    backfill = email_backfill.PHASE in run.steps
+    scans = {} if backfill else _prefetch_websites(db, chunk)
     for j in chunk:
         if should_stop and should_stop():
             break
@@ -218,9 +221,9 @@ def _execute_pending(
         db.commit()
         try:
             if j.step == "contacts":
-                scan = _collect_contacts(db, run, j, scans)
+                scan = _collect_email(db, run, j, should_stop) if backfill else _collect_contacts(db, run, j, scans)
                 j.contact_result = scan
-                if scan["pages_failed"]:
+                if scan.get("pages_failed") and not scan.get("skipped"):
                     j.status = JobStatus.failed
                     reason = "部分读取" if scan.get("pages_ok") else "读取失败"
                     details = "；".join(p["error"] for p in scan.get("page_errors", []))
@@ -278,6 +281,16 @@ def _prefetch_websites(db: Session, jobs: Sequence[BatchJob]) -> dict[str, Any]:
     return contacts.scan_websites(urls)
 
 
+def _collect_email(db: Session, run: BatchRun, j: BatchJob, should_stop: Callable[[], bool] | None) -> dict[str, Any]:
+    from app.core import audit
+
+    scan = email_backfill.collect(db, run.batch_id, j.lead_id, j.contact_result, should_stop)
+    audit.record(
+        db, None, "backfill_email", "lead", j.lead_id, after={"run_id": str(run.id), "by": run.started_by, **scan}
+    )
+    return scan
+
+
 def _collect_contacts(db: Session, run: BatchRun, j: BatchJob, scans: dict[str, Any]) -> dict[str, Any]:
     from app.core import audit
     from app.modules.sales import contacts  # 延迟导入：sales 依赖 leads
@@ -304,6 +317,15 @@ def _finalize(db: Session, run: BatchRun) -> BatchRun:
     jobs = db.scalars(select(BatchJob).where(BatchJob.run_id == run.id)).all()
     totals = {s.value: sum(1 for j in jobs if j.status == s) for s in JobStatus}
     run.totals = {**totals, **contact_totals(db, jobs)}
+    if email_backfill.PHASE in run.steps:
+        results = [job.contact_result or {} for job in jobs]
+        run.totals.update(
+            total=len(jobs),
+            with_email=sum(bool(s.get("with_email")) for s in results),
+            emails_added=sum(s.get("recorded", 0) for s in results),
+            stores_added=sum(bool(s.get("recorded")) for s in results),
+            skipped=sum(bool(s.get("skipped")) for s in results),
+        )
     if totals["pending"] or totals["running"]:
         run.status = RunStatus.running
     else:
@@ -378,12 +400,14 @@ def contact_totals(
             counts["with_contacts"] += 1
             if scan.get("recommended", 0):
                 counts["with_recommended"] += 1
-            if scan.get("ai_status") != "completed":
+            if scan.get("ai_status") != "completed" and "skipped" not in scan:
                 counts["ai_pending"] += 1
         if scan.get("pages_failed", 0):
             counts["read_partial" if scan.get("pages_ok", 0) else "read_failed"] += 1
         elif scan.get("pages_ok", 0):
             counts["read_complete"] += 1
+        elif scan.get("skipped"):
+            continue
         elif scan.get("website"):
             counts["read_unknown"] += 1
         else:

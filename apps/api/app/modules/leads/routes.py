@@ -32,6 +32,8 @@ def idle_run(run_id: uuid.UUID, db: Session = Depends(get_db)):
     run = db.get(runs.BatchRun, run_id)
     if run is None:
         raise HTTPException(404, "运行不存在")
+    if "email_backfill" in run.steps:
+        raise HTTPException(409, "请从名单任务继续或重试邮箱补查")
     batch = db.get(Batch, run.batch_id)
     assert batch is not None
     with workflows.lock(db, batch):

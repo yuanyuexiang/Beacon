@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session
 
 from app.core.models import Operator
 from app.integrations.social_profiles import is_platform_link
+from app.modules.leads.email_backfill import missing_email
 from app.modules.leads.models import BatchLead, Lead, ScreeningClass
 from app.modules.menus.models import FetchStatus, MenuAnalysis, MenuAsset
 from app.modules.sales.activity import progress
@@ -23,7 +24,7 @@ class ListFilters:
         owner_view: Literal["all", "mine", "unassigned", "returned"] = "all",
         owner: str | None = None,
         business_type: int | None = None,
-        missing: Literal["website", "contacts", "menu", "analysis", "failed"] | None = None,
+        missing: Literal["website", "contacts", "email", "menu", "analysis", "failed"] | None = None,
         sort: Literal["name", "follow_up", "updated_at"] = "updated_at",
         descending: bool = True,
     ):
@@ -92,6 +93,8 @@ def page(
     )
     if filters.missing == "website":
         query = query.where(func.coalesce(func.trim(Lead.website), "") == "")
+    if filters.missing == "email":
+        query = query.where(missing_email())
     if filters.missing == "menu":
         query = query.where(~fetched.exists())
     if filters.missing == "analysis":

@@ -1,97 +1,210 @@
-"""D65 联系方式推荐界面；所有 API 模拟，不调用模型、网络商户或发送消息。"""
+"""联系方式及推荐筛选回归。拦截全部 API，只核验候选和记录所选项，不创建草稿或发送。"""
 
 import asyncio
-import json
+import os
 from pathlib import Path
 from urllib.parse import urlsplit
 
+import verify_detail_workspace_ui as fixture
 from playwright.async_api import async_playwright, expect
 
-ID = "11111111-1111-4111-8111-111111111111"
-lead = {"id": ID, "name": "Vesper Restaurant", "source_key": "fsa:1", "website": "https://vesper.test", "website_source": "官网核验", "screening_class": "candidate", "entity_status": "unknown"}
-errors, writes, recorded = [], [], []
-mode = "completed"
-role = "admin"
+BASE = os.environ.get("BEACON_UI_URL", "http://localhost:3000").rstrip("/")
+OUT = Path("data/devchecks")
+LEAD = f"/api/leads/{fixture.ID}"
+EXISTING = fixture.CONTACT["contact_ref"]
+BLOCKED = "stop@cafe.example"
+NEW = "office@cafe.example"
+SUPPRESSED = "unsubscribed@cafe.example"
+PHONE = "+441314960348"
+SECOND_PHONE = "+448081570551"
 
 
-def candidate(number, recommendation, purpose, owner, reason, suppressed=False):
-    return {"kind": "phone", "channel": "phone", "value": number, "sources": [{"type": "website", "ref": "https://vesper.test/contact"}], "personal": False, "mobile": False, "recorded": number in recorded, "eligibility": "unknown", "suppressed": suppressed, "assessment": {"recommendation": recommendation if mode == "completed" else "review", "owner": owner, "purpose": purpose, "reason": reason, "citations": [{"quote": f"Vesper Restaurant · {owner} · {purpose}", "url": "https://vesper.test/contact"}]}}
+def stored(key, channel, value, level, suppressed=False):
+    return {
+        **fixture.CONTACT,
+        "id": key,
+        "channel": channel,
+        "contact_ref": value,
+        "eligibility": "unknown",
+        "suppressed": suppressed,
+        "recommendation": {"recommendation": level},
+    }
 
 
-async def handle(route):
-    path, method = urlsplit(route.request.url).path, route.request.method
-    if method != "GET":
-        writes.append(path)
-    if path.endswith("/menu-workspace"):
-        data = {"assets": [], "analyses": {}}
-    elif path == "/api/communication/assignees":
-        data = []
-    elif path.startswith("/api/communication/leads/"):
-        data = {"lead": {"id": ID, "name": "Mock restaurant"}, "contacts": [], "contents": [], "analyses": [], "tasks": [], "drafts": [], "progress": {"status": "not_started"}}
-    elif path == "/api/auth/me":
-        data = {"id": "ui", "username": "ui", "role": role, "must_change_password": False}
-    elif path == f"/api/leads/{ID}":
-        data = lead
-    elif path in [f"/api/leads/{ID}/assets", f"/api/leads/{ID}/content"]:
-        data = []
-    elif path == f"/api/leads/{ID}/eligibility":
-        data = [{"id": "stored", "channel": "phone", "contact_ref": "+441314960348", "contact_source": "官网", "contact_usable": "unknown", "eligibility": "blocked", "recommendation": {"recommendation": "not_recommended", "owner": "媒体办公室", "purpose": "media", "reason": "只接收媒体事务，不适合本次业务联系"}}]
-    elif path.endswith("/auto-research"):
-        data = {"configured": False, "run": None}
-    elif path.endswith("/maps-menu"):
-        data = {"configured": False, "worker_online": False, "run": None}
-    elif path.endswith("/google-places"):
-        data = {"configured": False, "link": None}
-    elif path.endswith("/contact-review"):
-        assert method == "POST"
-        data = {"notice": "推荐只表示业务相关，渠道准入另行核对。", "website": {"url": "https://vesper.test", "pages": [{"url": "https://vesper.test", "ok": True}]}, "ai": {"status": mode, "reason": "AI 已按官网证据判断归属和用途" if mode == "completed" else "AI 暂不可用，候选已保留"}, "candidates": [candidate("+448081570551", "recommended", "business", "门店经营团队", "官网明确公布商务联络用途"), candidate("+441314960348", "not_recommended", "media", "媒体办公室", "只接收媒体事务"), candidate("+442079460123", "backup", "booking", "订位专线", "仅用于订位，可作为备选"), candidate("+447700900123", "recommended", "general", "门店", "该号码已抑制", True)]}
-    elif path.endswith("/contacts"):
-        body = route.request.post_data_json
-        assert [c["contact_ref"] for c in body["items"]] == ["+448081570551"]
-        recorded.append("+448081570551")
-        data = {"created": 1, "skipped": 0}
-    else:
-        errors.append(path)
-        data = {}
-    await route.fulfill(status=200, content_type="application/json", body=json.dumps(data))
+def candidate(value, level, complete):
+    channel = "email" if "@" in value else "phone"
+    known = next((row for row in fixture.context()["contacts"] if row["contact_ref"] == value), None)
+    source = f"{fixture.website}/contact"
+    return {
+        "kind": channel,
+        "channel": channel,
+        "value": value,
+        "sources": [{"type": "website", "ref": source}],
+        "recorded": bool(known),
+        "contact_usable": "invalid" if value == EXISTING else None,
+        "eligibility": known["eligibility"] if known else None,
+        "suppressed": value == SUPPRESSED,
+        "assessment": {
+            "recommendation": level if complete else "review",
+            "owner": "Audit Cafe",
+            "purpose": "business",
+            "reason": "门店联系页列出",
+            "citations": [{"quote": f"Audit Cafe · {value}", "url": source}],
+        },
+    }
 
 
 async def main():
-    global mode, role
+    fixture.CONTACT.update(eligibility="unknown", recommendation={"recommendation": "backup"})
+    fixture.extra_contacts.extend(
+        [
+            stored("email2", "email", BLOCKED, "not_recommended", suppressed=True),
+            stored("phone1", "phone", PHONE, "recommended"),
+        ]
+    )
+    errors, writes = [], []
+    completed = True
+
+    async def handle(route):
+        request = route.request
+        url = urlsplit(request.url)
+        if url.netloc != urlsplit(BASE).netloc:
+            return await route.abort()
+        path = url.path
+        if not path.startswith("/api/"):
+            return await route.continue_()
+        if request.method == "GET":
+            if path in {"/api/mobile/devices", "/api/mobile/notifications"}:
+                return await route.fulfill(json=[])
+            return await fixture.handle(route)
+        writes.append((request.method, path))
+        if request.method == "POST" and path == f"{LEAD}/contact-review":
+            return await route.fulfill(
+                json={
+                    "notice": "推荐只表示业务相关，联系依据另行核对。",
+                    "website": {"url": fixture.website, "pages": [{"url": fixture.website, "ok": True}]},
+                    "ai": {
+                        "status": "completed" if completed else "ai_unavailable",
+                        "reason": "AI 已核对归属和用途" if completed else "AI 暂不可用，候选已保留",
+                    },
+                    "candidates": [
+                        candidate(NEW, "backup", completed),
+                        candidate(SECOND_PHONE, "recommended", completed),
+                        candidate(EXISTING, "backup", completed),
+                        candidate(SUPPRESSED, "recommended", completed),
+                        candidate(PHONE, "recommended", completed),
+                        candidate("press@cafe.example", "not_recommended", completed),
+                    ],
+                }
+            )
+        if request.method == "POST" and path == f"{LEAD}/contacts":
+            values = [x["contact_ref"] for x in request.post_data_json["items"]]
+            if values == [BLOCKED]:
+                return await route.fulfill(json={"created": 0, "skipped": 1})
+            if values == [SECOND_PHONE]:
+                fixture.extra_contacts.append(stored("phone2", "phone", SECOND_PHONE, "recommended"))
+                return await route.fulfill(json={"created": 1, "skipped": 0})
+        errors.append(f"未预期的写入 {request.method} {path}")
+        return await route.fulfill(status=400, json={"detail": errors[-1]})
+
+    OUT.mkdir(parents=True, exist_ok=True)
+    expect.set_options(timeout=12000)
     async with async_playwright() as p:
         browser = await p.chromium.launch(channel="chrome", headless=True)
-        page = await browser.new_page(viewport={"width": 1700, "height": 1100})
-        page.on("pageerror", lambda e: errors.append(str(e)))
-        await page.route("**/api/**", handle)
-        await page.goto(f"http://localhost:3000/leads/{ID}")
-        await expect(page.get_by_text("不推荐", exact=True)).to_be_visible()
-        await page.get_by_role("button", name="查找联系方式", exact=True).click()
+        page = await browser.new_page(viewport={"width": 1650, "height": 1100}, service_workers="block")
+        page.on("pageerror", lambda error: errors.append(str(error)))
+        await page.route("**/*", handle)
+        await page.goto(f"{BASE}/leads/{fixture.ID}", timeout=90000)
+        contacts = page.locator("#customer-contacts")
+        rows = contacts.get_by_role("article")
+        await expect(rows).to_have_count(3)
+        await expect(rows.first).to_contain_text(PHONE)
+        await expect(contacts).to_contain_text("已记录邮箱 2 项")
+        await expect(contacts.get_by_role("link", name=EXISTING, exact=True)).to_be_visible()
+        stopped = rows.filter(has_text=BLOCKED)
+        await expect(stopped).to_contain_text("已拒收")
+        await expect(stopped.get_by_role("link", name=BLOCKED)).to_have_count(0)
+        await expect(stopped.get_by_role("button", name="准备触达")).to_be_disabled()
+        await contacts.get_by_role("button", name="仅看推荐", exact=True).click()
+        await expect(rows).to_have_count(1)
+        await expect(contacts).to_contain_text("邮箱 0/2 项")
+        await contacts.get_by_role("button", name="查看全部（3）", exact=True).click()
+        await expect(rows).to_have_count(3)
+        await contacts.screenshot(path=OUT / "contact-ranking-stored.png", animations="disabled")
+
+        search = contacts.get_by_role("button", name="查找联系方式", exact=True)
+        await search.click()
         modal = page.get_by_role("dialog", name="联系方式 · AI 推荐")
-        await expect(modal.get_by_role("link", name="+448081570551", exact=True)).to_be_visible()
-        await expect(modal.get_by_role("link", name="+441314960348", exact=True)).to_have_count(0)
-        await expect(modal.get_by_role("button", name="记录所选 1 项", exact=True)).to_be_enabled()
-        await modal.get_by_role("button", name="查看全部候选（4）", exact=True).click()
-        await expect(modal.get_by_role("link", name="+441314960348", exact=True)).to_be_visible()
-        await expect(modal.get_by_text("订位专线", exact=False).first).to_be_visible()
-        await modal.locator(".ant-table-row-expand-icon").first.click()
-        await expect(modal.get_by_text("Vesper Restaurant · 门店经营团队 · business", exact=True)).to_be_visible()
-        Path("data/devchecks").mkdir(parents=True, exist_ok=True)
-        await page.screenshot(path="data/devchecks/d65-contact-ranking.png", full_page=True, animations="disabled")
+        candidates = modal.locator("tr.ant-table-row")
+
+        def checkbox(value):
+            return candidates.filter(has_text=value).get_by_role("checkbox")
+
+        await expect(candidates).to_have_count(6)
+        await expect(modal).to_contain_text("其中邮箱 4 项")
+        await expect(candidates.first).to_contain_text(SECOND_PHONE)
+        await expect(checkbox(SECOND_PHONE)).to_be_checked()
+        for address in (NEW, "press@cafe.example"):
+            await expect(checkbox(address)).to_be_enabled()
+            await expect(checkbox(address)).not_to_be_checked()
+        for value in (EXISTING, PHONE, SUPPRESSED):
+            await expect(checkbox(value)).to_be_disabled()
+            await expect(checkbox(value)).not_to_be_checked()
+        await expect(modal.get_by_text("在抑制名单", exact=True)).to_be_visible()
+        await expect(modal.get_by_text("已标无效", exact=True)).to_be_visible()
+        for address in (SUPPRESSED, EXISTING):
+            await expect(candidates.filter(has_text=address).locator("a[href^='mailto:']")).to_have_count(0)
+        await expect(modal.get_by_role("button", name="记录所选 1 项")).to_be_enabled()
+        await candidates.first.locator(".ant-table-row-expand-icon").click()
+        await expect(modal.get_by_text(f"Audit Cafe · {SECOND_PHONE}", exact=True)).to_be_visible()
+        await modal.screenshot(path=OUT / "d65-contact-ranking.png", animations="disabled")
+
+        # 人工选择备选邮箱，再切换到仅推荐。提交时不能悄悄包含隐藏的选择。
+        await checkbox(NEW).check()
+        await expect(modal.get_by_role("button", name="记录所选 2 项")).to_be_enabled()
+        await modal.get_by_role("button", name="仅看推荐", exact=True).click()
+        await expect(candidates).to_have_count(3)
+        await expect(modal).to_contain_text("当前显示邮箱 1/4 项")
+        await expect(checkbox(NEW)).to_have_count(0)
+        await modal.get_by_role("button", name="查看全部候选（6）", exact=True).click()
+        await expect(checkbox(NEW)).to_be_checked()
+        await modal.get_by_role("button", name="仅看推荐", exact=True).click()
         await modal.get_by_role("button", name="记录所选 1 项", exact=True).click()
+        await expect(page.get_by_text("已记录 1 项", exact=True)).to_be_visible()
         await expect(modal).not_to_be_visible()
-        mode = "ai_unavailable"
-        await page.get_by_role("button", name="查找联系方式", exact=True).click()
+        await expect(rows).to_have_count(4)
+
+        await contacts.get_by_role("button", name="手动添加", exact=True).click()
+        manual = page.get_by_role("dialog", name="手动添加联系方式")
+        await manual.get_by_placeholder("hello@example.com").fill(BLOCKED)
+        await manual.get_by_placeholder("例如官网联系页 URL、客户提供或名片").fill("官网")
+        await manual.get_by_role("button", name="保存联系方式", exact=True).click()
+        await expect(manual.get_by_text("未新增联系方式，请核对是否已记录或已拒收", exact=True)).to_be_visible()
+        await manual.locator(".ant-modal-close").click()
+        await expect(manual).not_to_be_visible()
+        await expect(rows).to_have_count(4)
+
+        completed = False
+        await search.click()
         await expect(modal.get_by_text("AI 暂不可用，候选已保留", exact=True)).to_be_visible()
-        await expect(modal.get_by_role("button", name="记录所选 0 项", exact=True)).to_be_disabled()
-        await modal.get_by_role("button", name="查看全部候选（4）", exact=True).click()
-        await expect(modal.get_by_role("link", name="+441314960348", exact=True)).to_be_visible()
-        role = "viewer"
+        await expect(candidates).to_have_count(6)
+        await expect(checkbox(NEW)).to_be_enabled()
+        await expect(modal.get_by_role("button", name="仅看推荐")).to_have_count(0)
+        await expect(modal.get_by_role("button", name="记录所选 0 项")).to_be_disabled()
+        await checkbox(NEW).check()
+        await expect(modal.get_by_role("button", name="记录所选 1 项")).to_be_enabled()
+
+        fixture.role = "viewer"
         await page.reload()
-        await expect(page.get_by_role("button", name="查找联系方式", exact=True)).to_be_disabled()
-        assert writes == [f"/api/leads/{ID}/contact-review", f"/api/leads/{ID}/contacts", f"/api/leads/{ID}/contact-review"], writes
-        assert not errors, errors
+        await expect(search).to_be_disabled()
+        await expect(rows).to_have_count(4)
+        assert writes == [
+            ("POST", f"{LEAD}/{path}") for path in ("contact-review", "contacts", "contacts", "contact-review")
+        ]
+        assert not errors and not fixture.errors and not fixture.writes, (errors, fixture.errors, fixture.writes)
         await browser.close()
-    print("D65 UI passed: default recommendations, all candidates, grounded evidence, suppression, record selected only, AI unavailable, protected legacy rows, viewer read-only; no external sends")
+    print("联系方式回归通过。全部邮箱可见、仅推荐筛选、已记录与拒收、选中项、AI 不可用和只读权限均已验证。")
 
 
-asyncio.run(main())
+if __name__ == "__main__":
+    asyncio.run(main())

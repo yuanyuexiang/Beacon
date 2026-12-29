@@ -3,6 +3,7 @@
 
 import threading
 import uuid
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
 from typing import Any
@@ -35,12 +36,12 @@ KIND_CHANNEL = {
 KIND_ORDER = list(KIND_CHANNEL)
 NOTICE = (
     "AI 推荐依据官网原文判断归属与用途，不代表联系方式有效或已获准触达。"
-    "候选、旧记录与渠道准入分别保留；证据不足时不自动推荐，可展开全部候选人工选择。"
+    "默认展示全部候选，证据不足的邮箱也会保留。请核对所属门店后再选择。"
 )
 
 
 SCAN_WORKERS = 8  # 批量时同时读多少个站点
-SOURCE_SCAN_VERSION = 2  # 旧缓存无法区分餐厅正文和重定向后的社媒页面。
+SOURCE_SCAN_VERSION = 3  # 旧网页缓存不含扩展的邮箱提取结果。
 
 
 def scan_website(website: str, web_transport: httpx.BaseTransport | None = None) -> dict[str, Any]:
@@ -112,15 +113,26 @@ def cached_scan(lead: Lead, url: str) -> dict[str, Any] | None:
     return None
 
 
-def scan_sources(lead: Lead, primary: dict[str, Any] | None = None) -> tuple[dict[str, Any] | None, dict]:
+def scan_sources(
+    lead: Lead,
+    primary: dict[str, Any] | None = None,
+    *,
+    refresh: bool = False,
+    email_usable: Callable[[str], bool] | None = None,
+) -> tuple[dict[str, Any] | None, dict]:
     scans: dict[str, Any] = {}
     combined: dict[str, Any] = {"url": lead.website, "pages": [], "contacts": [], "identity_documents": []}
-    useful_complete = False
-    for index, url in enumerate(crawl_sources(lead)):
-        scan = cached_scan(lead, url)
-        if useful_complete and scan is None:
+    complete = False
+    email_found = False
+    sources = crawl_sources(lead)
+    for index, url in enumerate(sources):
+        scan = None if refresh else cached_scan(lead, url)
+        if complete and email_found and scan is None:
             continue
-        cached_at = (((lead.raw or {}).get("contact_source_scans") or {}).get(url) or {}).get("at") if scan else None
+        saved = ((lead.raw or {}).get("contact_source_scans") or {}).get(url) or {}
+        cached_at = saved.get("at") if scan else None
+        # 先前主站失败时读全的备用站点，主站恢复后仍保留其已缓存的联系方式。
+        email_only = complete and (scan is None or saved.get("email_only", False))
         if scan is None:
             try:
                 scan = dict(primary) if url == lead.website and primary is not None else scan_website(url)
@@ -139,14 +151,22 @@ def scan_sources(lead: Lead, primary: dict[str, Any] | None = None) -> tuple[dic
         ]
         scan["identity_documents"] = [d for d in scan.get("identity_documents") or [] if not is_social_url(d["url"])]
         scans[url] = {"version": SOURCE_SCAN_VERSION, "at": cached_at or service.now().isoformat(), "scan": scan}
-        for key in ("pages", "contacts"):
-            combined[key].extend(scan.get(key) or [])
-        combined["identity_documents"].extend(
-            {**doc, "id": f"source{index}_{doc['id']}"} for doc in scan.get("identity_documents") or []
-        )
-        # Stop new fallback requests, but retain useful results already cached.
-        if scan.get("contacts") and scan.get("pages") and all(p.get("ok") for p in scan["pages"]):
-            useful_complete = True
+        emails = [c for c in scan["contacts"] if c["kind"] == "email"]
+        if email_only:
+            scans[url]["email_only"] = True
+            # 主站已有联系方式，新增的补查来源只补邮箱，不引入其它号码、社媒主页或公司主体。
+            combined["contacts"].extend(emails)
+            combined["pages"].extend({k: v for k, v in p.items() if k != "social_profile"} for p in scan["pages"])
+        else:
+            combined["contacts"].extend(scan["contacts"])
+            combined["pages"].extend(scan["pages"])
+            combined["identity_documents"].extend(
+                {**doc, "id": f"source{index}_{doc['id']}"} for doc in scan["identity_documents"]
+            )
+        if not email_found and index + 1 < len(sources):
+            email_found = any(email_usable is None or email_usable(c["value"]) for c in emails)
+        if scan["contacts"] and scan["pages"] and all(p.get("ok") for p in scan["pages"]):
+            complete = True
     return (combined if scans else None), scans
 
 
@@ -185,7 +205,15 @@ def find_contacts(db: Session, lead: Lead, website_scan: dict[str, Any] | None =
         if hit:
             add(*hit, "website", url)
 
-    website, source_scans = scan_sources(lead, website_scan)
+    recorded = _recorded(db, lead.id)
+
+    def usable_email(address: str) -> bool:
+        row = recorded.get(("email", identity("email", address)))
+        if row and (row.eligibility == Eligibility.blocked or row.contact_usable == ContactUsable.invalid):
+            return False
+        return service.is_suppressed(db, lead.id, address) is None
+
+    website, source_scans = scan_sources(lead, website_scan, email_usable=usable_email)
     if website:
         for page in website["pages"]:
             if page.get("social_profile") and (hit := wc.classify_link(page["social_profile"])):
@@ -217,7 +245,6 @@ def find_contacts(db: Session, lead: Lead, website_scan: dict[str, Any] | None =
                 f"Google Places:{place.get('place_id')}",
             )
 
-    recorded = _recorded(db, lead.id)
     out = sorted(found.values(), key=lambda c: KIND_ORDER.index(c["kind"]))
     for c in out:
         row = recorded.get((c["channel"], identity(c["channel"], c["value"])))
@@ -230,6 +257,7 @@ def find_contacts(db: Session, lead: Lead, website_scan: dict[str, Any] | None =
         c["mobile"] = c["kind"] in ("phone", "whatsapp") and c["value"].startswith("+447")
         c["recorded"] = row is not None
         c["eligibility"] = row.eligibility.value if row else None
+        c["contact_usable"] = row.contact_usable.value if row else None
         c["suppressed"] = service.is_suppressed(db, lead.id, c["value"]) is not None
     return {
         "checked_at": service.now().isoformat(),
@@ -248,7 +276,12 @@ def record_contacts(db: Session, lead_id: uuid.UUID, items: list[dict[str, Any]]
     for item in items:
         channel, ref = Channel(item["channel"]), item["contact_ref"].strip()
         key = (channel.value, identity(channel.value, ref))
-        if not ref or key in existing or invalid_profile(channel.value, ref):
+        if (
+            not ref
+            or key in existing
+            or invalid_profile(channel.value, ref)
+            or (channel == Channel.email and service.is_suppressed(db, lead_id, ref))
+        ):
             skipped += 1
             continue
         db.add(

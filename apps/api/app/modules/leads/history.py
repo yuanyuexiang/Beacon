@@ -22,7 +22,7 @@ def serialize(task: Workflow) -> dict:
     )
     return {
         "id": str(task.id),
-        "phase": phase if phase in ("sync", "review") else "legacy",
+        "phase": phase if phase in ("sync", "review", "email_backfill") else "legacy",
         "status": "partial" if task.status == "completed" and partial else task.status,
         "created_at": task.created_at.isoformat(),
         "finished_at": task.finished_at.isoformat()

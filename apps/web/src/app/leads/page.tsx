@@ -3,7 +3,7 @@ import { afterCommit } from "@/lib/after-commit";
 import { displayTime } from "@/components/LeadTimes";
 import LeadCompleteness from "@/components/LeadCompleteness";
 import { UserIdentity } from "@/components/UserAvatar";
-import { Alert, Button, Card, Col, Collapse, Descriptions, Drawer, Form, Grid, Input, Modal, Radio, Row, Select, Space, Steps, Switch, Table, Tag, Typography, Upload, message } from "antd";
+import { Alert, Button, Card, Checkbox, Col, Collapse, Descriptions, Drawer, Form, Grid, Input, Modal, Radio, Row, Select, Space, Steps, Switch, Table, Tag, Typography, Upload, message } from "antd";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -15,7 +15,7 @@ import PrepareOutreach from "@/components/PrepareOutreach";
 import { ListSummary, leadNextAction, leadPriority } from "@/lib/lead-list";
 import { PROGRESS, Progress, taskLink } from "@/lib/communication";
 import { useOperator } from "@/lib/auth";
-import { usageLabel, etaLabel } from "@/lib/list-workflow";
+import { type EnrichPhase, enrichmentRequest, usageLabel, etaLabel } from "@/lib/list-workflow";
 import { api, json } from "@/lib/api";
 import { CheckCircleOutlined, CloudDownloadOutlined, GlobalOutlined, SettingOutlined, ShopOutlined, UserOutlined } from "@ant-design/icons";
 import { HeroBand, SCREEN_ZH, ScreenTag, StatCard } from "@/components/ui";
@@ -33,6 +33,36 @@ const businessLabel = (id?: number | null, name?: string | null) => BUSINESS_TYP
 const listName = (region?: string) => `${(region || "名单").slice(0, 35)}-${new Date().toISOString().replace(/[-:TZ.]/g, "").slice(0, 17)}`;
 
 const SCREENING = ["unchecked", "candidate", "unknown", "excluded_cafe", "excluded_chain", "excluded_canteen", "excluded_community", "excluded_institution", "excluded_pub", "excluded_closed", "excluded_other"];
+
+function EmailBackfillPanel({ total, selected, matching, stale, clearStale, disabled, creating, start }: {
+  total: number; selected: string[]; matching: string[]; stale: boolean; clearStale: () => void;
+  disabled: boolean; creating: boolean; start: () => void;
+}) {
+  const [confirmedBatch, setConfirmedBatch] = useState(false);
+  const wholeBatch = !selected.length;
+  const visible = new Set(matching);
+  const outside = selected.filter(id => !visible.has(id)).length;
+  if (stale) return <Alert type="warning" showIcon message="部分勾选门店已不在当前名单中"
+    description="请先清除失效勾选，再核对补查范围。"
+    action={<Button disabled={disabled} onClick={clearStale}>清除失效勾选</Button>} />;
+  return <>
+    <Alert type={wholeBatch || outside ? "warning" : "info"} showIcon style={{ marginBottom: 16 }}
+      message={wholeBatch ? `未勾选门店，将检查整批 ${total} 家` : `仅检查已勾选的 ${selected.length} 家`}
+      description={wholeBatch
+        ? `当前筛选结果有 ${matching.length} 家。整批补查包含筛选范围外的门店，如需缩小范围，请先勾选门店。`
+        : outside ? `其中 ${outside} 家不在当前筛选结果中，本次仍会检查。` : "未勾选的门店不参与本次补查。"} />
+    <Typography.Paragraph>只扫描未排除、未拒收、尚未保存邮箱且有可读取的独立官网来源的门店。已有邮箱的门店会自动跳过，可再次运行。</Typography.Paragraph>
+    <Typography.Paragraph type="secondary">新邮箱标为待核对，保留原有资料和渠道准入。不调用 AI 或 Google，也不发送邮件。</Typography.Paragraph>
+    {wholeBatch && <Checkbox checked={confirmedBatch} disabled={disabled} onChange={e => setConfirmedBatch(e.target.checked)}>
+      我确认按整批 {total} 家补查
+    </Checkbox>}
+    {selected.length > 5000 && <Alert type="warning" message="单次最多勾选 5000 家，请分批补查。" />}
+    <Button type="primary" block disabled={disabled || !total || selected.length > 5000 || (wholeBatch && !confirmedBatch)}
+      loading={creating} style={{ marginTop: 16 }} onClick={start}>
+      {wholeBatch ? `补查整批 ${total} 家的邮箱` : `补查已选 ${selected.length} 家的邮箱`}
+    </Button>
+  </>;
+}
 
 function LeadsInner() {
   const sp = useSearchParams();
@@ -60,7 +90,7 @@ function LeadsInner() {
   const [pageSize, setPageSize] = useState(Number(sp.get("pageSize")) || 50);
   const [selectedRows, setSelectedRows] = useState<React.Key[]>([]);
   const [prepareOpen, setPrepareOpen] = useState(false);
-  const [contactRun, setContactRun] = useState<{ totals: Record<string, number>; jobs: { id: string; lead_id: string; step: string; status: string; error: string | null; contact_result?: { page_errors?: { url?: string; error: string }[] } | null }[] } | null>(null);
+  const [loadedRun, setContactRun] = useState<{ key: string; totals: Record<string, number>; jobs: { id: string; lead_id: string; step: string; status: string; error: string | null; contact_result?: { recorded?: number; page_errors?: { url?: string; error: string }[] } | null }[] } | null>(null);
   const [contactError, setContactError] = useState<string>();
   const [prepareLeadIds, setPrepareLeadIds] = useState<string[] | null>(null);
   const selectionKey = `beacon-list-selection:${me?.id}:${batchKey}`;
@@ -100,7 +130,7 @@ function LeadsInner() {
   const [workflow, setWorkflow] = useState<ListWorkflow | null>(null);
   const [workflowLoading, setWorkflowLoading] = useState(true);
   const [workflowLoadError, setWorkflowLoadError] = useState(false);
-  const [enrichPhase, setEnrichPhase] = useState<"sync" | "review">("sync");
+  const [enrichPhase, setEnrichPhase] = useState<EnrichPhase>("sync");
   const [mode, setMode] = useState<"enrich" | "append" | "progress">("enrich");
   const activeKey = useRef(batchKey);
   useEffect(() => { activeKey.current = batchKey; }, [batchKey]);
@@ -197,7 +227,11 @@ function LeadsInner() {
     const key = batchKey;
     setCreating(true);
     try {
-      const task = await api<ListWorkflow>(`/api/batches/${encodeURIComponent(key)}/workflow`, json({ kind, phase: kind === "enrich" ? enrichPhase : "sync", ...(kind === "enrich" && enrichPhase === "review" && validSelection.length ? { lead_ids: validSelection } : {}), ...(kind === "append" ? { authority_id: appendAuthority?.id, authority_name: currentBatch?.region, business_type_ids: values?.business_type_ids || [1], sample_n: null, exclude_awaiting: values?.exclude_awaiting ?? false } : {}) }));
+      const request = kind === "enrich" ? enrichmentRequest(enrichPhase, validSelection) : {
+        kind, phase: "sync", authority_id: appendAuthority?.id, authority_name: currentBatch?.region,
+        business_type_ids: values?.business_type_ids || [1], sample_n: null, exclude_awaiting: values?.exclude_awaiting ?? false,
+      };
+      const task = await api<ListWorkflow>(`/api/batches/${encodeURIComponent(key)}/workflow`, json(request));
       await executeWorkflow(key, task);
     } catch (e) { err(e as Error); } finally { setCreating(false); }
   };
@@ -270,8 +304,18 @@ function LeadsInner() {
       .finally(() => setDelBusy(false));
   };
 
-  const contactRunId = workflow?.results[workflow.steps.indexOf("contacts")]?.run_id;
+  const isBackfill = workflow?.params.phase === "email_backfill";
+  const contactStage = isBackfill ? "email_backfill" : "contacts";
+  const contactResult = workflow?.results[workflow.steps.indexOf(contactStage)];
+  const contactRunId = contactResult?.run_id;
   const contactRunKey = `${batchKey || ""}:${workflow?.id || ""}:${String(contactRunId || "")}`;
+  const contactRun = loadedRun?.key === contactRunKey ? loadedRun : null;
+  const addedStores = isBackfill ? contactRun?.jobs.filter(job => (job.contact_result?.recorded ?? 0) > 0) : undefined;
+  const stepResult = contactRun && (!isBackfill || workflow?.status !== "completed")
+    ? { ...contactResult, totals: contactRun.totals }
+    : contactResult;
+  const emailTotals = isBackfill ? stepResult?.totals as Record<string, number> | undefined : undefined;
+  const backfillGaps = !!(emailTotals?.failed || emailTotals?.read_partial || emailTotals?.read_failed);
   const loadedContactRunKey = useRef("");
   useEffect(() => afterCommit(() => {
     let current = true;
@@ -279,12 +323,12 @@ function LeadsInner() {
       loadedContactRunKey.current = contactRunKey;
       setContactRun(null); setContactError(undefined);
     }
-    if (buildOpen && contactRunId) api<NonNullable<typeof contactRun>>(`/api/runs/${contactRunId}`).then((value) => {
-      if (current) { setContactRun(value); setContactError(undefined); }
+    if (buildOpen && mode === "progress" && contactRunId) api<Omit<NonNullable<typeof contactRun>, "key">>(`/api/runs/${contactRunId}`).then((value) => {
+      if (current) { setContactRun({ ...value, key: contactRunKey }); setContactError(undefined); }
     }).catch((e) => { if (current) setContactError(e.message); });
     return () => { current = false; };
-  }), [buildOpen, workflow, contactRunId, contactRunKey]);
-  const filtered = useMemo(() => pageData ? leads : leads.filter((l) => (me?.role !== "member" ? (ownerView !== "mine" || l.assigned_to === me?.username) && (ownerView !== "unassigned" || !l.assigned_to) && (ownerView !== "returned" || (!l.assigned_to && !!l.assignment_return)) && (!ownerFilter || l.assigned_to === ownerFilter) : true) && (!businessType || l.business_type_id === businessType) && (!screen || l.screening_class === screen) && (!q || l.name.toLowerCase().includes(q.toLowerCase()) || (l.postcode ?? "").toLowerCase().includes(q.toLowerCase()))), [leads, pageData, businessType, screen, q, me?.role, me?.username, ownerView, ownerFilter]);
+  }), [buildOpen, mode, workflow, contactRunId, contactRunKey]);
+  const filtered = useMemo(() => pageData ? leads : leads.filter((l) => (missing !== "email" || !l.list_summary?.channels?.includes("email")) && (me?.role !== "member" ? (ownerView !== "mine" || l.assigned_to === me?.username) && (ownerView !== "unassigned" || !l.assigned_to) && (ownerView !== "returned" || (!l.assigned_to && !!l.assignment_return)) && (!ownerFilter || l.assigned_to === ownerFilter) : true) && (!businessType || l.business_type_id === businessType) && (!screen || l.screening_class === screen) && (!q || l.name.toLowerCase().includes(q.toLowerCase()) || (l.postcode ?? "").toLowerCase().includes(q.toLowerCase()))), [leads, pageData, missing, businessType, screen, q, me?.role, me?.username, ownerView, ownerFilter]);
   const matching = pageData?.matching_ids || filtered.map(l=>l.id);
   const stats = pageData?.stats ?? ({ total: leads.length, website: leads.filter((l) => l.website?.trim()).length, candidate: leads.filter((l) => l.screening_class === "candidate").length, unchecked: leads.filter((l) => l.screening_class === "unchecked").length });
   const run = (name: string, p: Promise<unknown>, done: (r: never) => string) => { setBusy(name); p.then((r) => { message.success(done(r as never)); loadLeads(batchKey); loadBatches(); }).catch(err).finally(() => setBusy(null)); };
@@ -304,7 +348,7 @@ function LeadsInner() {
         </div>
       </HeroBand>
 
-      {canManage && <EnrichmentHistory batchKey={batchKey} />}
+      {canManage && <EnrichmentHistory batchKey={batchKey} refreshKey={isBackfill ? `${workflow?.id}:${workflow?.status}` : undefined} />}
       {workflowLoadError && <Alert type="warning" showIcon message="任务进度暂时读取失败" description="重新读取后再处理这份名单。" action={<Button onClick={() => batchKey && loadWorkflow(batchKey).catch(err)}>重试读取</Button>} style={{ marginBottom: 16 }} />}
       {workflowUnfinished(workflow) && <Alert showIcon type={workflow?.status === "failed" ? "warning" : "info"} style={{ marginBottom: 16 }} message={workflow?.status === "failed" ? "部分补充数据未完成，名单可以继续使用" : "这份名单有任务等待继续或正在处理"} description={workflow?.status === "failed" ? "已取得的数据保留；可重试失败项，也可追加商户、完善名单或处理现有线索。" : "任务参数与进度已保存，继续时从未完成步骤接续。"} action={<Button disabled={!!busy || creating} onClick={() => { setMode("progress"); setBuildOpen(true); }}>查看 / 继续任务</Button>} />}
       <Row gutter={[16, 16]} style={{ marginBottom: 16 }}>
@@ -331,7 +375,7 @@ function LeadsInner() {
           <Input.Search allowClear key={q} defaultValue={q} placeholder="搜索名称 / 邮编" onSearch={(v) => { setQ(v); setListPage(1); }} onChange={(e) => { if (!e.target.value) { setQ(""); setListPage(1); } }} />
           <Select allowClear placeholder="FSA 登记类型" aria-label="FSA 登记类型" value={businessType} onChange={(v) => { setBusinessType(v); setListPage(1); }} options={BUSINESS_TYPES} />
           <Select aria-label="资料缺项" allowClear placeholder="筛选资料缺项" value={missing} onChange={v=>{setMissing(v);setListPage(1);}} options={[
-            {value:"website",label:"缺官网"},{value:"contacts",label:"缺联系方式"},{value:"menu",label:"缺菜单"},{value:"analysis",label:"有菜单待分析"},{value:"failed",label:"资料处理失败"}
+            {value:"website",label:"缺官网"},{value:"contacts",label:"缺联系方式"},{value:"email",label:"缺邮箱"},{value:"menu",label:"缺菜单"},{value:"analysis",label:"有菜单待分析"},{value:"failed",label:"资料处理失败"}
           ]} />
           <Select allowClear placeholder="筛选分类" aria-label="筛选分类" value={screen} onChange={(v) => { setScreen(v); setListPage(1); }} options={SCREENING.map((s) => ({ value: s, label: SCREEN_ZH[s] ?? s }))} />
           <Select aria-label="门店归属视图" value={me?.role === "member" ? "mine" : ownerView} disabled={me?.role === "member"} onChange={(v) => { setOwnerView(v); setListPage(1); }} options={[{ value: "all", label: "全部门店" }, { value: "mine", label: "我的门店" }, { value: "unassigned", label: "未分配" }, { value: "returned", label: "待重新分配" }]} />
@@ -414,18 +458,33 @@ function LeadsInner() {
 
       {mounted && <Drawer forceRender title={`${mode === "append" ? "追加商户" : mode === "enrich" ? "完善名单" : "名单任务"} · ${batchKey ?? ""}`} open={buildOpen} onClose={() => setBuildOpen(false)} width={520}>
         {mode === "progress" ? workflow ? <>
-          <p>目标名单：<b>{batchKey}</b> · {workflow.kind === "enrich" ? "完善现有门店" : workflow.kind === "append" ? "追加商户" : "建立名单"}</p>
+          <p>目标名单：<b>{batchKey}</b> · {isBackfill ? workflow.params.lead_ids?.length ? `已勾选 ${workflow.params.lead_ids.length} 家` : "整批名单" : workflow.kind === "enrich" ? "完善现有门店" : workflow.kind === "append" ? "追加商户" : "建立名单"}</p>
           {workflow.params.authority_name && <p>地区：{workflow.params.authority_name} · 本次数量：{workflow.params.sample_n ?? "全部"}<br />类型：{workflow.params.business_type_ids?.map((id) => businessLabel(id)).join(" / ")}</p>}
-          <Typography.Paragraph type="secondary">{usageLabel(workflow.params.ai_usage)}{etaLabel(workflow) && <><br />{etaLabel(workflow)}</>}</Typography.Paragraph>
-          <Steps direction="vertical" size="small" current={workflow.step} status={workflow.status === "failed" ? "error" : workflow.status === "completed" ? "finish" : "process"} items={workflow.steps.map((stage, i) => ({ title: WORKFLOW_TITLES[stage], description: workflowSummary(stage, stage === "contacts" && contactRun ? { totals: contactRun.totals } : workflow.results[i]) }))} />
-          {contactError && <Alert type="warning" message={`读取失败明细暂不可用：${contactError}`} />}
+          <Typography.Paragraph type="secondary">{isBackfill ? "仅从已有官网来源补查邮箱，不调用 AI 或 Google，不发信。" : usageLabel(workflow.params.ai_usage)}{etaLabel(workflow) && <><br />{etaLabel(workflow)}</>}</Typography.Paragraph>
+          <Steps direction="vertical" size="small" current={workflow.step} status={workflow.status === "failed" ? "error" : workflow.status === "completed" ? "finish" : "process"} items={workflow.steps.map((stage, i) => ({ title: WORKFLOW_TITLES[stage], description: workflowSummary(stage, stage === contactStage ? stepResult : workflow.results[i]) }))} />
+          {isBackfill && <Typography.Paragraph type="secondary">范围内不符合条件的门店不安排扫描。扫描前会再检查一次，已补齐邮箱或已拒收的门店计入执行时跳过。</Typography.Paragraph>}
+          {contactError && <Alert type="warning" message={`${isBackfill ? "门店明细" : "读取失败明细"}暂不可用：${contactError}`} />}
+          {!!addedStores?.length && <Collapse style={{ marginTop: 12 }} items={[{
+            key: "new-emails", label: `查看新增邮箱的门店（${addedStores.length} 家）`,
+            children: <Table rowKey="id" size="small" pagination={{ pageSize: 5 }} dataSource={addedStores} columns={[
+              { title: "门店", render: (_, j) => <Link href={`/leads/${j.lead_id}?section=contacts&returnTo=${encodeURIComponent(returnTo)}`}>
+                {leads.find(l => l.id === j.lead_id)?.name || `查看门店 · ${j.lead_id.slice(0, 8)}`}
+              </Link> },
+              { title: "新增邮箱", width: 96, render: (_, j) => `${j.contact_result?.recorded} 个` },
+            ]} />,
+          }]} />}
           {workflow.steps.includes("contacts") && <Typography.Paragraph type="secondary">联系方式汇总自网站、Overture 和 Google Places。各渠道按门店计数，同一家可计入多类；网站读取失败不影响已有联系方式使用，重试保留成功结果。</Typography.Paragraph>}
           {contactRun?.jobs.some((j) => j.step === "contacts" && j.status === "failed") && <Collapse style={{ marginTop: 12 }} items={[{ key: "contact-errors", label: "查看未完成门店与具体原因", children: <Table rowKey="id" size="small" pagination={{ pageSize: 5 }} dataSource={contactRun.jobs.filter((j) => j.step === "contacts" && j.status === "failed")} columns={[
             { title: "门店", render: (_, j) => <Link href={`/leads/${j.lead_id}`}>{leads.find((l) => l.id === j.lead_id)?.name || j.lead_id}</Link> },
             { title: "失败原因", render: (_, j) => <><div>{contactFailureLabel(j.contact_result?.page_errors?.map((p) => p.error).join("；") || j.error || "")}</div><details><summary>原始记录</summary>{j.contact_result?.page_errors?.length ? j.contact_result.page_errors.map((p, i) => <p key={i} style={{ overflowWrap: "anywhere" }}>{p.url}<br />{p.error}</p>) : <p>{j.error}；历史任务未保存逐页错误时，需重试确认。</p>}</details></> },
           ]} /> }]} />}
           {workflow.error && <Alert type="warning" showIcon message="部分数据未补齐，不影响名单使用" description={workflow.error.replace(/^ValueError:\s*/, "")} style={{ margin: "16px 0" }} />}
-          {workflow.status === "completed" ? <Alert type="success" showIcon message="处理完成" description={workflow.params.phase === "sync" ? "名单可以使用。未完成的来源查询可再次同步；筛选和联系方式查找可在完善名单中启动。" : "请核对门店类型与联系方式，渠道准入仍需逐条确认。"} style={{ marginTop: 16 }} /> : workflow.status === "cancelled" ? <Alert type="info" message="任务已结束，已有结果保留" /> : <>
+          {workflow.status === "completed" ? <Alert type={backfillGaps ? "warning" : "success"} showIcon
+            message={isBackfill ? backfillGaps ? "邮箱补查结束，部分门店未读完" : "邮箱补查完成" : "处理完成"}
+            description={isBackfill
+              ? "新邮箱需逐条核对，原有联系条件保留。可再次补查仍未保存邮箱的门店。"
+              : workflow.params.phase === "sync" ? "名单可以使用。未完成的来源查询可再次同步；筛选和联系方式查找可在完善名单中启动。" : "请核对门店类型与联系方式，渠道准入仍需逐条确认。"}
+            style={{ marginTop: 16 }} /> : workflow.status === "cancelled" ? <Alert type="info" message="任务已结束，已有结果保留" /> : <>
             <p style={{ color: "#6b7280" }}>{workflow.status === "failed" ? "本次补充已停止。关闭面板即可继续操作名单；重试只处理未完成项。" : "任务由后台执行，关闭页面不影响处理。服务重启后从检查点恢复；已完成步骤不重做。"}</p>
             <Space>
               <Button type="primary" loading={creating} disabled={!canWrite || creating || !!busy || (!!workflow.params.background && ["pending", "running"].includes(workflow.status))} onClick={() => executeWorkflow(batchKey!, workflow)}>{workflow.status === "failed" ? "重试未完成步骤" : "继续任务"}</Button>
@@ -433,11 +492,17 @@ function LeadsInner() {
             </Space>
           </>}
         </> : <p>正在读取任务进度…</p> : mode === "enrich" ? <>
-          <Alert showIcon type="info" message={`完善名单内现有 ${stats.total} 家门店`} description="先同步来源资料，名单即可使用；网站同步后可直接使用；筛选和联系方式查找可稍后运行，保留人工资料。" style={{ marginBottom: 16 }} />
-          <Radio.Group value={enrichPhase} onChange={e => setEnrichPhase(e.target.value)} style={{ marginBottom: 16 }} options={[{ value: "sync", label: "同步来源资料" }, { value: "review", label: "筛选与联系方式" }]} />
+          <Radio.Group aria-label="完善方式" value={enrichPhase} disabled={creating} onChange={e => setEnrichPhase(e.target.value)} style={{ marginBottom: 16 }} options={[{ value: "sync", label: "同步来源资料" }, { value: "review", label: "筛选与联系方式" }, { value: "email_backfill", label: WORKFLOW_TITLES.email_backfill }]} />
+          {enrichPhase === "email_backfill" ? buildOpen && <EmailBackfillPanel
+            key={`${batchKey}:${stats.total}:${selectedRows.length}`} total={stats.total} selected={validSelection} matching={matching}
+            stale={selectedRows.length !== validSelection.length} clearStale={() => selectRows(validSelection)}
+            disabled={locked || !!listError || !loaded} creating={creating} start={() => startWorkflow("enrich")} />
+          : <>
+          <Alert showIcon type="info" message={`完善名单内现有 ${stats.total} 家门店`} description="先同步来源资料，名单即可使用。筛选和联系方式查找可稍后运行，保留人工资料。" style={{ marginBottom: 16 }} />
           {enrichPhase === "review" && <p>处理范围：{validSelection.length ? `已勾选 ${validSelection.length} 家` : `名单全部 ${stats.total} 家`}。已完成的来源查询可复用。</p>}
           <Steps direction="vertical" size="small" items={enrichPhase === "sync" ? [{ title: "Overture 补充网站与电话" }, { title: "Google 来源资料同步" }] : [{ title: "同步网站来源资料" }, { title: "客户筛选策略" }, { title: "查找联系方式" }]} />
           <Button type="primary" block disabled={locked} loading={creating} style={{ marginTop: 16 }} onClick={() => startWorkflow("enrich")}>{enrichPhase === "sync" ? "开始同步资料" : "开始筛选与联系方式"}</Button>
+          </>}
         </> : <>
           <Alert showIcon type="info" message={`追加到 ${currentBatch?.region || "未设置地区"}`} description="从门店池选入所选类型的全部剩余商户，自动排除已有成员。追加后同步来源资料；筛选和联系方式查找可稍后进行。" style={{ marginBottom: 16 }} />
           {authFailed && <Alert type="warning" message="门店池暂不可用" action={<Button size="small" onClick={loadAuthorities}>重试加载</Button>} style={{ marginBottom: 16 }} />}

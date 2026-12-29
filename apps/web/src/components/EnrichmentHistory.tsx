@@ -5,11 +5,11 @@ import { useEffect, useState } from "react";
 import { api } from "@/lib/api";
 import { usageLabel, type WorkflowUsage, WORKFLOW_TITLES, workflowSummary } from "@/lib/list-workflow";
 export type HistoryEntry = { ai_usage?:WorkflowUsage; id: string; phase: string; status: string; created_at: string; finished_at: string | null; scope: string; scope_count: number | null; step: number; steps: string[]; results: Record<string, unknown>[]; error: string | null; operator: string };
-const phases: Record<string, string> = { sync: "同步来源资料", review: "AI 核验与完善", legacy: "历史综合任务" };
+const phases: Record<string, string> = { sync: "同步来源资料", review: "AI 核验与完善", email_backfill: WORKFLOW_TITLES.email_backfill, legacy: "历史综合任务" };
 const statuses: Record<string, string> = { pending: "等待处理", running: "进行中", completed: "已完成", partial: "部分完成，仍有待处理项", failed: "未完成", cancelled: "已结束" };
 export const historyTime = (row: HistoryEntry) => `${row.finished_at ? (["completed", "partial"].includes(row.status) ? "完成本轮" : "结束本轮") : "发起"}：${new Date(row.finished_at || row.created_at).toLocaleString("zh-CN", { hour12: false })}`;
 export const historyScope = (row: HistoryEntry) => `${row.scope === "batch" ? "本批次" : row.scope === "selected" ? "所选门店" : "历史范围未记录"}${row.scope_count == null ? "" : ` · ${row.scope_count} 家`}`;
-export default function EnrichmentHistory({ batchKey, leadId }: { batchKey?: string; leadId?: string }) {
+export default function EnrichmentHistory({ batchKey, leadId, refreshKey }: { batchKey?: string; leadId?: string; refreshKey?: string }) {
   const [rows, setRows] = useState<HistoryEntry[]>([]);
   const [error, setError] = useState("");
   const [loaded, setLoaded] = useState(false);
@@ -27,7 +27,7 @@ export default function EnrichmentHistory({ batchKey, leadId }: { batchKey?: str
     };
     void load();
     return () => { active = false; clearTimeout(timer); };
-  }), [url,open]);
+  }), [url,open,refreshKey]);
   if (!url) return null;
   const latest = rows[0];
   return <>
@@ -37,9 +37,9 @@ export default function EnrichmentHistory({ batchKey, leadId }: { batchKey?: str
     <Drawer title="名单完善记录" open={open} width={640} onClose={() => setOpen(false)}>
       {error && <Alert type="warning" message={error} />}
       <Typography.Paragraph type="secondary">最近 100 条任务。历史缺少准确完成时间时仅显示发起时间，不用门店更新时间替代。单家仅展示明确记录了该门店范围的任务。</Typography.Paragraph>
-      {(["sync", "review"] as const).map(phase => { const row = rows.find(r => r.phase === phase); return <Typography.Paragraph key={phase}><strong>{phases[phase]}：</strong>{row ? `${historyTime(row)} · ${statuses[row.status]} · ${historyScope(row)}` : "暂无记录"}</Typography.Paragraph>; })}
+      {(["sync", "review", "email_backfill"] as const).map(phase => { const row = rows.find(r => r.phase === phase); return <Typography.Paragraph key={phase}><strong>{phases[phase]}：</strong>{row ? `${historyTime(row)} · ${statuses[row.status]} · ${historyScope(row)}` : "暂无记录"}</Typography.Paragraph>; })}
       {!rows.length && <Empty description="暂无记录" />}
-      <Collapse items={rows.map(row => ({ key: row.id, label: `${phases[row.phase]} · ${statuses[row.status]} · ${historyTime(row)}`, children: <><Typography.Paragraph>{historyScope(row)} · 操作人：{row.operator}<br />{usageLabel(row.ai_usage)}</Typography.Paragraph>{!row.finished_at && !["running", "pending"].includes(row.status) && <Typography.Paragraph type="secondary">未记录准确完成时间</Typography.Paragraph>}{row.error && <Alert type="warning" message={row.error} />}{row.steps.map((step, i) => <Typography.Paragraph key={`${step}-${i}`}><strong>{WORKFLOW_TITLES[step] || step}：</strong>{workflowSummary(step, row.results[i]) || (i < row.step ? "步骤已完成，未记录统计" : "尚未取得结果")}</Typography.Paragraph>)}</> }))} />
+      <Collapse items={rows.map(row => ({ key: row.id, label: `${phases[row.phase]} · ${statuses[row.status]} · ${historyTime(row)}`, children: <><Typography.Paragraph>{historyScope(row)} · 操作人：{row.operator}<br />{row.phase === "email_backfill" ? "仅补充待核对邮箱，不改变原有联系条件。" : usageLabel(row.ai_usage)}</Typography.Paragraph>{!row.finished_at && !["running", "pending"].includes(row.status) && <Typography.Paragraph type="secondary">未记录准确完成时间</Typography.Paragraph>}{row.error && <Alert type="warning" message={row.error} />}{row.steps.map((step, i) => <Typography.Paragraph key={`${step}-${i}`}><strong>{WORKFLOW_TITLES[step] || step}：</strong>{workflowSummary(step, row.results[i]) || (i < row.step ? "步骤已完成，未记录统计" : "尚未取得结果")}</Typography.Paragraph>)}</> }))} />
     </Drawer>
   </>;
 }

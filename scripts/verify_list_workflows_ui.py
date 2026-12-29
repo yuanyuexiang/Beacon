@@ -20,6 +20,8 @@ leads = {}
 requests = []
 advances = []
 errors = []
+history = []
+runs = {}
 cancel_fail_once = True
 fail_overture = True
 hold = False
@@ -43,6 +45,8 @@ def make_task(key, body):
         "results": [],
         "error": None,
     }
+    if body.get("phase") == "email_backfill":
+        task["steps"] = ["email_backfill"]
     tasks[key] = task
     return task
 
@@ -73,7 +77,9 @@ async def handle(route):
             "opt_out_text": "Please let me know if you would prefer not to hear from us again.",
         }
     elif path.endswith("/enrichment-history"):
-        result = []
+        result = history if path == "/api/batches/ui-workflow/enrichment-history" else []
+    elif path.startswith("/api/runs/") and request.method == "GET":
+        result = runs[path.split("/")[-1]]
     elif path == "/api/directory/regions":
         result = [
             {
@@ -196,6 +202,49 @@ async def background(key):
                 r = {"verified": 1, "review": 1, "failed": 0, "done": True}
             elif stage == "screen":
                 r = {"counts": {"unchecked": len(leads[key])}}
+            elif stage == "email_backfill":
+                ids = t["params"].get("lead_ids")
+                run_id = "run-" + t["id"]
+                totals = {
+                    "total": 1 if ids else 3,
+                    "emails_added": 2 if ids else 1,
+                    "stores_added": 1,
+                    "skipped": 0 if ids else 1,
+                    "read_complete": 1 if ids else 2,
+                    "pending": 0,
+                    "running": 0,
+                    "failed": 0,
+                }
+                r = {"run_id": run_id, "scope_count": len(ids or leads[key]), "totals": totals}
+                lead = leads[key][0 if ids else 1]
+                lead.update(contact_count=1, list_summary={"menu_status": "missing", "channels": ["email"]})
+                runs[run_id] = {
+                    "totals": totals,
+                    "jobs": [
+                        {
+                            "id": run_id + "-1",
+                            "lead_id": lead["id"],
+                            "step": "contacts",
+                            "status": "succeeded",
+                            "contact_result": {"recorded": totals["emails_added"]},
+                        }
+                    ],
+                }
+                history.insert(
+                    0,
+                    {
+                        **t,
+                        "status": "completed",
+                        "operator": "ui-test",
+                        "phase": stage,
+                        "scope": "selected" if ids else "batch",
+                        "scope_count": r["scope_count"],
+                        "step": 1,
+                        "results": [r],
+                        "created_at": "2026-12-30T01:01:00Z",
+                        "finished_at": "2026-12-30T01:02:00Z",
+                    },
+                )
             else:
                 r = {
                     "totals": {
@@ -212,6 +261,110 @@ async def background(key):
                 error=None,
             )
         await asyncio.sleep(0.05)
+
+
+async def verify_email_backfill(page):
+    """已勾选与整批分别建任务。缺邮箱筛选不改变未勾选时的整批范围。"""
+    key = "ui-workflow"
+    endpoint = f"/api/batches/{key}/workflow"
+    first_request = len(requests)
+    before = len(advances)
+    for item in leads[key][:-1]:
+        item["website"] = f"https://restaurant-{item['id']}.example"
+        item["list_summary"] = {"menu_status": "missing", "channels": []}
+    await page.goto(f"http://localhost:3000/leads?batch={key}")
+    row = page.locator('tr[data-row-key="0"]')
+    await row.get_by_role("checkbox").check()
+    drawer = page.get_by_role("dialog")
+    open_button = page.get_by_role("button", name="完善名单", exact=True)
+    phase = drawer.get_by_role("radio", name="补查缺失邮箱", exact=True)
+    await open_button.click()
+    await phase.check()
+    await expect(drawer.get_by_text("仅检查已勾选的 1 家", exact=True)).to_be_visible()
+    await drawer.get_by_role("button", name="补查已选 1 家的邮箱", exact=True).click()
+    await expect(drawer.get_by_text("邮箱补查完成", exact=True)).to_be_visible(
+        timeout=15000
+    )
+    await expect(drawer).to_contain_text("新增 2 个邮箱，涉及 1 家门店")
+    await drawer.get_by_text("查看新增邮箱的门店（1 家）", exact=True).click()
+    await expect(
+        drawer.get_by_role("link", name="Restaurant 0", exact=True)
+    ).to_have_attribute("href", re.compile(r"^/leads/0\?section=contacts&returnTo=.+$"))
+    await drawer.locator(".ant-drawer-close").click()
+    await expect(drawer).not_to_be_visible()
+
+    await row.get_by_role("checkbox").uncheck()
+    await page.get_by_role("combobox", name="资料缺项", exact=True).click()
+    async with page.expect_response(
+        lambda r: "/api/leads?" in r.url and "missing=email" in r.url
+    ):
+        await (
+            page.locator(".ant-select-item-option:visible")
+            .filter(has_text="缺邮箱")
+            .click()
+        )
+    await expect(row).not_to_be_visible()
+    await expect(page.locator('tr[data-row-key="1"]')).to_be_visible()
+    await open_button.click()
+    await phase.check()
+    await expect(drawer).to_contain_text("当前筛选结果有 4 家")
+    await expect(drawer).to_contain_text("未勾选门店，将检查整批 5 家")
+    start = drawer.get_by_role("button", name="补查整批 5 家的邮箱", exact=True)
+    await expect(start).to_be_disabled()
+    await drawer.get_by_role("checkbox", name="我确认按整批 5 家补查").check()
+    await expect(start).to_be_enabled()
+    await drawer.locator(".ant-drawer-close").click()
+    await expect(drawer).not_to_be_visible()
+    await open_button.click()
+    await phase.check()
+    await expect(start).to_be_disabled()
+    await drawer.get_by_role("checkbox", name="我确认按整批 5 家补查").check()
+    await page.screenshot(
+        path="data/devchecks/list-email-backfill-scope.png", animations="disabled"
+    )
+    await start.click()
+    await expect(drawer.get_by_text("邮箱补查完成", exact=True)).to_be_visible(
+        timeout=15000
+    )
+    await expect(drawer).to_contain_text("范围 5 家，安排扫描 3 家")
+    await expect(drawer).to_contain_text("执行时跳过 1 家")
+    await expect(drawer).not_to_contain_text("暂无 AI 调用记录")
+    await drawer.locator(".ant-drawer-close").click()
+    await expect(drawer).not_to_be_visible()
+
+    await page.get_by_role("button", name="查看记录", exact=True).click()
+    await expect(drawer).to_contain_text("本批次 · 5 家")
+    await (
+        drawer.locator(".ant-collapse-header")
+        .filter(has_text="补查缺失邮箱")
+        .first.click()
+    )
+    await expect(drawer).to_contain_text("新增 1 个邮箱，涉及 1 家门店")
+    await page.screenshot(
+        path="data/devchecks/list-email-backfill-history.png", animations="disabled"
+    )
+    await drawer.locator(".ant-drawer-close").click()
+    await expect(drawer).not_to_be_visible()
+
+    writes = [
+        (path, body)
+        for method, path, body in requests[first_request:]
+        if method != "GET"
+    ]
+    assert [body for path, body in writes if path == endpoint] == [
+        {"kind": "enrich", "phase": "email_backfill", "lead_ids": ["0"]},
+        {"kind": "enrich", "phase": "email_backfill"},
+    ], writes
+    assert len(writes) == 4 and all(
+        path == endpoint or path.endswith("/resume") for path, _ in writes
+    ), writes
+    assert [stage for _, _, stage in advances[before:]] == [
+        "email_backfill",
+        "email_backfill",
+    ]
+    print(
+        "PASS: selected and explicitly confirmed batch email backfill, progress and history"
+    )
 
 
 async def verify_lead_toolbar(page):
@@ -421,6 +574,7 @@ async def main():
             page.get_by_role("button", name="完善名单", exact=True)
         ).to_be_enabled()
         await verify_lead_toolbar(page)
+        await verify_email_backfill(page)
         # 完整保留 CSV、空名单创建路径。
         await page.get_by_role("button", name="建立名单", exact=True).click()
         await page.get_by_role("radio", name="导入 CSV", exact=True).check()

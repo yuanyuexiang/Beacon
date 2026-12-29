@@ -7,11 +7,12 @@ from collections.abc import Callable
 from dataclasses import asdict, dataclass
 from html.parser import HTMLParser
 from typing import Any
-from urllib.parse import urldefrag, urljoin, urlparse
+from urllib.parse import ParseResult, urldefrag, urljoin, urlparse
 
 from app.integrations import social_profiles
 
 MAX_PAGES = 5  # 含首页
+MAX_SECONDARY_PAGES = 2  # 仅联系方式扫描可跟进二级入口
 MAX_REFS = 8
 # 先看最可能披露主体的页面
 LINK_PRIORITY = ["privacy", "terms", "legal", "imprint", "policy", "cookie", "about", "contact"]
@@ -112,6 +113,9 @@ class _Page(HTMLParser):
         if self._href:
             self._label.append(data)
 
+    def extra_fields(self) -> dict[str, Any]:
+        return {}
+
 
 def parse_page(html: str) -> tuple[str, list[tuple[str, str]]]:
     p = _Page()
@@ -119,15 +123,40 @@ def parse_page(html: str) -> tuple[str, list[tuple[str, str]]]:
     return re.sub(r"\s+", " ", " ".join(p.text)).strip(), p.links
 
 
-def legal_links(links: list[tuple[str, str]], base_url: str, priority: list[str] | None = None) -> list[str]:
+def _same_contact_site(base: ParseResult, target: ParseResult, *, allow_www: bool) -> bool:
+    """首层保留同站 www 别名，新增的二级路径严格同源。"""
+    if target.username is not None or target.scheme != base.scheme:
+        return False
+    left, right = base.netloc.lower(), target.netloc.lower()
+    if allow_www:
+        return left.removeprefix("www.") == right.removeprefix("www.")
+    return left == right
+
+
+def legal_links(
+    links: list[tuple[str, str]],
+    base_url: str,
+    priority: list[str] | None = None,
+    *,
+    contact_depth: int | None = None,
+    seen: set[str] | None = None,
+) -> list[str]:
     """同站的隐私/条款/关于/联系页，按 priority 关键词的先后排序，至多 MAX_PAGES-1 个。"""
     priority = priority or LINK_PRIORITY
-    host = (urlparse(base_url).hostname or "").removeprefix("www.")
+    base = urlparse(base_url)
+    host = (base.hostname or "").removeprefix("www.")
     ranked: dict[str, int] = {}
     for href, label in links:
-        url = urldefrag(urljoin(base_url, href)).url
-        u = urlparse(url)
+        try:
+            url = urldefrag(urljoin(base_url, href)).url
+            u = urlparse(url)
+        except ValueError:
+            continue
         if u.scheme not in ("http", "https") or (u.hostname or "").removeprefix("www.") != host:
+            continue
+        if contact_depth is not None and not _same_contact_site(base, u, allow_www=contact_depth == 1):
+            continue
+        if seen and url.rstrip("/") in seen:
             continue
         hay = f"{u.path} {label}".lower()
         # 允许 book、booking、book-now，避免把 Facebook Lite 当成订座入口。
@@ -161,15 +190,22 @@ def extract_refs(text: str, page_url: str) -> list[Ref]:
 
 
 def crawl(
-    website: str, fetch: Callable[[str], Any], priority: list[str] | None = None
+    website: str,
+    fetch: Callable[[str], Any],
+    priority: list[str] | None = None,
+    *,
+    page_type: type[_Page] = _Page,
+    secondary_priority: list[str] | None = None,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    """抓首页与同站的若干相关页（至多 MAX_PAGES）。fetch(url) 返回带 status/kind/body/final_url 的结果，失败抛异常。
+    """默认只抓首页与同站的若干相关页。仅按显式的二级入口规则多读至多两页。
     返回（每页抓取结果，成功页面的文本/链接）。任何页面失败都只记录原因，不抛出。"""
     pages: list[dict[str, Any]] = []
     docs: list[dict[str, Any]] = []
-    queue = [website]
-    while queue and len(pages) < MAX_PAGES:
-        url = queue.pop(0)
+    queue = [(website, 0)]
+    seen = {website.rstrip("/")}
+    secondary_left = MAX_SECONDARY_PAGES
+    while queue:
+        url, depth = queue.pop(0)
         # 联系方式与邮件准入都会走此处。平台页脚也不是餐厅的公司披露信息。
         if social_profiles.is_social_url(url):
             continue
@@ -184,10 +220,14 @@ def crawl(
                     raise ValueError("网页跳转至社交平台，未识别出主页")
                 pages.append({"url": url, "ok": True, "error": None, "social_profile": profile[1]})
                 continue
+            if depth and secondary_priority:
+                origin, final = urlparse(url), urlparse(r.final_url)
+                if not _same_contact_site(origin, final, allow_www=depth == 1):
+                    raise ValueError("联系页跳转至其他来源，未采集页面内容")
         except Exception as e:
             pages.append({"url": url, "ok": False, "error": f"{e.__class__.__name__}: {e}"[:200]})
             continue
-        page = _Page()
+        page = page_type()
         page.feed(r.body.decode("utf-8", errors="replace"))
         pages.append({"url": url, "ok": True, "error": None})
         docs.append(
@@ -198,10 +238,28 @@ def crawl(
                 "links": page.links,
                 "link_offsets": page.link_offsets,
                 "has_message_form": page.has_message_form,
+                **page.extra_fields(),
             }
         )
-        if url == website:
-            queue += legal_links(page.links, r.final_url, priority)
+        if depth == 2 or (depth == 1 and (not secondary_priority or not secondary_left)):
+            continue
+        seen.add(r.final_url.rstrip("/"))
+        links = legal_links(
+            page.links,
+            r.final_url,
+            priority if depth == 0 else secondary_priority,
+            contact_depth=depth + 1 if secondary_priority else None,
+            seen=seen if depth else None,
+        )
+        for link in links:
+            if link.rstrip("/") in seen:
+                continue
+            seen.add(link.rstrip("/"))
+            queue.append((link, depth + 1))
+            if depth == 1:
+                secondary_left -= 1
+                if not secondary_left:
+                    break
     return pages, docs
 
 

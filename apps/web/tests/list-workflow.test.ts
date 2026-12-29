@@ -1,8 +1,39 @@
 import { describe, expect, it, vi } from "vitest";
-import { ListWorkflow, workflowSummary, workflowUnfinished, getAllBatchLeads, workflowBlocksActions, contactFailureLabel } from "../src/lib/list-workflow";
+import { ListWorkflow, workflowSummary, workflowUnfinished, getAllBatchLeads, workflowBlocksActions, contactFailureLabel, enrichmentRequest, WORKFLOW_TITLES } from "../src/lib/list-workflow";
 
 import { api } from "../src/lib/api";
 vi.mock("../src/lib/api", () => ({ api: vi.fn() }));
+
+describe("补查缺失邮箱", () => {
+  it("已选只传指定门店，整批省略 lead_ids，其余阶段保留原范围", () => {
+    const ids = ["store1", "store2"];
+    expect(enrichmentRequest("email_backfill", ids)).toEqual({ kind: "enrich", phase: "email_backfill", lead_ids: ids });
+    expect(enrichmentRequest("email_backfill", [])).toEqual({ kind: "enrich", phase: "email_backfill" });
+    expect(enrichmentRequest("sync", ids)).toEqual({ kind: "enrich", phase: "sync" });
+    expect(enrichmentRequest("review", ids)).toEqual({ kind: "enrich", phase: "review", lead_ids: ids });
+  });
+  it("区分门店范围、安排数、运行时跳过数和实际新增邮箱数", () => {
+    const totals = {
+      total: 10, skipped: 1, stores_added: 2, emails_added: 3, with_email: 4,
+      read_complete: 4, read_partial: 1, read_failed: 1, pending: 2, running: 1,
+    };
+    const summary = workflowSummary("email_backfill", { scope_count: 30, totals });
+    expect(WORKFLOW_TITLES.email_backfill).toBe("补查缺失邮箱");
+    expect(summary).toContain("范围 30 家，安排扫描 10 家");
+    expect(summary).toContain("新增 3 个邮箱，涉及 2 家门店");
+    expect(summary).toContain("执行时跳过 1 家，待处理 3 家");
+    expect(summary).toContain("部分读取 1 家");
+    expect(summary).toContain("读取失败 1 家");
+    expect(summary).not.toContain("AI");
+  });
+  it("区分尚无结果、无符合条件门店和扫描后未新增邮箱", () => {
+    expect(workflowSummary("email_backfill")).toBeUndefined();
+    expect(workflowSummary("email_backfill", { scope_count: 4, totals: { total: 0 } }))
+      .toBe("范围 4 家，没有符合补查条件的门店");
+    expect(workflowSummary("email_backfill", { scope_count: 4, totals: { total: 2, emails_added: 0, stores_added: 0 } }))
+      .toContain("新增 0 个邮箱，涉及 0 家门店");
+  });
+});
 
 describe("名单进度展示", () => {
   it("失败与崩溃中的任务保持未完成状态", () => {

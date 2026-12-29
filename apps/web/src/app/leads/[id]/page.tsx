@@ -28,7 +28,7 @@ import GooglePlaces from "@/components/GooglePlaces";
 
 import ContactReviewActions from "@/components/ContactReviewActions";
 import ContactAssessmentView from "@/components/ContactAssessment";
-import { AutoAdmission, ContactAssessment } from "@/lib/contact-ranking";
+import { AutoAdmission, canRecord, CONTACT_RANK_LABELS, ContactAssessment, contactView, initiallyPicked } from "@/lib/contact-ranking";
 
 type Lead = { assignment_return?: AssignmentReturn | null; manual_entry?: {region?:string;contact_name?:string;notes?:string;created_by?:string}; communication_progress?: Progress; list_summary?: ListSummary; contact_count?: number; assigned_to?: string | null; operating_type?: { category: string; reason: string; citations: { quote: string }[] }; google_enrichment?: { status: string; error?: string }; verified_websites?: { url: string }[]; website_history?: { url: string; source?: string }[]; created_at?: string; updated_at?: string; id: string; name: string; source_key: string; address: string | null; postcode: string | null; website: string | null; website_source: string | null; screening_class: string; screening_reason: string | null };
 type Asset = { id: string; kind: string; source_url: string | null; original_filename: string | null; fetch_status: string; fetch_error: string | null; storage_path: string | null; sha256: string | null };
@@ -36,8 +36,8 @@ type Item = { name: string; price_text: string; deleted?: boolean; evidence: Rec
 type Issue = { issue_code: string; fact: string; severity: string; confirmed: boolean | null; confirmed_by: string | null; note: string | null; deleted?: boolean; evidence: Record<string, unknown> };
 type Candidates = { extraction_quality?: { warnings: string[]; item_numbers: number[]; note: string }; pdf_links?: string[]; image_candidates?: { src: string; alt: string }[]; iframes?: string[] };
 type Analysis = { id: string; version: number; parent_version: number | null; status: string; engine: string; engine_version: string | null; review_state: string | null; items: Item[] | null; issues: Issue[] | null; measurements: (Record<string, unknown> & Candidates) | null; error: string | null };
-type Elig = { contact_conditions?: {status: string; missing: string[]}; auto_admission?: AutoAdmission | null; recommendation?: ContactAssessment | null; id: string; channel: string; contact_ref: string | null; contact_source: string | null; contact_usable: string; eligibility: string };
-type ContactCandidate = { assessment?: ContactAssessment; evidence?: { page_url: string; text: string }[]; kind: string; channel: string; value: string; sources: { type: string; ref: string }[]; personal: boolean; mobile: boolean; recorded: boolean; eligibility: string | null; suppressed: boolean };
+type Elig = { suppressed?: boolean; contact_conditions?: {status: string; missing: string[]}; auto_admission?: AutoAdmission | null; recommendation?: ContactAssessment | null; id: string; channel: string; contact_ref: string | null; contact_source: string | null; contact_usable: string; eligibility: string };
+type ContactCandidate = { assessment?: ContactAssessment; evidence?: { page_url: string; text: string }[]; kind: string; channel: string; value: string; sources: { type: string; ref: string }[]; personal: boolean; mobile: boolean; recorded: boolean; eligibility: string | null; contact_usable?: string | null; suppressed: boolean };
 type ContactLookup = { ai?: { status: string; reason: string }; candidates: ContactCandidate[]; notice: string; website: { url: string; pages: { url: string; ok: boolean; error: string | null }[] } | null };
 const CONTACT_KIND: Record<string, string> = { email: "邮箱", phone: "电话", whatsapp: "WhatsApp", instagram: "Instagram", facebook: "Facebook", tiktok: "TikTok", x: "X", linkedin: "LinkedIn", youtube: "YouTube", contact_form: "联系表单" };
 const contactKey = (c: ContactCandidate) => `${c.kind}|${c.value}`;
@@ -60,7 +60,7 @@ export default function LeadDetail() {
   const [manualContactBusy, setManualContactBusy] = useState(false);
   const [manualContactForm] = Form.useForm();
   const manualChannel = Form.useWatch("channel", manualContactForm);
-  const [contactFilter, setContactFilter] = useState(false);
+  const [onlyRecommended, setOnlyRecommended] = useState(false);
   const [activeContactId, setActiveContactId] = useState<string | null>(null);
   const [composerBusy, setComposerBusy] = useState(false);
   const [composerContact, setComposerContact] = useState<{ id: string; channel: string; request: number }>();
@@ -89,8 +89,9 @@ export default function LeadDetail() {
     }
   }), [id, eligs]);
   const [contactOpen, setContactOpen] = useState(false);
+  const [contactMessage, contactMessageHolder] = message.useMessage();
   const [contactLoading, setContactLoading] = useState(false);
-  const [showAllContacts, setShowAllContacts] = useState(false);
+  const [onlyRecommendedCandidates, setOnlyRecommendedCandidates] = useState(false);
   const [contactLookup, setContactLookup] = useState<ContactLookup | null>(null);
   const [contactPicked, setContactPicked] = useState<string[]>([]);
   const err = (e: Error) => message.error(e.message);
@@ -129,19 +130,19 @@ export default function LeadDetail() {
     }, 100);
     return () => clearTimeout(timer);
   }, [loading, lead]);
-  useEffect(() => afterCommit(() => { setContactLookup(null); setContactPicked([]); setContactOpen(false); }), [id, lead?.website]);
+  useEffect(() => afterCommit(() => { setContactLookup(null); setContactPicked([]); setContactOpen(false); setOnlyRecommended(false); }), [id, lead?.website]);
   if (!lead) return <Card loading={loading}>{!loading && <Alert type="error" showIcon message={sectionErrors["基本资料"] || "无法读取门店资料"} action={<Button readOnlySafe onClick={() => void reload()}>重试加载</Button>} />}</Card>;
 
   // 显式 AI 查找会保存证据并评估既有渠道准入；新候选勾选记录后按缓存证据再评估。
   const searchContacts = (showResults = true, refresh = false) => {
+    setOnlyRecommendedCandidates(false);
     if (showResults && !refresh && contactLookup) { setContactOpen(true); return; }
     if (showResults) setContactOpen(true);
     setContactLoading(true);
-    setShowAllContacts(false);
     setContactPicked([]);
     setContactLookup(null);
     api<ContactLookup>(`/api/leads/${id}/contact-review`, { method: "POST" })
-      .then((r) => { setContactLookup(r); setContactPicked(r.candidates.filter((c) => c.assessment?.recommendation === "recommended" && !c.recorded && !c.suppressed).map(contactKey)); if (!showResults) { const count = r.candidates.filter((c) => c.assessment?.recommendation === "recommended").length; message.info(r.ai?.status === "completed" ? `AI 核验完成，优先推荐 ${count} 项；待确认项可在当前行人工确认` : r.ai?.reason || "本次核验未完成，可重试"); } return reload(); })
+      .then((r) => { setContactLookup(r); setContactPicked(r.candidates.filter(initiallyPicked).map(contactKey)); if (!showResults) { const count = r.candidates.filter((c) => c.assessment?.recommendation === "recommended").length; message.info(r.ai?.status === "completed" ? `AI 核验完成，优先推荐 ${count} 项；待确认项可在当前行人工确认` : r.ai?.reason || "本次核验未完成，可重试"); } return reload(); })
       .catch(err)
       .finally(() => setContactLoading(false));
   };
@@ -154,12 +155,19 @@ export default function LeadDetail() {
       await reload();
     } catch (e) { err(e as Error); } finally { setContactLoading(false); }
   };
+  const contacts = contactView(eligs, onlyRecommended);
+  const candidates = contactView(contactLookup?.candidates ?? [], onlyRecommendedCandidates);
+  const picked = candidates.rows.filter(c => canRecord(c) && contactPicked.includes(contactKey(c)));
   const recordContacts = () => {
-    const items = (contactLookup?.candidates ?? []).filter((c) => contactPicked.includes(contactKey(c)) && !c.recorded)
+    const items = picked
       .map((c) => ({ channel: c.channel, contact_ref: c.value, contact_source: c.sources.map((s) => (s.type === "website" ? `官网 ${s.ref}` : s.ref)).join("；").slice(0, 256) }));
-    if (!items.length) return;
+    if (!items.length || items.length > 50) return;
     api<{ created: number; skipped: number }>(`/api/leads/${id}/contacts`, json({ items }))
-      .then((r) => { message.success(`已记录 ${r.created} 项${r.skipped ? `，跳过已存在 ${r.skipped} 项` : ""}`); setContactOpen(false); setContactLookup(null); reload(); })
+      .then((r) => {
+        if (r.skipped) contactMessage.info(`已记录 ${r.created} 项，跳过重复或已拒收的联系方式 ${r.skipped} 项`);
+        else contactMessage.success(`已记录 ${r.created} 项`);
+        setContactOpen(false); setContactLookup(null); setOnlyRecommended(false); reload();
+      })
       .catch(err);
   };
 
@@ -190,6 +198,7 @@ export default function LeadDetail() {
 
   return (
     <ConfigProvider><div>
+      {contactMessageHolder}
       <header className="lead-workspace-header">
         <div className="lead-header-top"><Link href={back}>← 返回名单</Link><Space size={8}><Tag>{PROGRESS[progress] || "未准备"}</Tag><ScreenTag value={lead.screening_class} reason={lead.screening_reason} /></Space></div>
         <div className="lead-header-main"><div className="lead-identity"><h1>{lead.name}</h1><Typography.Text type="secondary">{lead.address || "地址未登记"}{lead.postcode ? ` · ${lead.postcode}` : ""}</Typography.Text><div className="lead-owner">负责人：{lead.assignment_return && !lead.assigned_to ? <Tag color="orange">待重新分配</Tag> : <UserIdentity username={lead.assigned_to} />}<Popover trigger="click" placement="bottomLeft" content={<Space direction="vertical"><LeadAssignment leadIds={[id]} onChanged={() => void reload()} /><AssignmentHistory leadId={id} /></Space>}><Button readOnlySafe size="small" type="text">管理 ···</Button></Popover>{me?.role === "member" && lead.assigned_to === me.username && <ReturnAssignment leadId={id} onReturned={() => { message.success("门店已退回，等待重新分配"); router.replace(back); }} />}</div>{lead.assignment_return && !lead.assigned_to && <p>退回：{lead.assignment_return.category} · {lead.assignment_return.reason}<br /><Typography.Text type="secondary">{lead.assignment_return.returned_by} · {displayTime(lead.assignment_return.returned_at)}</Typography.Text></p>}</div><Button readOnlySafe={action.target !== "prepare"} type="primary" onClick={nextStep}>{action.text}</Button></div>
@@ -202,13 +211,41 @@ export default function LeadDetail() {
         { key: "sales", label: "销售准备", forceRender: true, children: <div className="lead-sales-grid"><SalesAssistance key={id} leadId={id} onChanged={() => void reload()} /><Card id="customer-contacts" size="small" title={`联系方式${eligs.length ? ` · ${eligs.length}` : ""}`} extra={<Button size="small" onClick={() => { manualContactForm.resetFields(); setManualContactOpen(true); }}>手动添加</Button>}>
         {!eligs.length ? <div className="lead-contact-empty"><div className="lead-empty-icon">＠</div><Typography.Title level={5}>先找到合适的联系人</Typography.Title><Typography.Paragraph type="secondary">从官网查找邮箱、电话和社媒，也可以添加你已知的联系方式。</Typography.Paragraph><Button type="primary" loading={contactLoading} onClick={() => searchContacts()}>查找联系方式</Button>{!lead.website && <Button type="link" onClick={() => setTab("sources")}>补充官网</Button>}</div> : <>
           <div className="lead-contact-toolbar"><Button size="small" loading={contactLoading} onClick={() => searchContacts()}>查找联系方式</Button><Popover trigger="click" content={<Button loading={contactLoading} onClick={runAutoAdmission}>重新评估准入</Button>}><Button size="small" readOnlySafe>更多 ···</Button></Popover></div>
-          {eligs.some((e) => e.recommendation?.recommendation === "recommended") && <Button readOnlySafe size="small" type="link" onClick={() => setContactFilter(!contactFilter)}>{contactFilter ? "仅看推荐" : `查看全部（${eligs.length}）`}</Button>}
-          <div className="lead-contact-list">{(contactFilter || !eligs.some((e) => e.recommendation?.recommendation === "recommended") ? eligs : eligs.filter((e) => e.recommendation?.recommendation === "recommended")).map((e) => <article className={`lead-contact-item${activeContactId === e.id ? " is-selected" : ""}`} key={e.id}>
-            <Space size={4} wrap><strong>{channelLabel(e.channel, e.contact_ref)}</strong><Tag>{({ recommended: "优先推荐", backup: "备选", not_recommended: "不推荐", review: "待确认" } as Record<string, string>)[e.recommendation?.recommendation || "review"]}</Tag><Tag color={e.eligibility === "allowed" ? "green" : "orange"}>{e.eligibility === "allowed" && !e.contact_conditions?.missing.length ? "联系依据已核对" : e.eligibility === "blocked" ? "不应联系" : "待补联系依据"}</Tag></Space>
-            <div className="lead-contact-value">{e.contact_ref && contactHref(e.channel, e.contact_ref) ? <a href={contactHref(e.channel, e.contact_ref)} target="_blank" rel="noreferrer">{e.contact_ref}</a> : e.contact_ref || "未填写"}</div>
-
-            <div className="lead-contact-actions">{e.channel === "phone" && <PhoneWhatsApp leadId={id} contactId={e.id} number={e.contact_ref} disabled={composerBusy || progress === "suppressed" || e.eligibility === "blocked" || e.contact_usable === "invalid"} onPrepared={async contact => { await reload(); setComposerContact({ ...contact, request: Date.now() }); openPrepare(); }} />}<Button size="small" disabled={progress === "suppressed" || composerBusy} onClick={() => { setComposerContact({ id: e.id, channel: e.channel, request: Date.now() }); openPrepare(); }}>{activeContactId === e.id ? "正在准备" : "准备触达"}</Button><Popover trigger="click" placement="bottomLeft" overlayStyle={{ maxWidth: 460 }} content={<><p>来源：{e.contact_source || "尚未记录"}</p><p>可达性：{e.contact_usable === "unknown" ? "未验证" : label(e.contact_usable)}</p><ContactAssessmentView value={e.recommendation} />{e.auto_admission && <p>{e.auto_admission.reason}</p>}<ContactReviewActions leadId={id} row={e} website={lead.website} busy={contactLoading} onAI={() => searchContacts(false)} onAdmission={runAutoAdmission} onChanged={async () => { setContactLookup(null); setContactPicked([]); await reload(); }} /></>}><Button size="small" type="link" readOnlySafe>核验与设置</Button></Popover></div>
-          </article>)}</div>
+          <div className="lead-contact-toolbar" style={{ marginTop: 8 }}>
+            <Typography.Text type="secondary">
+              {contacts.filtered ? `显示 ${contacts.rows.length}/${eligs.length} 项 · 邮箱 ${contacts.visibleEmails}/${contacts.emailCount} 项` : `已记录邮箱 ${contacts.emailCount} 项`}
+            </Typography.Text>
+            {contacts.canFilter && <Button readOnlySafe size="small" type="link" onClick={() => setOnlyRecommended(!contacts.filtered)}>
+              {contacts.filtered ? `查看全部（${eligs.length}）` : "仅看推荐"}
+            </Button>}
+          </div>
+          <div className="lead-contact-list">{contacts.rows.map(e => {
+            const stopped = progress === "suppressed" || e.suppressed;
+            const unavailable = stopped || e.eligibility === "blocked" || e.contact_usable === "invalid";
+            const href = !unavailable && e.contact_ref && contactHref(e.channel, e.contact_ref);
+            const allowed = e.eligibility === "allowed" && !e.contact_conditions?.missing.length;
+            return <article className={`lead-contact-item${activeContactId === e.id ? " is-selected" : ""}`} key={e.id}>
+              <Space size={4} wrap>
+                <strong>{channelLabel(e.channel, e.contact_ref)}</strong>
+                <Tag>{CONTACT_RANK_LABELS[e.recommendation?.recommendation || "review"] || "待确认"}</Tag>
+                <Tag color={unavailable ? "red" : allowed ? "green" : "orange"}>
+                  {stopped ? "已拒收" : e.contact_usable === "invalid" ? "已标记无效" : e.eligibility === "blocked" ? "不应联系" : allowed ? "联系依据已核对" : "待补联系依据"}
+                </Tag>
+              </Space>
+              <div className="lead-contact-value">{href ? <a href={href} target="_blank" rel="noreferrer">{e.contact_ref}</a> : e.contact_ref || "未填写"}</div>
+              <div className="lead-contact-actions">
+                {e.channel === "phone" && <PhoneWhatsApp leadId={id} contactId={e.id} number={e.contact_ref} disabled={composerBusy || unavailable} onPrepared={async contact => { await reload(); setComposerContact({ ...contact, request: Date.now() }); openPrepare(); }} />}
+                <Button size="small" disabled={composerBusy || unavailable} onClick={() => { setComposerContact({ id: e.id, channel: e.channel, request: Date.now() }); openPrepare(); }}>{activeContactId === e.id ? "正在准备" : "准备触达"}</Button>
+                <Popover trigger="click" placement="bottomLeft" overlayStyle={{ maxWidth: 460 }} content={<>
+                  <p>来源：{e.contact_source || "尚未记录"}</p>
+                  <p>可达性：{e.contact_usable === "unknown" ? "未验证" : label(e.contact_usable)}</p>
+                  <ContactAssessmentView value={e.recommendation} />
+                  {e.auto_admission && <p>{e.auto_admission.reason}</p>}
+                  <ContactReviewActions leadId={id} row={e} website={lead.website} busy={contactLoading} onAI={() => searchContacts(false)} onAdmission={runAutoAdmission} onChanged={async () => { setContactLookup(null); setContactPicked([]); await reload(); }} />
+                </>}><Button size="small" type="link" readOnlySafe>核验与设置</Button></Popover>
+              </div>
+            </article>;
+          })}</div>
         </>}
       </Card>
       <div id="sales-composer"><PrepareOutreach embedded onSelectedContact={setActiveContactId} onSelectionBusyChange={setComposerBusy} onViewMenus={() => setTab("menus")} open={true} leadIds={[id]} returnTo={back} onClose={() => {}} onChanged={() => void reload()} initialChannel={composerContact?.channel || "email"} initialContactId={composerContact?.id} preferredAnalysisId={selectedReviewed?.id} selectionRequest={composerContact?.request} dataRevision={`${JSON.stringify(eligs)}:${content.map((c) => c.id).join(",")}:${Object.values(analyses).flat().map((a) => `${a.id}:${a.review_state}`).join(",")}`} /></div></div> },
@@ -363,36 +400,57 @@ export default function LeadDetail() {
 </> },
       ]} />
       <Modal title="手动添加联系方式" open={manualContactOpen} onCancel={() => { if (!manualContactBusy) setManualContactOpen(false); }} onOk={() => manualContactForm.submit()} okText="保存联系方式" confirmLoading={manualContactBusy}>
-        <Form name="manual-contact" form={manualContactForm} layout="vertical" initialValues={{ channel: "email" }} disabled={manualContactBusy} onFinish={async (values) => { setManualContactBusy(true); try { await api(`/api/leads/${id}/contacts`, json({ items: [{ channel: values.channel, contact_ref: values.contact_ref.trim(), contact_source: values.contact_source.trim() }] })); setManualContactOpen(false); setContactLookup(null); setContactFilter(true); await reload(); message.success("联系方式已保存，可继续核验和准备触达"); } catch (e) { err(e as Error); } finally { setManualContactBusy(false); } }}>
+        <Form name="manual-contact" form={manualContactForm} layout="vertical" initialValues={{ channel: "email" }} disabled={manualContactBusy} onFinish={async (values) => {
+          setManualContactBusy(true);
+          try {
+            const result = await api<{ created: number }>(`/api/leads/${id}/contacts`, json({ items: [{ channel: values.channel, contact_ref: values.contact_ref.trim(), contact_source: values.contact_source.trim() }] }));
+            setContactLookup(null); setOnlyRecommended(false);
+            if (!result.created) {
+              manualContactForm.setFields([{ name: "contact_ref", errors: ["未新增联系方式，请核对是否已记录或已拒收"] }]);
+              await reload();
+              return;
+            }
+            setManualContactOpen(false);
+            await reload();
+            contactMessage.success("联系方式已保存，可继续核验和准备触达");
+          } catch (e) { err(e as Error); } finally { setManualContactBusy(false); }
+        }}>
           <Form.Item name="channel" label="渠道" rules={[{ required: true }]}><Select options={Object.entries(CONTACT_KIND).filter(([key]) => !["x", "youtube"].includes(key)).map(([value, label]) => ({ value, label })).concat([{ value: "other_social", label: "X／YouTube／其他平台主页" }])} /></Form.Item>
           <Form.Item name="contact_ref" label="联系方式" rules={[{ required: true, whitespace: true }, ...(manualChannel === "email" ? [{ type: "email" as const, message: "请输入有效的邮箱地址" }] : [])]}><Input placeholder={manualChannel === "email" ? "hello@example.com" : "电话号码或平台主页链接"} /></Form.Item>
           <Form.Item name="contact_source" label="来源" rules={[{ required: true, whitespace: true }]}><Input placeholder="例如官网联系页 URL、客户提供或名片" /></Form.Item>
           <Typography.Text type="secondary">保存后会列入联系方式；核验与渠道准入结果在当前行查看。</Typography.Text>
         </Form>
       </Modal>
-      <Modal title="联系方式 · AI 推荐" open={contactOpen} onCancel={() => setContactOpen(false)} width={1180} okText={`记录所选 ${contactPicked.length} 项`} okButtonProps={{ disabled: !contactPicked.length || contactLoading }} onOk={recordContacts} cancelText="关闭">
+      <Modal title="联系方式 · AI 推荐" open={contactOpen} onCancel={() => setContactOpen(false)} width={1180} okText={`记录所选 ${picked.length} 项`} okButtonProps={{ disabled: !picked.length || picked.length > 50 || contactLoading }} onOk={recordContacts} cancelText="关闭">
+        {picked.length > 50 && <Alert type="warning" showIcon message="一次最多记录 50 项，请减少勾选后分批记录。" />}
         <Button loading={contactLoading} onClick={() => searchContacts(true, true)} style={{ marginBottom: 12 }}>重新查找并核验联系方式</Button>
         <Typography.Paragraph type="secondary" style={{ marginBottom: 8 }}>{contactLookup?.notice ?? "候选仅供人工核对。"}</Typography.Paragraph>
         {contactLookup && !contactLoading && (() => {
           const web = contactLookup.website;
           const okPages = web?.pages.filter((p) => p.ok).length ?? 0;
-          return <Typography.Paragraph style={{ marginBottom: 8 }} type={web && !okPages ? "warning" : undefined}>官网：{web ? (okPages ? `读取 ${okPages} 个页面` : `抓取失败（${web.pages[0]?.error ?? "无页面"}）`) : "未登记"}；共找到 {contactLookup.candidates.length} 项，其中邮箱 {contactLookup.candidates.filter((c) => c.kind === "email").length} 项。勾选后点击“记录所选”才会加入下方渠道表。</Typography.Paragraph>;
+          return <Typography.Paragraph style={{ marginBottom: 8 }} type={web && !okPages ? "warning" : undefined}>官网：{web ? (okPages ? `读取 ${okPages} 个页面` : `抓取失败（${web.pages[0]?.error ?? "无页面"}）`) : "未登记"}；共找到 {contactLookup.candidates.length} 项，其中邮箱 {candidates.emailCount} 项。点击「记录所选」才会保存勾选的联系方式。</Typography.Paragraph>;
         })()}
-        {contactLookup?.ai && <Alert type={contactLookup.ai.status === "completed" ? "info" : "warning"} showIcon message={contactLookup.ai.reason} description={`优先推荐 ${contactLookup.candidates.filter((c) => c.assessment?.recommendation === "recommended").length} 项；推荐只表示业务相关，不代表准入允许。`} style={{ marginBottom: 12 }} />}
-        {contactLookup && <Button readOnlySafe size="small" style={{ marginBottom: 12 }} onClick={() => setShowAllContacts(!showAllContacts)}>{showAllContacts ? "仅看推荐" : `查看全部候选（${contactLookup.candidates.length}）`}</Button>}
-        <Table<ContactCandidate> rowKey={contactKey} size="small" pagination={false} loading={contactLoading} dataSource={(contactLookup?.candidates ?? []).filter((c) => showAllContacts || c.assessment?.recommendation === "recommended")} scroll={{ y: 420 }}
+        {contactLookup?.ai && <Alert type={contactLookup.ai.status === "completed" ? "info" : "warning"} showIcon message={contactLookup.ai.reason} description={`优先推荐 ${candidates.recommendedCount} 项。联系前仍须核对联系依据。`} style={{ marginBottom: 12 }} />}
+        {candidates.canFilter && <Space wrap style={{ marginBottom: 12 }}>
+          <Button readOnlySafe size="small" onClick={() => setOnlyRecommendedCandidates(!candidates.filtered)}>
+            {candidates.filtered ? `查看全部候选（${contactLookup?.candidates.length}）` : "仅看推荐"}
+          </Button>
+          {candidates.filtered && <Typography.Text type="secondary">当前显示邮箱 {candidates.visibleEmails}/{candidates.emailCount} 项，仅记录当前可见的勾选项</Typography.Text>}
+        </Space>}
+        <Table<ContactCandidate> rowKey={contactKey} size="small" pagination={false} loading={contactLoading} dataSource={candidates.rows} scroll={{ y: 420 }}
           expandable={{ expandedRowRender: (c) => <div>{(c.assessment?.citations?.length ? c.assessment.citations : c.evidence?.map((e) => ({ quote: e.text, url: e.page_url })) || []).map((q, i) => <blockquote key={i}><p>{q.quote || "链接未提供可读上下文"}</p><a href={q.url} target="_blank" rel="noreferrer">{q.url}</a></blockquote>)}</div> }}
-          locale={{ emptyText: showAllContacts ? "没有找到联系方式" : "暂未找到有可靠依据的推荐，可查看全部候选或重新查找" }}
-          rowSelection={{ selectedRowKeys: contactPicked, onChange: (keys) => setContactPicked(keys as string[]), getCheckboxProps: (c) => ({ disabled: c.recorded || c.suppressed }) }}
+          locale={{ emptyText: "没有找到联系方式" }}
+          rowSelection={{ selectedRowKeys: contactPicked, preserveSelectedRowKeys: true, onChange: (keys) => setContactPicked(keys as string[]), getCheckboxProps: (c) => ({ disabled: !canRecord(c) }) }}
           columns={[
             { title: "类型", width: 100, render: (_, c) => CONTACT_KIND[c.kind] ?? c.kind },
-            { title: "联系值", render: (_, c) => contactHref(c.channel, c.value) ? <a href={contactHref(c.channel, c.value)} target="_blank" rel="noreferrer">{c.value}</a> : c.value },
+            { title: "联系值", render: (_, c) => !c.suppressed && c.eligibility !== "blocked" && c.contact_usable !== "invalid" && contactHref(c.channel, c.value) ? <a href={contactHref(c.channel, c.value)} target="_blank" rel="noreferrer">{c.value}</a> : c.value },
             { title: "AI 归属与用途", width: 300, render: (_, c) => <ContactAssessmentView value={c.assessment} /> },
             { title: "来源", width: 150, render: (_, c) => <Space size={[0, 4]} wrap>{c.sources.map((s) => s.type === "website" ? <Tag key={`${s.type}-${s.ref}`} color="green"><a href={s.ref} target="_blank" rel="noreferrer">官网页面</a></Tag> : <Tag key={s.type} color="blue" title={s.ref}>{s.type === "google_places" ? "Google Places" : "Overture"}</Tag>)}</Space> },
             { title: "提示", width: 220, render: (_, c) => <Space size={[0, 4]} wrap>
               {c.personal && <Tag color="orange">可能是个人邮箱</Tag>}
               {c.mobile && <Tag>手机号</Tag>}
               {c.suppressed && <Tag color="red">在抑制名单</Tag>}
+              {c.contact_usable === "invalid" && <Tag color="red">已标无效</Tag>}
               {c.recorded && <Tag color="default">已记录 · 准入{label(c.eligibility)}</Tag>}
             </Space> },
           ]} />
