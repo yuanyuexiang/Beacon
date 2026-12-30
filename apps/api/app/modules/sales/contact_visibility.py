@@ -1,5 +1,6 @@
 """从历史记录投影当前可选联系方式，不迁移或重绑会话、审批、证据。"""
 
+import json
 from collections.abc import Iterable
 from datetime import datetime
 from urllib.parse import quote, urlsplit
@@ -13,6 +14,7 @@ from app.integrations.social_profiles import classify_profile, identity, is_plat
 from app.modules.sales.models import Channel, ChannelEligibility, ContactUsable, Eligibility
 
 AI_ACTOR = "AI+规则引擎"
+LEGACY_UNSUITABLE = "联系方式属于无关门店或不适合本次销售用途"
 PROFILE_REQUIRED = "该链接不是可联系的社媒账号主页，请填写门店主页链接"
 SOCIAL = {Channel.facebook, Channel.instagram, Channel.tiktok, Channel.linkedin, Channel.other_social}
 
@@ -66,11 +68,59 @@ def manual_target(channel: str, value: str | None) -> str | None:
         return None
 
 
+def purpose_only_recommendation(assessment: object) -> bool:
+    """只识别 contact_ranking 按用途降级且有本店原文引用的 AI 结果。"""
+    if not isinstance(assessment, dict):
+        return False
+    owner, citations = assessment.get("owner"), assessment.get("citations")
+    return (
+        assessment.get("method") == "ai"
+        and assessment.get("affiliation") == "target"
+        and assessment.get("recommendation") == "not_recommended"
+        and assessment.get("purpose") in ("media", "recruitment", "complaints", "support")
+        and isinstance(owner, str)
+        and bool(owner.strip())
+        and isinstance(citations, list)
+        and any(
+            isinstance(c, dict)
+            and isinstance(c.get("quote"), str)
+            and c["quote"].strip()
+            and isinstance(c.get("url"), str)
+            and c["url"].startswith(("https://", "http://"))
+            for c in citations
+        )
+    )
+
+
+def effective_eligibility(row: ChannelEligibility) -> Eligibility:
+    """历史自动审核把他店与用途不匹配合并为一个原因。仅投影可确认的后者，不改审核记录。"""
+    if (
+        row.eligibility != Eligibility.blocked
+        or row.reviewed_by != AI_ACTOR
+        or row.rule_version not in {"ai-admission:uk-v1", "ai-admission:uk-v2", "ai-admission:uk-v3"}
+        or row.conditions is not None
+        or row.contact_usable == ContactUsable.invalid
+        or not row.evidence
+    ):
+        return row.eligibility
+    try:
+        evidence = json.loads(row.evidence)
+    except (TypeError, ValueError, RecursionError):
+        return row.eligibility
+    if (
+        isinstance(evidence, dict)
+        and evidence.get("reason") == LEGACY_UNSUITABLE
+        and purpose_only_recommendation(evidence.get("contact_evidence"))
+    ):
+        return Eligibility.unknown
+    return row.eligibility
+
+
 def contact_issue(row: ChannelEligibility) -> str | None:
     """当前目标能否供逐条确认。门店、同账号历史别名和拒收另按上下文检查。"""
     if row.contact_usable == ContactUsable.invalid:
         return "联系方式已标记无效"
-    if row.eligibility == Eligibility.blocked:
+    if effective_eligibility(row) == Eligibility.blocked:
         return "该联系方式已禁止联系"
     if not manual_target(row.channel.value, row.contact_ref):
         return "缺少有效邮箱、电话、地址或该平台的 HTTPS 主页链接"
@@ -78,10 +128,11 @@ def contact_issue(row: ChannelEligibility) -> str | None:
 
 
 def _priority(row: ChannelEligibility) -> tuple[bool, bool, bool, datetime, UUID]:
+    status = effective_eligibility(row)
     return (
-        row.eligibility != Eligibility.blocked and row.contact_usable != ContactUsable.invalid,
+        status != Eligibility.blocked and row.contact_usable != ContactUsable.invalid,
         not row.reviewed_by or row.reviewed_by == AI_ACTOR,
-        row.eligibility == Eligibility.unknown and row.contact_usable == ContactUsable.unknown,
+        status == Eligibility.unknown and row.contact_usable == ContactUsable.unknown,
         row.created_at,
         row.id,
     )

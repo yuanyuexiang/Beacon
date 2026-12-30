@@ -450,9 +450,7 @@ def checks(db: Session, t: ManualTask, d: Device, confirmed_by: str, action: str
     service.check_other_than_mobile_in_flight(db, t)
     e, p = db.get(ChannelEligibility, t.eligibility_id), db.get(ContentPiece, t.content_id)
     assert e and p
-    service.check_can_contact(db, e, p)
-    if t.content_hash != p.content_hash:
-        raise HTTPException(409, "消息已变化，请重新确认")
+    service.check_can_contact(db, e, p, task=t)
     if t.channel.value == "email" and (t.execution_mode != "mobile" or not t.assigned_to):
         raise HTTPException(409, "请在邮件编辑区选择手机 Gmail 并重新预览确认")
     return destination_payload(

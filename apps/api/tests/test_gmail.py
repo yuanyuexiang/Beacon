@@ -8,7 +8,8 @@ from sqlalchemy import select
 from app.modules.gmail import client as gmail_client
 from app.modules.gmail import service
 from app.modules.gmail.models import EmailDelivery
-from app.modules.sales.models import Event, ManualTask
+from app.modules.sales.models import ChannelEligibility, Event, ManualTask
+from tests.test_channel_conditions import review
 from tests.test_sales import _elig, _ready
 
 
@@ -84,6 +85,38 @@ def test_preview_requires_confirmation_and_worker_sends_once(client, db, setup):
     assert client.post(f"/api/tasks/{task['id']}/cancel", json={"reason": "x"}).status_code == 409
 
 
+@pytest.mark.parametrize("stage", ["unknown_before_preview", "expired_before_preview", "expired_after_approval"])
+def test_legacy_gmail_ignores_stale_contact_review(client, db, setup, stage):
+    task, calls, _ = setup
+    url = f"/api/leads/{task['lead_id']}/contacts/{task['eligibility_id']}/conditions"
+    record = {"decision": "unknown", "note": "Awaiting review"} if stage.startswith("unknown") else review("email")
+    assert client.post(url, json=record).status_code == 200
+
+    def expire_review():
+        row = db.get(ChannelEligibility, uuid.UUID(task["eligibility_id"]))
+        row.review_due_at = service.now() - timedelta(days=1)
+        evidence = {
+            **row.conditions["evidence"][0],
+            "checked_at": (row.review_due_at - timedelta(days=7)).isoformat(),
+            "expires_at": row.review_due_at.isoformat(),
+        }
+        row.conditions = {**row.conditions, "evidence": [evidence]}
+        db.commit()
+
+    if stage == "expired_before_preview":
+        expire_review()
+    delivery = preview(client, task)
+    assert delivery["payload"]["to"] == ["info@example.com"]
+    assert approve(client, delivery, queued=True).status_code == 200
+    if stage == "expired_after_approval":
+        expire_review()
+    assert not any(path == "/send" for _, path, _ in calls)
+    service.tick(db)
+    assert db.get(EmailDelivery, uuid.UUID(delivery["id"])).status == "sent"
+    assert sum(path == "/send" for _, path, _ in calls) == 1
+    assert client.get(url).json()["status"] == "unknown"
+
+
 @pytest.mark.parametrize("event", ["reply", "reject", "unsubscribe", "bounce"])
 def test_queue_rechecks_events_before_send(client, db, setup, event):
     task, calls, _ = setup
@@ -111,8 +144,6 @@ def test_queue_paused_expiry_cancel_and_recipient_change(client, db, setup):
     db.commit()
     assert approve(client, delivery).status_code == 409
     delivery = preview(client, task)
-    from app.modules.sales.models import ChannelEligibility
-
     elig = db.get(ChannelEligibility, uuid.UUID(task["eligibility_id"]))
     elig.contact_ref = "new@example.com"
     db.commit()

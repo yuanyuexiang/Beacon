@@ -1,5 +1,6 @@
 from datetime import UTC, datetime
 
+import pytest
 from sqlalchemy import func, select
 
 from app.modules.content.models import Approval, ContentPiece, ContentStatus
@@ -198,7 +199,24 @@ def test_new_recipient_can_prepare_and_confirm_without_replacing_old_task(client
     response = client.post(base2 + "/confirm", json={"preview_hash": preview2["preview_hash"], "confirmed": True})
     assert response.status_code == 200, response.text
     assert response.json()["task_id"] != first.json()["task_id"]
+    from app.modules.gmail import service as gmail_service
+    from app.modules.sales import service as sales
+    from app.modules.sales.models import ChannelEligibility
+
+    # 同一份通用文案，经两次预览独立确认，两封排队邮件仍须各自匹配。
+    deliveries = list(db.scalars(select(EmailDelivery)))
+    assert len(deliveries) == 2
+    for item in deliveries:
+        assert gmail_service.recheck(db, item).id == item.task_id
     assert db.scalar(select(func.count()).select_from(ManualTask)) == 2
+    # 不能将另一个收件人的审批用在已改地址的任务上。
+    original = db.get(ChannelEligibility, draft["eligibility_id"])
+    original.contact_ref = "changed@example.org"
+    db.commit()
+    old_delivery = next(item for item in deliveries if str(item.task_id) == first.json()["task_id"])
+    with pytest.raises(sales.SalesError, match="收件人"):
+        gmail_service.recheck(db, old_delivery)
+    assert gmail_service.recheck(db, next(item for item in deliveries if item != old_delivery))
     assert "/send" not in calls
 
 

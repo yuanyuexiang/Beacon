@@ -16,7 +16,12 @@ from app.integrations.social_profiles import is_social_url
 from app.modules.leads import entity, policy
 from app.modules.leads.models import Lead
 from app.modules.sales import contact_ranking
-from app.modules.sales.contact_visibility import AI_ACTOR, visible_contacts
+from app.modules.sales.contact_visibility import (
+    AI_ACTOR,
+    effective_eligibility,
+    purpose_only_recommendation,
+    visible_contacts,
+)
 from app.modules.sales.models import ChannelEligibility, ContactUsable, Eligibility
 
 VERSION = "ai-admission:uk-v3"
@@ -25,6 +30,7 @@ SUBSCRIBER_VERSION = "subscriber-v1"
 EXPIRED_EVIDENCE = "自动准入证据已过期，请重新核验"
 EXPIRED_REVIEW = "自动准入已到期，请重新核验"
 PHONE_SCREENING = "请在联系条件中记录 TPS 和 CTPS 筛查来源、时间及结果"
+PURPOSE_ADVISORY = "本店联系方式用途与销售不匹配，仅作推荐参考"
 
 
 def policy_stamp(p: policy.Policy) -> dict:
@@ -218,6 +224,8 @@ def public(db: Session, lead: Lead, row: ChannelEligibility) -> dict | None:
         return None
     if not (row.rule_version or "").startswith("ai-admission:"):
         return {"status": row.eligibility.value, "method": "manual", "reason": "以当前人工准入结果为准", "missing": []}
+    if effective_eligibility(row) != row.eligibility:
+        return {**record, "status": "unknown", "reason": PURPOSE_ADVISORY, "missing": []}
     stale = stale_reason(db, lead, row)
     return {
         **record,
@@ -254,6 +262,10 @@ def apply(
         missing = []
         decision, reason = "unknown", ""
         assessment = contact_ranking.stored(lead, row.channel.value, row.contact_ref) or {}
+        if row.eligibility == Eligibility.blocked and (protected or row.reviewed_by != AI_ACTOR):
+            # 不将人工禁联改写成自动审核，即使当前另有拒收或无效标记。
+            totals["manual_preserved"] += 1
+            continue
         if suppression or row.contact_usable == ContactUsable.invalid:
             decision, reason = "blocked", "已在抑制名单" if suppression else "联系方式已标记无效"
         elif protected:
@@ -271,8 +283,14 @@ def apply(
             missing.append("核验期间准入策略已变化，请重新运行")
         elif not row.contact_ref:
             missing.append("缺少联系方式")
+        elif purpose_only_recommendation(assessment):
+            if effective_eligibility(row) == Eligibility.blocked:
+                # 本次用途建议不能覆盖此前其他原因的禁联。
+                totals["blocked"] += 1
+                continue
+            reason = PURPOSE_ADVISORY
         elif assessment.get("recommendation") == "not_recommended" or assessment.get("affiliation") == "other":
-            decision, reason = "blocked", "联系方式属于无关门店或不适合本次销售用途"
+            decision, reason = "blocked", "联系方式属于其他门店或无法确认仅因用途不推荐"
         elif (
             assessment.get("recommendation") not in {"recommended", "backup"}
             or assessment.get("affiliation") != "target"

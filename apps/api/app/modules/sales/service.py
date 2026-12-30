@@ -1,6 +1,6 @@
 """D8/D9：准入、人工任务、事件与抑制。核心规则：
 - 逐条确认绑定当前联系方式与消息，不写入长期准入或代填联系依据。
-- 任务创建、打开、记录发送均复核目标、禁联、抑制与审批。旧版未逐条确认的任务另查原审核。
+- 任务创建、打开、记录发送均复核目标、禁联、抑制与审批。仅旧接口直接建任务且无逐条确认时另查原审核。
 - 打开只记录打开；记录发送需操作者与实际发生时间；系统不调用任何发送 API。
 - 事件按 event_key 幂等；回复→暂停；拒绝/退订→抑制并取消；退信→该渠道联系失效。"""
 
@@ -104,56 +104,49 @@ def is_suppressed(db: Session, lead_id: uuid.UUID, contact_ref: str | None) -> S
     return next((s for s in db.scalars(query) if identity("other_social", s.contact_ref or "") == key), None)
 
 
-def recipient_confirmed(db: Session, elig: ChannelEligibility, piece: ContentPiece) -> bool:
+def recipient_confirmed(db: Session, elig: ChannelEligibility, piece: ContentPiece, *, existing_task: bool) -> bool:
     from app.modules.content.models import Approval, ApprovalDecision
     from app.modules.content.service import RECIPIENT_CONFIRMED
 
-    approval = db.scalar(
-        select(Approval).where(Approval.content_id == piece.id).order_by(Approval.decided_at.desc()).limit(1)
-    )
+    latest = select(Approval).where(Approval.content_id == piece.id).order_by(Approval.decided_at.desc()).limit(1)
+    approval = db.scalar(latest)
     if (
         not approval
         or approval.decision != ApprovalDecision.approved
         or not (approval.note or "").startswith(RECIPIENT_CONFIRMED)
     ):
         return False
-    if (
-        approval.content_hash != piece.content_hash
-        or approval.note != f"{RECIPIENT_CONFIRMED}{elig.id}:{elig.contact_ref}"
-    ):
+    prefix = f"{RECIPIENT_CONFIRMED}{elig.id}:"
+    if existing_task and not (approval.note or "").startswith(prefix):
+        # 通用文案可由不同联系人分别确认。仅查当前联系人最近一次确认，不能越过拒绝或版本变化。
+        approval = db.scalar(
+            latest.where(
+                or_(
+                    Approval.note.startswith(prefix),
+                    Approval.decision != ApprovalDecision.approved,
+                    Approval.content_hash != piece.content_hash,
+                )
+            )
+        )
+        if not approval or approval.decision != ApprovalDecision.approved:
+            raise SalesError("收件人或消息已变化，请重新预览确认")
+    if approval.content_hash != piece.content_hash or approval.note != f"{prefix}{elig.contact_ref}":
         raise SalesError("收件人或消息已变化，请重新预览确认")
     return True
 
 
-def check_can_contact(
-    db: Session, elig: ChannelEligibility, content: ContentPiece, *, require_approval: bool = True
-) -> None:
-    """三个时点共用的复核；任一不满足抛 SalesError。"""
-    if (elig.rule_version or "").startswith("ai-admission:"):
-        db.scalar(
-            select(Lead).where(Lead.id == elig.lead_id).with_for_update().execution_options(populate_existing=True)
-        )
-        db.refresh(elig)
-    if elig.lead_id != content.lead_id:
-        raise SalesError("准入记录与内容不属于同一线索")
-    if issue := target_issue(db, elig) or contact_issue(elig):
-        raise SalesError(issue)
-    if (content.spec or {}).get("channel") and (content.spec or {})["channel"] != elig.channel.value:
-        raise SalesError("消息生成渠道与所选联系方式不一致，请为当前渠道重新起草")
-    if (content.spec or {}).get("recipient_id") and (content.spec or {})["recipient_id"] != str(elig.id):
-        raise SalesError("消息面向的联系人已变化，请为当前联系人重新起草")
+def _check_legacy_creation(db: Session, elig: ChannelEligibility, content: ContentPiece) -> None:
+    """仅用于直接建任务的旧接口。没有收件人预览时，不把普通文案审批当作本次触达确认。"""
     from app.modules.sales import channel_conditions
 
-    # 所有渠道共用逐条确认。未经过收件人预览的旧接口仍需检查原审批的适用范围。
-    confirmed_recipient = recipient_confirmed(db, elig, content)
-    if not confirmed_recipient and elig.conditions:
+    if elig.conditions:
         gaps = channel_conditions.missing(elig.channel.value, elig.conditions)
         gaps += channel_conditions.content_missing(elig.conditions, str(content.id), content.content_hash)
         if gaps:
             raise SalesError("；".join(gaps))
-    if not confirmed_recipient and elig.eligibility != Eligibility.allowed:
+    if elig.eligibility != Eligibility.allowed:
         raise SalesError("请先在消息预览中确认收件人和内容")
-    if not confirmed_recipient and (elig.rule_version or "").startswith("ai-admission:"):
+    if (elig.rule_version or "").startswith("ai-admission:"):
         from app.modules.sales import admission
 
         lead = db.get(Lead, elig.lead_id)
@@ -167,13 +160,40 @@ def check_can_contact(
             for key in ("sender_identity", "opt_out_text")
         ):
             raise SalesError("自动准入邮件仍需明确的发送身份与退出说明")
-    if not confirmed_recipient and elig.review_due_at and elig.review_due_at < now():
+    if elig.review_due_at and elig.review_due_at < now():
         raise SalesError("旧审核已到期，请在消息预览中确认收件人和内容")
-    ok, why = (
-        content_service.approval_valid(db, content)
-        if require_approval
-        else content_service.source_still_valid(db, content)
-    )
+
+
+def check_can_contact(
+    db: Session, elig: ChannelEligibility, content: ContentPiece, *, task: ManualTask | None = None
+) -> None:
+    """新建、预览、执行和人工回填共用目标、内容审批、归属及拒收检查。"""
+    if (elig.rule_version or "").startswith("ai-admission:"):
+        db.scalar(
+            select(Lead).where(Lead.id == elig.lead_id).with_for_update().execution_options(populate_existing=True)
+        )
+        db.refresh(elig)
+    if elig.lead_id != content.lead_id:
+        raise SalesError("准入记录与内容不属于同一线索")
+    if issue := target_issue(db, elig) or contact_issue(elig):
+        raise SalesError(issue)
+    if (content.spec or {}).get("channel") and (content.spec or {})["channel"] != elig.channel.value:
+        raise SalesError("消息生成渠道与所选联系方式不一致，请为当前渠道重新起草")
+    if (content.spec or {}).get("recipient_id") and (content.spec or {})["recipient_id"] != str(elig.id):
+        raise SalesError("消息面向的联系人已变化，请为当前联系人重新起草")
+    if task is not None and (
+        task.lead_id != elig.lead_id
+        or task.channel != elig.channel
+        or task.eligibility_id != elig.id
+        or task.content_id != content.id
+        or task.content_hash != content.content_hash
+    ):
+        raise SalesError("任务的收件人、渠道或消息已变化，请重新预览确认")
+    # 已建任务不再以旧核验记录为门槛。手机和 Gmail 仍会另行比对本次确认的完整快照。
+    confirmed = recipient_confirmed(db, elig, content, existing_task=task is not None)
+    if task is None and not confirmed:
+        _check_legacy_creation(db, elig, content)
+    ok, why = content_service.approval_valid(db, content)
     if not ok:
         raise SalesError(f"内容审批无效：{why}")
     sup = is_suppressed(db, elig.lead_id, elig.contact_ref)
@@ -245,9 +265,7 @@ def _recheck_or_pause(db: Session, t: ManualTask) -> None:
     assert elig is not None and content is not None
     try:
         check_task_owner(db, t)
-        check_can_contact(db, elig, content)
-        if content.content_hash != t.content_hash:
-            raise SalesError("内容已变化，与任务创建时不一致")
+        check_can_contact(db, elig, content, task=t)
     except SalesError as e:
         t.status = TaskStatus.paused
         t.status_reason = f"复核未通过：{e}"

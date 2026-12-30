@@ -357,3 +357,15 @@ def test_batch_preselects_only_usable_number_even_without_recommendation(client,
     _elig(client, lead, channel="phone", contact_ref="+447700900103", eligibility="unknown")
     another = prepare(client, lead, channel="phone", execution_mode="manual")["draft"]
     assert another["eligibility_id"] is None
+
+
+def test_batch_with_multiple_targets_can_choose_another_despite_existing_task(client, db):
+    lead, _, _ = _ready(client, db)
+    first = _elig(client, lead).json()
+    old = prepare(client, lead, eligibility_id=first["id"])["draft"]
+    task = activate(client, old["id"])
+    second = _elig(client, lead, contact_ref="another@example.org", eligibility="unknown").json()
+    item = prepare(client, lead, batch_key="b1")
+    assert item.get("draft") and item["draft"]["eligibility_id"] is None, item
+    assert prepare(client, lead, eligibility_id=first["id"])["existing_task"]["id"] == task["task_id"]
+    assert prepare(client, lead, eligibility_id=second["id"])["draft"]["eligibility_id"] == second["id"]

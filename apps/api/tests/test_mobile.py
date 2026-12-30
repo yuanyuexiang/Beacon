@@ -589,3 +589,39 @@ def test_same_message_in_another_draft_cannot_bypass_review_or_block_next_recipi
     db.expire_all()
     assert db.get(Execution, duplicate["id"]).status == "cancelled"
     assert client.post(claim, headers=headers).json()["job"]["id"] == following["id"]
+
+
+@pytest.mark.parametrize("stage", ["preview", "claim", "start"])
+def test_legacy_whatsapp_ignores_review_expiry_but_requires_matching_preview(client, db, stage):
+    from app.modules.sales.models import ChannelEligibility, Eligibility
+
+    tid, device, headers, _ = setup(client, db)
+    contact = db.get(ChannelEligibility, db.get(ManualTask, tid).eligibility_id)
+
+    def expire():
+        contact.eligibility = Eligibility.unknown
+        contact.review_due_at = service.now() - timedelta(days=1)
+        contact.conditions = {**contact.conditions, "confirmed": False, "decision": "unknown"}
+        db.commit()
+
+    if stage == "preview":
+        expire()
+    url = f"/api/mobile/tasks/{tid}"
+    wrong = {"device_id": device["device_id"], "preview_hash": "0" * 64}
+    preview = client.post(url + "/preview", json=wrong)
+    assert preview.status_code == 200, preview.text
+    assert client.post(url + "/confirm", json=wrong).status_code == 409
+    assert db.scalar(select(Execution)) is None
+    job, _ = enqueue(client, tid, device)
+    if stage == "claim":
+        expire()
+    claim = client.post("/api/mobile/device/claim", headers=headers).json()
+    assert claim["job"] and claim["job"]["snapshot"]["target"] == contact.contact_ref, claim
+    if stage == "start":
+        expire()
+    attempt = {key: claim["job"][key] for key in ("lease", "attempt")}
+    start = client.post(f"/api/mobile/device/jobs/{job['id']}/start", headers=headers, json=attempt)
+    assert start.status_code == 200, start.text
+    db.refresh(contact)
+    assert contact.eligibility == Eligibility.unknown and not contact.conditions["confirmed"]
+    assert db.get(ManualTask, tid).sent_at is None

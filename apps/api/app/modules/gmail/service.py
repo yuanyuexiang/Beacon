@@ -65,8 +65,8 @@ def checked_task(db: Session, task_id: uuid.UUID) -> tuple[ManualTask, ChannelEl
     )
     assert elig is not None and content is not None
     sales.check_task_owner(db, task)
-    sales.check_can_contact(db, elig, content)
-    if content.kind != ContentKind.message_short or not content.body_text or content.content_hash != task.content_hash:
+    sales.check_can_contact(db, elig, content, task=task)
+    if content.kind != ContentKind.message_short or not content.body_text:
         raise sales.SalesError("任务须使用当前已审批的邮件文案，内容版本不能改变")
     if not elig.contact_ref or "@" not in elig.contact_ref:
         raise sales.SalesError("任务未关联有效邮箱")

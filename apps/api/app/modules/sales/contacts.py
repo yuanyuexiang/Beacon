@@ -18,7 +18,7 @@ from app.integrations.social_profiles import identity, is_social_url
 from app.modules.leads.entity import site_fetch
 from app.modules.leads.models import Lead
 from app.modules.sales import contact_ranking, service
-from app.modules.sales.contact_visibility import invalid_profile, visible_contacts
+from app.modules.sales.contact_visibility import effective_eligibility, invalid_profile, visible_contacts
 from app.modules.sales.models import Channel, ChannelEligibility, ContactUsable, Eligibility
 
 KIND_CHANNEL = {
@@ -209,7 +209,7 @@ def find_contacts(db: Session, lead: Lead, website_scan: dict[str, Any] | None =
 
     def usable_email(address: str) -> bool:
         row = recorded.get(("email", identity("email", address)))
-        if row and (row.eligibility == Eligibility.blocked or row.contact_usable == ContactUsable.invalid):
+        if row and (effective_eligibility(row) == Eligibility.blocked or row.contact_usable == ContactUsable.invalid):
             return False
         return service.is_suppressed(db, lead.id, address) is None
 
@@ -256,7 +256,7 @@ def find_contacts(db: Session, lead: Lead, website_scan: dict[str, Any] | None =
         c["personal"] = c["kind"] == "email" and wc.is_personal_email(c["value"])
         c["mobile"] = c["kind"] in ("phone", "whatsapp") and c["value"].startswith("+447")
         c["recorded"] = row is not None
-        c["eligibility"] = row.eligibility.value if row else None
+        c["eligibility"] = effective_eligibility(row).value if row else None
         c["contact_usable"] = row.contact_usable.value if row else None
         c["suppressed"] = service.is_suppressed(db, lead.id, c["value"]) is not None
     return {

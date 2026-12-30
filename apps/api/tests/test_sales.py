@@ -78,6 +78,28 @@ def test_task_lifecycle_open_and_sent(client, db):
     assert client.post(f"/api/tasks/{t['id']}/cancel", json={"reason": "x"}).status_code == 409
 
 
+def test_legacy_manual_task_ignores_stale_contact_review(client, db):
+    lead_id, _, content = _ready(client, db)
+    contact = _elig(client, lead_id).json()
+    task = client.post(
+        f"/api/leads/{lead_id}/tasks", json={"eligibility_id": contact["id"], "content_id": content["id"]}
+    ).json()
+    conditions = f"/api/leads/{lead_id}/contacts/{contact['id']}/conditions"
+    assert client.post(conditions, json={"decision": "unknown", "note": "Awaiting review"}).status_code == 200
+    path = f"/api/tasks/{task['id']}"
+    opened = client.post(f"/api/communication/tasks/{task['id']}/manual-open")
+    assert opened.status_code == 200 and opened.json()["url"] == "mailto:info@example.com"
+    reply = client.post(
+        f"/api/leads/{lead_id}/events", json={"event_key": "legacy:reply", "kind": "reply", "channel": "email"}
+    )
+    assert reply.json()["actions"][0]["action"] == "pause_task"
+    assert client.post(path + "/resume", json={"reason": "Reply reviewed"}).json()["status"] == "pending"
+    assert client.post(path + "/open").json()["status"] == "opened"
+    result = client.post(path + "/sent", json={"sent_at": datetime.now(UTC).isoformat()})
+    assert result.json()["status"] == "sent_manual"
+    assert client.get(conditions).json()["record"]["decision"] == "unknown"
+
+
 def test_unapproved_or_changed_content_blocks(client, db):
     lead_id, a, c = _ready(client, db)
     e = _elig(client, lead_id).json()

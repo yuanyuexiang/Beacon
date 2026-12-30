@@ -82,7 +82,7 @@ actionlint .github/workflows/ci-cd.yml
 ## 必须落实的边界
 
 - 所有渠道均可在完整预览中逐条确认收件人和消息（2026-12-30，取代 12 月 2 日 WhatsApp 和电话的特殊限制）。有有效联系方式即可起草，核验记录缺失或过期不阻止逐条确认。拒收、退订、明确禁联、无效目标、归属和执行能力仍须检查。
-- 确认绑定联系方式 ID、联系值与内容 hash，只有最终确认能写入收件人确认标记。普通审批备注不能代替。保留历史核验和人工记录，不将确认触达写成客户同意或筛查结果。AI 核验只能根据版本化规则与原文记录事实。没有逐条确认的旧任务仍需复核原审批范围。
+- 确认绑定联系方式 ID、联系值与内容 hash，只有最终确认能写入收件人确认标记。普通审批备注不能代替。保留历史核验和人工记录，不将确认触达写成客户同意或筛查结果。AI 核验只能根据版本化规则与原文记录事实。仅旧接口直接建任务且没有逐条确认时复核原审核范围。已建任务统一复核收件人、有效文案审批、禁联和抑制，执行时核对确认快照。
 - 所有对外内容先审核，修改后重新审核；每条消息经完整预览单独确认（`/communication/drafts/{id}/confirm` 绑定快照）。不虚构到店经历、案例、身份、地址或菜单问题；对外品牌与署名由用户配置，不由模型推断，网址由程序补齐。
 - 问题附来源和位置证据；不推断菜品利润、过敏原/素食成分，不拿缺双语作确定缺陷，不比较未取得的外卖菜单。AI 消息只使用已核对菜单与带引用的资料，不额外抓取。
 - 客户任一联系方式回复后，同一门店所有待发任务暂停（2026-12-02）；拒绝/退订进入抑制记录。同一事件键内容不同返回 409，不静默当作重复。停发从系统收到/录入事件起计，不承诺系统实时看到人工平台回复；Gmail 不读取未授权的正文。
@@ -117,6 +117,6 @@ actionlint .github/workflows/ci-cd.yml
 
 2026-12-29 社媒联系方式：从独立官网提取社媒主页，直接提供的社媒地址只识别账号，不抓平台正文。平台功能页从当前列表和触达目标中排除，原记录和沟通历史保留。专项 `cd apps/api && uv run pytest tests/test_social_profiles.py tests/test_social_intake.py tests/test_social_counts.py tests/test_social_visibility.py -q`，使用本地样例与隔离测试库。无迁移，无需重装手机助手。见 [操作手册](docs/操作手册.md)。
 
-2026-12-30 [按联系方式触达](docs/操作手册.md#按联系方式触达)。全渠道逐条预览确认收件人和消息，WhatsApp 和电话不再要求首先补齐联系依据。保留拒收、禁联、无效目标、归属、内容和重复执行检查。先更新后端再更新网页，无迁移，无需更新手机助手。专项 `cd apps/api && uv run pytest tests/test_phone_whatsapp.py tests/test_phone_preparation.py tests/test_channel_conditions.py tests/test_sendflow.py tests/test_review_fixes.py tests/test_communication.py tests/test_mobile_channels.py -q`、`pnpm --filter beacon-web test`。本机网页 3000 端口，运行 `uv run --project apps/api --extra maps-worker python scripts/verify_readiness_ui.py`，以同一方式运行 `scripts/verify_phone_preparation_ui.py`、`scripts/verify_channel_conditions_ui.py` 和 `scripts/verify_simple_send_ui.py`。全部接口模拟，不拨号、不发送。
+2026-12-30 [按联系方式触达](docs/操作手册.md#按联系方式触达)。新消息和已建任务都不要求补录联系依据。手机和 Gmail 按预览确认的收件人和消息执行。保留拒收、禁联、无效目标、归属、内容和重复执行检查。先更新后端再更新网页，无迁移，无需更新手机助手。专项 `cd apps/api && uv run pytest tests/test_phone_whatsapp.py tests/test_phone_preparation.py tests/test_channel_conditions.py tests/test_sendflow.py tests/test_review_fixes.py tests/test_communication.py tests/test_mobile_channels.py tests/test_mobile.py tests/test_gmail.py tests/test_sales.py tests/test_admission.py -q`、`pnpm --filter beacon-web test`。本机网页 3000 端口，运行 `uv run --project apps/api --extra maps-worker python scripts/verify_readiness_ui.py`，以同一方式运行 `scripts/verify_phone_preparation_ui.py`、`scripts/verify_channel_conditions_ui.py` 和 `scripts/verify_simple_send_ui.py`。全部接口模拟，不拨号、不发送。
 
 2026-12-30 邮箱查找与补查：联系方式默认全部展示，名单「完善名单 → 补查缺失邮箱」只新增待核对邮箱。专项 `cd apps/api && uv run pytest tests/test_email_extraction.py tests/test_contact_sources.py tests/test_email_backfill.py tests/test_contact_ranking.py tests/test_contacts.py -q`，前端 `pnpm --filter beacon-web test tests/contact-ranking.test.ts tests/list-workflow.test.ts`。在本地生产构建的 3000 端口运行全模拟界面 `uv run --project apps/api --extra maps-worker python scripts/verify_contact_ranking_ui.py` 和 `uv run --project apps/api --extra maps-worker python scripts/verify_list_workflows_ui.py`。无迁移，无需更换手机助手，不自动补查或发送。见[补查缺失邮箱](docs/操作手册.md#补查缺失邮箱)。

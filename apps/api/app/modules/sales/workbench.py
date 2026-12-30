@@ -24,6 +24,7 @@ from app.modules.sales.activity import task_public, tasks_for, timeline
 from app.modules.sales.contact_visibility import (
     SOCIAL,
     contact_issue,
+    effective_eligibility,
     invalid_profile,
     manual_target,
     target_issue,
@@ -190,7 +191,7 @@ def context(db: Session, lead: Lead, selected_content: uuid.UUID | None = None) 
                 "contact_conditions": channel_conditions.public(e),
                 "contact_source": e.contact_source,
                 "contact_usable": e.contact_usable.value,
-                "eligibility": e.eligibility.value,
+                "eligibility": effective_eligibility(e).value,
                 "rule_version": e.rule_version,
                 "evidence": e.evidence,
                 "review_due_at": e.review_due_at,
@@ -319,14 +320,13 @@ def lead_context(lead_id: uuid.UUID, db: Session = Depends(get_db)):
 
 
 def same_recipient(db: Session, task: ManualTask, eligibility_id: uuid.UUID | None) -> bool:
-    if eligibility_id is None and task.channel not in SOCIAL:
-        return True
+    if eligibility_id is None:
+        # 多个可选联系人时，先让用户选定目标，再按实际收件人去重。
+        return False
     left = db.get(ChannelEligibility, task.eligibility_id)
     if not left or invalid_profile(left.channel, left.contact_ref):
         # 旧任务仍保留供查看，但功能页不应占用这家店的整个社媒渠道。
         return False
-    if eligibility_id is None:
-        return True
     right = db.get(ChannelEligibility, eligibility_id)
     if not right or left.channel != right.channel:
         return False

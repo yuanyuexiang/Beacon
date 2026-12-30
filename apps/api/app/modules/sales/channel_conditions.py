@@ -6,6 +6,8 @@ from typing import Literal
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 
+from app.modules.sales.contact_visibility import effective_eligibility
+
 VERSION = "channel-review:v1"
 
 # A manual reviewer attests each applicable fact; models cannot invent consent or screening.
@@ -155,7 +157,7 @@ def public(row) -> dict:
         "reply_requirements": requirements(row.channel.value, "requested_reply"),
         "record": record,
         "missing": gaps,
-        "status": "unknown" if gaps else row.eligibility.value,
+        "status": "unknown" if gaps else effective_eligibility(row).value,
         "execution": "需另行检查账号、权限及会话窗口"
         if row.channel.value in {"facebook", "instagram", "whatsapp", "tiktok", "linkedin"}
         else "执行前重新检查联系方式与消息确认",

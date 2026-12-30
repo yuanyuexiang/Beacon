@@ -16,7 +16,12 @@ from app.core.db import get_db
 from app.core.models import Operator
 from app.modules.leads.models import Batch, BatchLead, Lead
 from app.modules.sales import channel_conditions, contacts, service, summary
-from app.modules.sales.contact_visibility import PROFILE_REQUIRED, invalid_profile, visible_contacts
+from app.modules.sales.contact_visibility import (
+    PROFILE_REQUIRED,
+    effective_eligibility,
+    invalid_profile,
+    visible_contacts,
+)
 from app.modules.sales.models import (
     Channel,
     ChannelEligibility,
@@ -191,6 +196,7 @@ def list_eligibility(lead_id: uuid.UUID, db: Session = Depends(get_db), op: Oper
     return [
         {
             **EligibilityOut.model_validate(row).model_dump(),
+            "eligibility": effective_eligibility(row),
             "recommendation": contact_ranking.stored(lead, row.channel.value, row.contact_ref),
             "auto_admission": admission.public(db, lead, row),
             "contact_conditions": channel_conditions.public(row),
@@ -217,7 +223,7 @@ def whatsapp_from_phone(
     source = db.get(ChannelEligibility, identity)
     if not source or source.lead_id != lead_id or source.channel != Channel.phone:
         raise HTTPException(404, "原电话联系方式不存在")
-    if source.contact_usable == ContactUsable.invalid or source.eligibility == Eligibility.blocked:
+    if source.contact_usable == ContactUsable.invalid or effective_eligibility(source) == Eligibility.blocked:
         raise HTTPException(409, "原电话已标记无效或不应联系，请先核对")
     number = re.sub(r"[\s()\-]", "", body.contact_ref)
     if number.startswith("00"):
@@ -234,7 +240,9 @@ def whatsapp_from_phone(
         )
     )
     if existing:
-        return existing
+        return EligibilityOut.model_validate(existing).model_copy(
+            update={"eligibility": effective_eligibility(existing)}
+        )
     row = service.upsert_eligibility(
         db,
         lead_id,

@@ -1,5 +1,6 @@
 """AI 自动准入实际写入、证据约束、人工保护与各发送入口共用复核。"""
 
+import json
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -10,6 +11,7 @@ from app.integrations import research_judge as rj
 from app.modules.leads import policy
 from app.modules.leads.models import Lead
 from app.modules.sales import admission, contact_ranking, service
+from app.modules.sales.contact_visibility import LEGACY_UNSUITABLE, contact_issue, effective_eligibility
 from app.modules.sales.models import Channel, ChannelEligibility, ContactUsable, Eligibility
 from tests.test_contacts import SITE, _lead_id
 
@@ -145,6 +147,98 @@ def test_suppression_outweighs_positive_corporate_evidence(client, db, eligible,
     monkeypatch.setattr(service, "is_suppressed", lambda *a: object())
     admission.apply(db, lead)
     assert row.eligibility == Eligibility.blocked
+
+
+def _support_assessment(lead, **changes):
+    review = lead.raw["contact_review"]
+    candidate = review["candidates"][0]
+    assessment = {
+        **candidate["assessment"],
+        "recommendation": "not_recommended",
+        "purpose": "support",
+        "citations": [{"quote": "Vesper support info@vesper.example", "url": SITE}],
+        **changes,
+    }
+    updated = {**review, "candidates": [{**candidate, "assessment": assessment}]}
+    lead.raw = {**lead.raw, "contact_review": updated}
+    return assessment
+
+
+@pytest.mark.parametrize("purpose", ["support", "media", "recruitment", "complaints"])
+def test_target_purpose_advice_is_neither_a_block_nor_permission(db, eligible, purpose):
+    lead, row = eligible
+    _support_assessment(lead, purpose=purpose)
+    totals = admission.apply(db, lead)
+    assert totals["unknown"] == 1 and row.eligibility == Eligibility.unknown
+    assert contact_issue(row) is None
+    assert (admission.public(db, lead, row) or {})["reason"] == admission.PURPOSE_ADVISORY
+
+
+@pytest.mark.parametrize("change", [{"affiliation": "other"}, {"citations": []}, {"purpose": "unknown"}])
+def test_uncertain_or_other_store_is_not_a_purpose_exception(db, eligible, change):
+    lead, row = eligible
+    _support_assessment(lead, **change)
+    admission.apply(db, lead)
+    assert effective_eligibility(row) == Eligibility.blocked
+
+
+def test_legacy_ai_purpose_block_is_read_only_across_contact_views(client, db, eligible):
+    from app.modules.sales import contacts
+    from tests.test_communication import prepare
+
+    lead, row = eligible
+    assessment = _support_assessment(lead)
+    row.eligibility = Eligibility.blocked
+    row.reviewed_by, row.rule_version = admission.AI_ACTOR, admission.VERSION
+    row.evidence = original = json.dumps({"reason": LEGACY_UNSUITABLE, "contact_evidence": assessment})
+    record = {"status": "blocked", "method": "ai_rules", "reason": LEGACY_UNSUITABLE}
+    lead.raw = {**lead.raw, "admission_reviews": {str(row.id): record}}
+    db.commit()
+    listed = client.get(f"/api/leads/{lead.id}/eligibility").json()[0]
+    assert listed["eligibility"] == listed["auto_admission"]["status"] == "unknown"
+    assert client.get(f"/api/communication/leads/{lead.id}").json()["contacts"][0]["eligibility"] == "unknown"
+    scan = {"pages": [], "contacts": [{"kind": "email", "value": row.contact_ref, "page_url": SITE}]}
+    assert contacts.find_contacts(db, lead, scan)["candidates"][0]["eligibility"] == "unknown"
+    draft = prepare(client, str(lead.id), channel="email", execution_mode="manual")["draft"]
+    assert draft["eligibility_id"] == str(row.id)
+    url = f"/api/communication/drafts/{draft['id']}"
+    message = {"subject": "Menu enquiry", "body_text": "Could you share your menu?"}
+    assert client.put(url + "/message", json=message).status_code == 200
+    preview = client.post(url + "/preview").json()
+    assert preview["issues"] == []
+    confirmed = client.post(url + "/confirm", json={"confirmed": True, "preview_hash": preview["preview_hash"]})
+    assert confirmed.status_code == 200 and confirmed.json()["status"] == "manual", confirmed.text
+    db.refresh(row)
+    assert contact_issue(row) is None
+    assert row.eligibility == Eligibility.blocked and row.evidence == original and row.conditions is None
+
+
+def test_ambiguous_or_explicit_legacy_blocks_do_not_get_reinterpreted(db, eligible):
+    lead, row = eligible
+    assessment = _support_assessment(lead)
+    evidence_text = json.dumps({"reason": LEGACY_UNSUITABLE, "contact_evidence": assessment})
+    changes: list[dict[str, object]] = [
+        {"reviewed_by": "salesperson"},
+        {"rule_version": "manual-v1"},
+        {"conditions": {"decision": "blocked"}},
+        {"contact_usable": ContactUsable.invalid},
+        {"evidence": "not json"},
+        {"evidence": json.dumps({"reason": "已在抑制名单", "contact_evidence": assessment})},
+        {
+            "evidence": json.dumps(
+                {"reason": LEGACY_UNSUITABLE, "contact_evidence": {**assessment, "affiliation": "other"}}
+            )
+        },
+    ]
+    for change in changes:
+        row.eligibility, row.conditions = Eligibility.blocked, None
+        row.reviewed_by, row.rule_version = admission.AI_ACTOR, admission.VERSION
+        row.contact_usable, row.evidence = ContactUsable.unknown, evidence_text
+        for key, value in change.items():
+            setattr(row, key, value)
+        assert effective_eligibility(row) == Eligibility.blocked
+        admission.apply(db, lead)
+        assert effective_eligibility(row) == Eligibility.blocked
 
 
 @pytest.mark.parametrize("change", ["website", "policy", "expiry", "contact", "disabled"])
