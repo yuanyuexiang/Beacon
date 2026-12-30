@@ -1,9 +1,10 @@
 "use client";
 import { afterCommit } from "@/lib/after-commit";
-import { Alert, Button, Card, Collapse, Drawer, Form, Modal, Popover, Select, Space, Spin, Switch, Table, Tag, Input, message } from "antd";
+import { Alert, Button, Card, Collapse, Drawer, Form, Grid, Modal, Popover, Select, Space, Spin, Switch, Table, Tag, Input, message } from "antd";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { Suspense, useCallback, useEffect, useState } from "react";
+import { HeroBand } from "@/components/ui";
 import { useOperator } from "@/lib/auth";
 import { api, json } from "@/lib/api";
 import { DIRECTORY_TYPES as TYPES, DIRECTORY_VIEWS, DIRECTORY_LIMIT, joinScope, salesListUrl, type DirectoryFilter, type JoinScope } from "@/lib/directory-join";
@@ -30,6 +31,7 @@ function DirectoryRoute() {
 
 function DirectoryPool({ target }: { target?: string }) {
   const { me } = useOperator();
+  const compact = Grid.useBreakpoint().md === false;
   const canManage = me?.role === "admin";
   const canJoin = canManage || me?.role === "director";
   const [regions, setRegions] = useState<Region[]>([]);
@@ -133,32 +135,24 @@ function DirectoryPool({ target }: { target?: string }) {
   };
   return <>
     {holder}
+    <HeroBand kicker="DIRECTORY" title="门店池"
+      subtitle={canJoin ? "按地区和商户类型筛选门店，加入销售名单。" : "查看各地区的门店资料与来源更新。"}
+      extra={<div className={css.heroActions}>
+        <Select aria-label="选择关注地区" className={css.region} disabled={!!target} placeholder="选择关注地区"
+          showSearch optionFilterProp="label" value={region?.id} onChange={changeRegion}
+          options={regions.map((r) => ({ value: r.id, label: `${r.name} · ${r.pool_count} 家` }))} />
+        {canManage && !target && <Button type={region ? "default" : "primary"} onClick={() => openForm(null).catch(error)}>添加地区</Button>}
+        {region && <Button aria-expanded={showSources} onClick={() => setShowSources(!showSources)}>
+          {showSources ? "收起来源管理" : "来源管理"}
+        </Button>}
+      </div>}
+    />
     <div className={css.pool}>
-      <div className={css.head}>
-        <div className={css.filters}>
-          <h1>门店池</h1>
-          <Select aria-label="选择关注地区" className={css.region} disabled={!!target} placeholder="选择关注地区"
-            showSearch optionFilterProp="label" value={region?.id} onChange={changeRegion}
-            options={regions.map((r) => ({ value: r.id, label: `${r.name} · ${r.pool_count} 家` }))} />
-          {region && <div className={css.filters}>
-            <Tag color={latest?.status === "failed" ? "orange" : latest?.status === "completed" ? "green" : "blue"}>
-              {statusLabels[latest?.status || ""] || "尚未同步"}
-            </Tag>
-            <span className={css.muted}>上次成功 {time(region.last_success_at)}</span>
-          </div>}
-        </div>
-        <div className={css.actions}>
-          {canManage && !target && <Button type={region ? "default" : "primary"} onClick={() => openForm(null).catch(error)}>添加地区</Button>}
-          {region && <Button aria-expanded={showSources} onClick={() => setShowSources(!showSources)}>
-            {showSources ? "收起来源管理" : "来源管理"}
-          </Button>}
-        </div>
-      </div>
       {target && <Alert type={targetRegion !== undefined && online !== null && !region ? "warning" : "info"} showIcon
         message={targetRegion === undefined || online === null ? "正在查找目标名单…" : region ? `追加到「${target}」 · 仅显示同地区门店` : "找不到目标名单对应的地区，请返回销售线索核对。"}
         action={<Space wrap><Link href={salesListUrl(target)}>返回名单</Link><Link href="/directory">取消指定名单</Link></Space>} />}
       {online === false && <Alert type="warning" showIcon message="同步服务暂不可用，排队任务会保留" description="已成功同步的门店池仍可浏览和建立名单，服务恢复后接续同步。" />}
-      {showSources && region && <Card size="small">
+      {showSources && region && <Card size="small" title="来源管理">
         <div className={css.head}>
           <div>FSA 来源 · {region.auto_sync ? `每 ${region.interval_hours} 小时同步 · 下次 ${time(region.next_sync_at)}` : <span>定期同步已关闭</span>}</div>
           <div className={css.actions}>
@@ -181,7 +175,15 @@ function DirectoryPool({ target }: { target?: string }) {
       {!region && !target && (online === null ? <Spin /> :
         <Alert type="info" showIcon message={canManage ? "添加关注地区，先同步门店池" : "请管理员添加地区并同步门店池"}
           description="首次同步作为基线，后续出现的门店标记为新增发现。" />)}
-      {region && <Card size="small">
+      {region && <Card size="small" title={<div className={css.cardTitle}>
+        <span>来源门店</span>
+        <div className={css.sync}>
+          <Tag color={latest?.status === "failed" ? "orange" : latest?.status === "completed" ? "green" : "blue"}>
+            {statusLabels[latest?.status || ""] || "尚未同步"}
+          </Tag>
+          {region.last_success_at && <span className={css.muted}>上次成功 {time(region.last_success_at)}</span>}
+        </div>
+      </div>}>
         <div className={css.head}>
           <div className={css.filters}>
             <Input.Search className={css.search} placeholder="搜索门店名称" maxLength={256} allowClear value={search}
@@ -212,29 +214,29 @@ function DirectoryPool({ target }: { target?: string }) {
           </>}
         </div>
         {rows?.error ? <Alert type="error" message={rows.error} action={<Button onClick={() => setRefresh((v) => v + 1)}>重新读取</Button>} /> :
-          <Table<Entry> rowKey="fhrsid" size="small" dataSource={rows?.items ?? []} loading={loading} scroll={{ x: 870 }}
+          <Table<Entry> rowKey="fhrsid" size="small" dataSource={rows?.items ?? []} loading={loading}
+            scroll={compact ? undefined : { x: 870 }} tableLayout={compact ? "fixed" : undefined}
             rowSelection={canJoin ? {
               selectedRowKeys: checked, preserveSelectedRowKeys: true,
               onChange: (ids) => setChecked(ids.map(Number)),
               getCheckboxProps: (row) => ({ disabled: !row.present || loading, "aria-label": `选择 ${row.name}` }),
             } : undefined}
             pagination={{ current: page, pageSize: 100, total: rows?.total || 0, showSizeChanger: false, onChange: setPage, showTotal: (n) => `共 ${n} 家` }}
-            columns={[
-              { title: "门店", dataIndex: "name", width: "25%", render: (name, row) => <>
-                <div className={css.shop}>{row.lead_id ? <Link href={`/leads/${row.lead_id}`}>{name}</Link> : name}</div>
-                <div className={css.muted}>FSA {row.fhrsid} {row.inspection_pending && <Tag color="gold">待首次检查</Tag>}</div>
-              </> },
-              { title: "类型与地址", width: "26%", render: (_, row) => <>
-                <div>{typeLabel(row.business_type_id)}</div>
-                <div className={css.muted}>{[row.address, row.postcode].filter(Boolean).join(" · ")}</div>
-              </> },
+            columns={compact ? [{
+              title: "门店与名单",
+              render: (_, row) => <div className={css.compactEntry}>
+                <EntryName row={row} />
+                <EntryAddress row={row} />
+                <div>名单　<Membership row={row} target={target} /></div>
+                <div>负责人　{row.assigned_to || "未分配"}</div>
+                <Discovery row={row} />
+              </div>,
+            }] : [
+              { title: "门店", dataIndex: "name", width: "25%", render: (_, row) => <EntryName row={row} /> },
+              { title: "类型与地址", width: "26%", render: (_, row) => <EntryAddress row={row} /> },
               { title: "销售名单", render: (_, row) => <Membership row={row} target={target} /> },
               { title: "负责人", width: "13%", render: (_, row) => row.assigned_to || <span className={css.muted}>未分配</span> },
-              { title: "发现状态", width: 178, render: (_, row) => <>
-                {!row.present ? <Tag color="orange">本次未发现</Tag> : row.discovery_kind === "added" ? <Tag color="green">后续新增</Tag> : <Tag>初始基线</Tag>}
-                <div className={css.muted}>首次 {time(row.first_seen_at)}</div>
-                <div className={css.muted}>最近 {time(row.last_seen_at)}</div>
-              </> },
+              { title: "发现状态", width: 178, render: (_, row) => <Discovery row={row} /> },
             ]} />}
       </Card>}
     </div>
@@ -261,6 +263,28 @@ function DirectoryPool({ target }: { target?: string }) {
       </Card>)}
     </Drawer>
   </>;
+}
+
+function EntryName({ row }: { row: Entry }) {
+  return <div>
+    <div className={css.shop}>{row.lead_id ? <Link href={`/leads/${row.lead_id}`}>{row.name}</Link> : row.name}</div>
+    <div className={css.muted}>FSA {row.fhrsid} {row.inspection_pending && <Tag color="gold">待首次检查</Tag>}</div>
+  </div>;
+}
+
+function EntryAddress({ row }: { row: Entry }) {
+  return <div>
+    <div>{typeLabel(row.business_type_id)}</div>
+    <div className={css.muted}>{[row.address, row.postcode].filter(Boolean).join(" · ")}</div>
+  </div>;
+}
+
+function Discovery({ row }: { row: Entry }) {
+  return <div>
+    {!row.present ? <Tag color="orange">本次未发现</Tag> : row.discovery_kind === "added" ? <Tag color="green">后续新增</Tag> : <Tag>初始基线</Tag>}
+    <div className={css.muted}>首次 {time(row.first_seen_at)}</div>
+    <div className={css.muted}>最近 {time(row.last_seen_at)}</div>
+  </div>;
 }
 
 function Membership({ row, target }: { row: Entry; target?: string }) {

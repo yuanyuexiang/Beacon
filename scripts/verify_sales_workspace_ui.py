@@ -173,6 +173,15 @@ async def main():
 
         await page.goto(ROOT + "/")
         await expect(page.get_by_role("link", name="从门店池选店")).to_have_attribute("href", "/directory")
+        hero = page.locator(".beacon-hero")
+        await expect(hero.locator(".beacon-hero-kicker")).to_have_text("DASHBOARD")
+        await page.goto(ROOT + "/leads")
+        await expect(hero.get_by_role("heading", name="销售线索")).to_be_visible()
+        await expect(hero.locator(".beacon-hero-kicker")).to_have_text("LEADS")
+        await expect(row(0)).to_contain_text("hello@pier.example")
+        await expect(page.locator(".sales-counters .beacon-stat button")).to_have_count(4)
+        await expect(page.locator(".sales-counters button[aria-pressed=true]")).to_contain_text("当前门店")
+        await page.screenshot(path=OUT / "sales-workspace-all.png", animations="disabled")
         await page.goto(ROOT + "/leads?batch=Aberdeen")
         await expect(row(0)).to_contain_text("hello@pier.example")
         await expect(row(0)).to_contain_text("01632 960 102")
@@ -184,6 +193,15 @@ async def main():
             await page.set_viewport_size({"width": w, "height": 970})
             await page.wait_for_timeout(330)
             assert await page.evaluate("document.documentElement.scrollWidth<=innerWidth"), w
+            assert await hero.evaluate("""
+                el => {
+                  const box = el.getBoundingClientRect();
+                  return [...el.querySelectorAll('h1,button,a')].every(item => {
+                    const rect = item.getBoundingClientRect();
+                    return rect.left >= box.left && rect.right <= box.right && rect.bottom <= box.bottom;
+                  });
+                }
+            """), w
             if w == 390:
                 first = row(0).locator(".sales-values")
                 await expect(first).to_contain_text("hello@pier.example")
@@ -225,6 +243,7 @@ async def main():
         await page.locator(".sales-counters button").filter(has_text="待补查").click()
         await expect(row(0)).to_have_count(0)
         await expect(row(2)).to_be_visible()
+        await expect(page.locator(".sales-counters button[aria-pressed=true]")).to_contain_text("待补查")
         await button("查找联系方式").click()
         await dialog.get_by_role("radio", name="当前筛选结果 3 家").check()
         await expect(dialog.get_by_role("button", name="开始筛选与联系方式 · 3 家")).to_be_enabled()
@@ -265,7 +284,8 @@ async def main():
         await page.goto(ROOT + "/")
         await expect(page.get_by_role("link", name="从门店池选店")).to_have_count(0)
         await page.get_by_role("link", name="我的门店", exact=True).click()
-        await expect(page.get_by_role("heading", name="我的门店")).to_be_visible()
+        await expect(hero.get_by_role("heading", name="我的门店")).to_be_visible()
+        await expect(hero.locator(".beacon-hero-kicker")).to_have_text("MY STORES")
         await expect(row(0)).to_be_visible()
         await expect(row(2)).to_have_count(0)
         assert "batch_key" not in queries[-1] and queries[-1]["owner_view"] == "mine"

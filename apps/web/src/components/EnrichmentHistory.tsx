@@ -32,7 +32,7 @@ export default function EnrichmentHistory({ batchKey, leadId, refreshKey }: { ba
   const latest = rows[0];
   const stage = latest?.steps?.[latest.step];
   return <>
-    <div style={{ margin: "12px 0 20px", padding: "12px 16px", background: "#fff", border: "1px solid #eee", borderRadius: 10 }} aria-label="名单完善记录">
+    <div className="enrichment-summary" aria-label="名单完善记录">
       <Space wrap><Typography.Text strong>最近完善</Typography.Text>{error ? <Typography.Text type="warning">记录读取失败</Typography.Text> : latest ? <><span>{phases[latest.phase]}</span><Tag color={latest.status === "completed" ? "green" : "blue"}>{statuses[latest.status]}</Tag><span>{historyTime(latest)}</span><Typography.Text type="secondary">{historyScope(latest)}{["running", "pending"].includes(latest.status) ? ` · 步骤 ${Math.min(latest.step + 1, latest.steps.length)}/${latest.steps.length}` : ""}</Typography.Text></> : <span>{loaded ? "暂无可追溯的完善记录" : "正在读取…"}</span>}<Button type="link" onClick={() => setOpen(true)}>查看记录</Button></Space>
       {latest && ["running","pending"].includes(latest.status) && stage && WORKFLOW_TITLES[stage] &&
         <div className="sales-muted">当前步骤 · {WORKFLOW_TITLES[stage]}

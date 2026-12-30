@@ -17,8 +17,8 @@ import { PROGRESS, Progress, taskLink } from "@/lib/communication";
 import { useOperator } from "@/lib/auth";
 import { type EnrichPhase, enrichmentRequest, usageLabel, etaLabel } from "@/lib/list-workflow";
 import { api, json } from "@/lib/api";
-import { DownOutlined, SettingOutlined } from "@ant-design/icons";
-import { SCREEN_ZH, ScreenTag } from "@/components/ui";
+import { CheckCircleOutlined, ContactsOutlined, DownOutlined, FileSearchOutlined, PlusOutlined, ReloadOutlined, SettingOutlined, ShopOutlined } from "@ant-design/icons";
+import { BRAND, HeroBand, SCREEN_ZH, ScreenTag, StatCard } from "@/components/ui";
 import { ContactCell, ContactDrawer } from "@/components/SalesContacts";
 import SalesViews from "@/components/SalesViews";
 import SalesScopePicker from "@/components/SalesScope";
@@ -43,6 +43,13 @@ const channelOptions = CONTACT_FILTERS.flatMap(channel => {
   const title = ({email:"邮箱", social:"社媒", other_social:"其他社媒"} as Record<string,string>)[channel] || channelLabel(channel);
   return [{value:channel,label:"有"+title}, {value:"missing:"+channel,label:"缺"+title}];
 });
+
+const metricStyles = {
+  total: { icon: <ShopOutlined />, color: BRAND.red },
+  recorded: { icon: <ContactsOutlined />, color: "#3266b2" },
+  selectable: { icon: <CheckCircleOutlined />, color: "#15803d" },
+  pending: { icon: <FileSearchOutlined />, color: "#c2700a" },
+};
 
 function LeadsInner() {
   const sp = useSearchParams();
@@ -459,27 +466,30 @@ function LeadsInner() {
       }
     }}>
       <div className="sales-header">
-        <div className="sales-heading">
-          <div>
-            <h1>{me?.role==="member" ? "我的门店" : "销售线索"}</h1>
-            <div className="sales-muted">{batchKey ? "销售名单 · "+(currentBatch?.region || batchKey) :
-              me?.role==="member" ? "跨名单查看分配给我的门店，同一家门店只显示一次" : "全部名单按门店合并，保留负责人和沟通历史"}</div>
-          </div>
-          <div className="sales-tools">
-            {canWrite && <Button onClick={()=>setManualOpen(true)}>新增门店</Button>}
+        <HeroBand
+          kicker={me?.role === "member" ? "MY STORES" : "LEADS"}
+          title={me?.role === "member" ? "我的门店" : "销售线索"}
+          subtitle={batchKey ? "销售名单 · " + (currentBatch?.region || batchKey) :
+            me?.role === "member" ? "跨名单查看分配给我的门店和客户跟进进度。" : "跨名单查看门店、联系方式和跟进进度，同一家门店只显示一次。"}
+          extra={<div className="sales-tools sales-primary">
+            {canWrite && <Button icon={<PlusOutlined aria-hidden />} onClick={()=>setManualOpen(true)}>新增门店</Button>}
             <Button aria-expanded={more} onClick={()=>setMore(!more)}>更多操作 <DownOutlined /></Button>
             {canManage && <Button type="primary" href={batchKey ? "/directory?"+new URLSearchParams({batch:batchKey}) : "/directory"}>
               {batchKey ? "从门店池追加" : "从门店池选店"}</Button>}
-          </div>
-        </div>
+          </div>}
+        />
         <div className="sales-tools sales-scope-bar">
-          <Select showSearch optionFilterProp="label" aria-label="选择名单" value={batchKey || ""} disabled={creating || !!busy}
-            onChange={k=>selectBatch(k||undefined)} className="sales-batch"
-            options={[{value:"",label:me?.role==="member" ? "我的全部门店" : "全部门店 · 跨名单"},...batches.map(b=>({
-              value:b.batch_key,label:b.batch_key+"（"+(b.candidate_count ?? "—")+" 家）"}))]} />
-          {me && <SalesViews key={me.id} user={me.id} current={locationParams.toString()} apply={applyView} subset={subset} />}
-          <Button href={taskLink({batch:batchKey,returnTo})}>查看沟通进展</Button>
-          <Button onClick={()=>loadLeads(batchKey)} disabled={!!subset && !subsetIds}>刷新</Button>
+          <div className="sales-tools sales-scope-choice">
+            <Select showSearch optionFilterProp="label" aria-label="选择名单" value={batchKey || ""} disabled={creating || !!busy}
+              onChange={k=>selectBatch(k||undefined)} className="sales-batch"
+              options={[{value:"",label:me?.role==="member" ? "我的全部门店" : "全部门店 · 跨名单"},...batches.map(b=>({
+                value:b.batch_key,label:b.batch_key+"（"+(b.candidate_count ?? "—")+" 家）"}))]} />
+            {me && <SalesViews key={me.id} user={me.id} current={locationParams.toString()} apply={applyView} subset={subset} />}
+          </div>
+          <div className="sales-tools">
+            <Button href={taskLink({batch:batchKey,returnTo})}>查看沟通进展</Button>
+            <Button icon={<ReloadOutlined aria-hidden />} onClick={()=>loadLeads(batchKey)} disabled={!!subset && !subsetIds}>刷新</Button>
+          </div>
         </div>
         {more && <div className="sales-tools sales-admin">
           {canWrite && <Button disabled={actionsDisabled || (!validSelection.length && !matching.length)} onClick={()=>openScope("export")}>导出联系方式</Button>}
@@ -508,14 +518,31 @@ function LeadsInner() {
       {workflowLoadError && <Alert type="warning" message="任务进度读取失败" action={<Button onClick={()=>batchKey && loadWorkflow(batchKey).catch(err)}>重试</Button>} />}
       {workflowUnfinished(workflow) && <Alert showIcon type={workflow?.status === "failed" ? "warning" : "info"} style={{ marginBottom: 16 }} message={workflow?.status === "failed" ? "部分补充数据未完成，名单可以继续使用" : "这份名单有任务等待继续或正在处理"} description={workflow?.status === "failed" ? "已取得的数据保留；可重试失败项，也可追加商户、完善名单或处理现有线索。" : "任务参数与进度已保存，继续时从未完成步骤接续。"} action={<Button disabled={!!busy || creating} onClick={() => { setMode("progress"); setBuildOpen(true); }}>查看 / 继续任务</Button>} />}
 
+      <div className="sales-counters" role="group" aria-label="按联系方式筛选门店">
+        {CONTACT_VIEWS.map(({ value, label }) => {
+          const key = (value || "total") as keyof ContactStats;
+          const count = contactStats?.[key] ?? (!value && loaded ? matching.length : undefined);
+          return <StatCard key={key} {...metricStyles[key]} title={label} value={count ?? "—"} pressed={value === contact}
+            onClick={() => { setContact(value); setListPage(1); }} />;
+        })}
+      </div>
       <Card size="small" className="lead-list-panel">
-        {canManage && !batchKey && <div className="sales-muted" style={{marginBottom:10}}>要批量查找联系方式或补查邮箱，请先选择一份销售名单。</div>}
-        <div className="sales-counters">
-          {CONTACT_VIEWS.map(({value,label})=>(
-            <button type="button" key={label} aria-pressed={value===contact} onClick={()=>{setContact(value);setListPage(1);}}>
-              {label} <b>{(value ? contactStats?.[value as keyof ContactStats] : contactStats?.total ?? (loaded ? matching.length : undefined)) ?? "—"}</b>
-            </button>
-          ))}
+        <div className="sales-heading lead-list-selection">
+          <div className="sales-inline">
+            <strong className="sales-table-title">门店列表</strong>
+            <span aria-live="polite">筛选结果 {loaded ? matching.length : "—"} 家 · 已勾选 {validSelection.length} 家</span>
+            {!!currentScope.outside && <span className="sales-warning">含筛选外 {currentScope.outside} 家</span>}
+            {stale && loaded && <span className="sales-warning">部分勾选已失效，请清除后重新选择</span>}
+            {!!selectedRows.length && <Button size="small" type="link" onClick={()=>selectRows([])}>清除勾选</Button>}
+          </div>
+          <div className="sales-tools">
+            {canManage && !batchKey && <span className="sales-muted">选择一份名单后可批量查找联系方式或补查邮箱</span>}
+            <LeadAssignment leadIds={actionsDisabled ? [] : validSelection} filteredLeadIds={actionsDisabled ? [] : matching}
+              onChanged={() => { loadLeads(batchKey); loadBatches(); selectRows([]); }} />
+            {canManage && batchKey && <Button disabled={actionsDisabled || locked || (!matching.length && !validSelection.length)} onClick={()=>openScope("review")}>查找联系方式</Button>}
+            {canManage && batchKey && <Button disabled={actionsDisabled || locked || (!matching.length && !validSelection.length)} onClick={()=>openScope("sync")}>完善名单</Button>}
+            {canWrite && <Button type="primary" disabled={actionsDisabled || (!matching.length && !validSelection.length)} onClick={()=>openScope("prepare")}>准备触达</Button>}
+          </div>
         </div>
         <div className={"lead-list-filters sales-filters" + (expandedFilters ? " sales-advanced" : "")} role="group" aria-label="线索筛选">
           <Input.Search allowClear key={q} defaultValue={q} maxLength={256} placeholder="名称、邮编、邮箱或号码" aria-label="搜索门店或联系方式" onSearch={v=>{setQ(v.trim());setListPage(1);}} onChange={e=>{if(!e.target.value){setQ("");setListPage(1);}}} />
@@ -528,29 +555,14 @@ function LeadsInner() {
           <Select allowClear aria-label="查找结果" placeholder="查找结果" value={contact} onChange={v=>{setContact(v);setListPage(1);}}
             options={[...CONTACT_VIEWS.slice(1),...Object.entries(SCAN_STATES).map(([value,label])=>({value,label}))]} />
           <Select allowClear placeholder="FSA 登记类型" aria-label="FSA 登记类型" value={businessType} onChange={(v) => { setBusinessType(v); setListPage(1); }} options={BUSINESS_TYPES} />
-          <Select aria-label="资料缺项" allowClear placeholder="筛选资料缺项" value={missing} onChange={v=>{setMissing(v);setListPage(1);}} options={[
+          <Select className="sales-wide-filter" aria-label="资料缺项" allowClear placeholder="筛选资料缺项" value={missing} onChange={v=>{setMissing(v);setListPage(1);}} options={[
             {value:"website",label:"缺官网"},{value:"contacts",label:"缺联系方式"},{value:"email",label:"缺邮箱"},{value:"menu",label:"缺菜单"},{value:"analysis",label:"有菜单待分析"},{value:"failed",label:"资料处理失败"}
           ]} />
           <Select allowClear placeholder="筛选分类" aria-label="筛选分类" value={screen} onChange={(v) => { setScreen(v); setListPage(1); }} options={SCREENING.map((s) => ({ value: s, label: SCREEN_ZH[s] ?? s }))} />
-          <Select aria-label="门店归属视图" value={me?.role === "member" ? "mine" : ownerView} disabled={me?.role === "member"} onChange={(v) => { setOwnerView(v); setListPage(1); }} options={[{ value: "all", label: "全部门店" }, { value: "mine", label: "我的门店" }, { value: "unassigned", label: "未分配" }, { value: "returned", label: "待重新分配" }]} />
+          <Select className={me?.role === "member" ? "sales-wide-filter" : undefined} aria-label="门店归属视图" value={me?.role === "member" ? "mine" : ownerView} disabled={me?.role === "member"} onChange={(v) => { setOwnerView(v); setListPage(1); }} options={[{ value: "all", label: "全部门店" }, { value: "mine", label: "我的门店" }, { value: "unassigned", label: "未分配" }, { value: "returned", label: "待重新分配" }]} />
           {me?.role !== "member" && <Select aria-label="门店负责人筛选" allowClear placeholder="筛选已有负责人" value={ownerFilter} onChange={(v) => { setOwnerFilter(v); setListPage(1); }} notFoundContent="当前名单尚无已分配负责人，请点击“分配门店”" options={(pageData?.owners || [...new Set(leads.map((l) => l.assigned_to).filter((v): v is string => !!v))]).map((v) => ({ value: v, label: v }))} />}
 
           <Button onClick={()=>applyView(new URLSearchParams({...batchKey && {batch:batchKey},...subset && {subset}}))}>重置筛选</Button>
-        </div>
-        <div className="sales-heading lead-list-selection">
-          <div className="sales-inline">
-            <span aria-live="polite">筛选结果 {loaded ? matching.length : "—"} 家 · 已勾选 {validSelection.length} 家</span>
-            {!!currentScope.outside && <span className="sales-warning">含筛选外 {currentScope.outside} 家</span>}
-            {stale && loaded && <span className="sales-warning">部分勾选已失效，请清除后重新选择</span>}
-            {!!selectedRows.length && <Button size="small" type="link" onClick={()=>selectRows([])}>清除勾选</Button>}
-          </div>
-          <div className="sales-tools">
-            <LeadAssignment leadIds={actionsDisabled ? [] : validSelection} filteredLeadIds={actionsDisabled ? [] : matching}
-              onChanged={() => { loadLeads(batchKey); loadBatches(); selectRows([]); }} />
-            {canManage && batchKey && <Button disabled={actionsDisabled || locked || (!matching.length && !validSelection.length)} onClick={()=>openScope("review")}>查找联系方式</Button>}
-            {canManage && batchKey && <Button disabled={actionsDisabled || locked || (!matching.length && !validSelection.length)} onClick={()=>openScope("sync")}>完善名单</Button>}
-            {canWrite && <Button type="primary" disabled={actionsDisabled || (!matching.length && !validSelection.length)} onClick={()=>openScope("prepare")}>准备触达</Button>}
-          </div>
         </div>
         {listError && <Alert showIcon type="error" message={listError} action={<Button onClick={()=>loadLeads(batchKey)}>重试</Button>} />}
         <Table<Lead> locale={{emptyText:subset && !subsetIds ? "未加载选店范围" : "此范围暂无门店"}} loading={!loaded && !listError && (!subset || !!subsetIds)} onChange={(_,__,sorter,extra)=>{

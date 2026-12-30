@@ -1,5 +1,5 @@
 "use client";
-import { Card, Space, Tag, Typography } from "antd";
+import { Card, Tag } from "antd";
 import type { ReactNode } from "react";
 
 export const BRAND = { red: "#cf010e", gold: "#fab736", dark: "#1b1b1b", ink: "#1f1f1f" };
@@ -8,13 +8,13 @@ export const BRAND = { red: "#cf010e", gold: "#fab736", dark: "#1b1b1b", ink: "#
 export function HeroBand({ title, subtitle, extra, kicker, children }: { title: ReactNode; subtitle?: ReactNode; extra?: ReactNode; kicker?: ReactNode; children?: ReactNode }) {
   return (
     <div className="beacon-hero">
-      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-end", gap: 16, flexWrap: "wrap" }}>
-        <div style={{ minWidth: 0 }}>
+      <div className="beacon-hero-row">
+        <div className="beacon-hero-copy">
           {kicker && <div className="beacon-hero-kicker">{kicker}</div>}
-          <Typography.Title level={3} style={{ color: "#fff", margin: 0, fontWeight: 700, letterSpacing: 0.5 }}>{title}</Typography.Title>
+          <h1 className="beacon-hero-title">{title}</h1>
           {subtitle && <div className="beacon-hero-sub">{subtitle}</div>}
         </div>
-        {extra && <Space wrap>{extra}</Space>}
+        {extra && <div className="beacon-hero-actions">{extra}</div>}
       </div>
       {children}
     </div>
@@ -22,19 +22,32 @@ export function HeroBand({ title, subtitle, extra, kicker, children }: { title: 
 }
 
 /** 指标卡：左侧色块图标 + 标题 + 数值 + 说明 */
-export function StatCard({ icon, color = BRAND.red, title, value, hint, onClick }: { icon: ReactNode; color?: string; title: ReactNode; value: ReactNode; hint?: ReactNode; onClick?: () => void }) {
+type StatCardProps = {
+  icon: ReactNode;
+  color?: string;
+  title: ReactNode;
+  value: ReactNode;
+  hint?: ReactNode;
+  onClick?: () => void;
+  pressed?: boolean;
+};
+
+export function StatCard({ icon, color = BRAND.red, title, value, hint, onClick, pressed }: StatCardProps) {
+  const content = <>
+    <span className="beacon-stat-icon" aria-hidden style={{ background: `linear-gradient(135deg, ${color}22, ${color}0d)`, color }}>{icon}</span>
+    <span className="beacon-stat-copy">
+      <span className="beacon-stat-label">{title}</span>
+      <span className="beacon-stat-number">
+        <span className="beacon-stat-value">{value}</span>
+        {hint && <span className="beacon-stat-hint">{hint}</span>}
+      </span>
+    </span>
+  </>;
   return (
-    <Card className="beacon-stat" size="small" hoverable={!!onClick} onClick={onClick} styles={{ body: { padding: "16px 18px" } }} style={{ height: "100%" }}>
-      <div style={{ display: "flex", alignItems: "center", gap: 14 }}>
-        <div className="beacon-stat-icon" style={{ width: 46, height: 46, borderRadius: 12, placeItems: "center", background: `linear-gradient(135deg, ${color}22, ${color}0d)`, color, fontSize: 21, flexShrink: 0 }}>{icon}</div>
-        <div style={{ minWidth: 0, flex: 1 }}>
-          <div style={{ color: "#8a8178", fontSize: 12 }}>{title}</div>
-          <div style={{ display: "flex", alignItems: "baseline", gap: 8, flexWrap: "wrap" }}>
-            <span className="beacon-stat-value" style={{ fontSize: 26, fontWeight: 700, lineHeight: 1.25, color: BRAND.ink }}>{value}</span>
-            {hint && <span style={{ color: "#a39a90", fontSize: 12 }}>{hint}</span>}
-          </div>
-        </div>
-      </div>
+    <Card className={pressed ? "beacon-stat beacon-stat-selected" : "beacon-stat"} size="small" hoverable={!!onClick}
+      styles={{ body: { padding: 0, height: "100%" } }}>
+      {onClick ? <button className="beacon-stat-content" type="button" onClick={onClick} aria-pressed={pressed}>{content}</button>
+        : <div className="beacon-stat-content">{content}</div>}
     </Card>
   );
 }

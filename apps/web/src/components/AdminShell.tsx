@@ -93,7 +93,7 @@ export function AdminShell({ children }: { children: React.ReactNode }) {
             </Space>
           </Dropdown>
         </Layout.Header>
-        <Layout.Content style={{ padding: "20px 24px 40px", maxWidth: 1400, width: "100%", margin: "0 auto" }}><AuthContext.Provider value={{ me, refresh }}>
+        <Layout.Content className="beacon-content"><AuthContext.Provider value={{ me, refresh }}>
           {me?.role === "viewer" && path !== "/account" && <Alert type="info" showIcon message="当前为只读账号，可查看业务资料；不能修改、运行任务或发送消息。" style={{ marginBottom: 16 }} />}
           {!me ? <p>正在验证登录…</p> : me.must_change_password && path !== "/account" ? <p>请先修改初始密码…</p> : ((section === "/settings" && me.role !== "admin") || (section === "/users" && !["admin", "director"].includes(me.role))) ? <Alert type="warning" showIcon message="此页面仅限管理员使用" /> : children}
         </AuthContext.Provider></Layout.Content>

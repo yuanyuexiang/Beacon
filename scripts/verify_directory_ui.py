@@ -375,8 +375,33 @@ async def main():
         await expect(page.get_by_text("New Delta", exact=True)).to_be_visible()
         await expect(page.get_by_text("Beta Pub", exact=True)).to_have_count(0)
         await page.get_by_role("button", name="收起来源管理", exact=True).click()
-        await page.wait_for_timeout(400)
-        await page.screenshot(path="data/devchecks/directory-pool.png", full_page=True)
+        hero = page.locator(".beacon-hero")
+        await expect(hero.get_by_role("heading", name="门店池", exact=True)).to_be_visible()
+        await expect(hero.locator(".beacon-hero-kicker")).to_have_text("DIRECTORY")
+        await expect(page.get_by_text("来源门店", exact=True)).to_be_visible()
+        await expect(page.get_by_text("同步完成", exact=True)).to_be_visible()
+        for width in (390, 768, 1550):
+            await page.set_viewport_size({"width": width, "height": 1100})
+            await page.wait_for_timeout(400)  # 等待导航栏收放结束
+            assert await page.evaluate("document.documentElement.scrollWidth <= innerWidth"), width
+            if width == 390:
+                await expect(page.get_by_role("columnheader", name="门店与名单")).to_be_visible()
+                entry = page.get_by_role("row").filter(has_text="Alpha revised")
+                await expect(entry.get_by_role("link", name="Adur Winter")).to_be_visible()
+                await expect(entry).to_contain_text("负责人")
+                await expect(entry.get_by_role("checkbox")).to_be_enabled()
+                assert await entry.evaluate("el => el.getBoundingClientRect().right <= innerWidth")
+            assert await hero.evaluate("""
+                el => {
+                    const box = el.getBoundingClientRect();
+                    return [...el.querySelectorAll('button,.ant-select')].every(item => {
+                        const rect = item.getBoundingClientRect();
+                        return rect.left >= box.left && rect.right <= box.right && rect.bottom <= box.bottom;
+                    });
+                }
+            """), width
+            path = "directory-pool" if width == 1550 else f"directory-pool-{width}"
+            await page.screenshot(path=f"data/devchecks/{path}.png", full_page=True, animations="disabled")
         await page.locator(".ant-select-selector").nth(1).click()
         await page.locator(".ant-select-item-option").filter(has_text="后续新增发现").click()
         await expect(page.get_by_text("Alpha revised", exact=True)).to_have_count(0)
