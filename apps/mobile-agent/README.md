@@ -1,6 +1,6 @@
 # Beacon 手机助手（多渠道开发版）
 
-React Native + Expo SDK 58。网页与后端仍是现有 Beacon；此 App 是社媒执行终端，邮件继续使用 Gmail。
+React Native + Expo SDK 58。手机助手通过本人手机上的 WhatsApp、Facebook、Instagram、Gmail 等 App 执行网页已确认的任务。
 
 ## 当前实现
 
@@ -33,7 +33,7 @@ pnpm --filter beacon-mobile android
 
 ## Android 正式签名
 
-当前版本为 1.0.6，构建号 7，沿用 1.0.1 的正式证书。更新时同步 `app.json` 的 `expo.version`、`expo.android.versionCode` 和 `package.json` 的版本。前台展示及心跳读取应用配置，后台服务读取已安装应用的版本。执行协议为 4。Gmail 以外的手机渠道沿用原执行方式。先更新兼容协议 4 的后端，再更新手机。
+当前版本为 1.0.7，构建号 8，沿用 1.0.1 的正式证书。更新时同步 `app.json` 的 `expo.version`、`expo.android.versionCode` 和 `package.json` 的版本。前台展示及心跳读取应用配置，后台服务读取已安装应用的版本。先更新支持协议 5 的后端和网页，再更新手机。新手机仍会按原发件地址执行已确认的协议 4 邮件。
 
 - 生成目录 `android/` 不提交。Expo 插件 [withReleaseSigning.js](plugins/withReleaseSigning.js) 在 prebuild 时移除 Release 的模板调试签名并应用 [签名配置](plugins/android-release.gradle)。缺少正式密钥或口令时 Release 构建失败。
 - 本机 PKCS#12 密钥库为 `~/.config/beacon/android-release/beacon-release.p12`，别名为 `beacon-release`。macOS 钥匙串中的服务为 `com.beacon.mobile.android.release`，账户同别名。其他受控构建环境可通过 `BEACON_ANDROID_STORE_PASSWORD` 提供口令。密钥库与口令须分别安全备份，后续更新复用同一证书。不要将密钥或口令放进项目、日志或安装包。
@@ -70,7 +70,7 @@ python3 scripts/inspect_mobile_apk.py --expect universal apps/mobile-agent/andro
 
 ## 手机 Gmail
 
-配对后暂停工作，在「设备 → Gmail 发件邮箱」识别本机 Gmail 写信页的发件地址。确认本人工作邮箱后，点「检查写信页并绑定此邮箱」。助手用 `beacon-check@example.invalid` 检查写入和回读，不触发发送。检查可能留下草稿。Gmail 或系统版本变化后如提示重新检查，请再次绑定。
+配对后，在「设备 → 渠道账号」查看 Gmail 和其他已安装 App。销售人员先在 Gmail 切换到本人的工作账号，正常开始工作即可。第一次执行网页已确认的邮件时，助手在空白写信页自动核对发件地址。无需暂停、手填账号或生成测试草稿。只在需要换号时进入 Gmail 这一行，查看上次核对的地址并选择「清除上次识别」。操作会取消尚未开始的手机邮件，需重新确认。
 
 Android 只在相同写信窗口核对指定发件人、唯一收件人、空抄送和密送、主题和完整正文。提交动作沿用手机任务租约和本地中断日志。Gmail 页面不上传截图，不接入 AI 导航和通知回填。发件后核对见[操作手册](../../docs/操作手册.md#手机-gmail-发信)。本地回归和真机草稿测试不代表真实发件验收。
 

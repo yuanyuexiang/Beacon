@@ -35,9 +35,6 @@ class BeaconExecutorModule : Module() {
         "history" to Journal(c).recent(), "savedAccount" to Vault(c).account(), "savedAccounts" to Vault(c).accounts(),
         "installed" to PlatformAdapters.installedApps.filterValues { pkgs -> pkgs.any { try { c.packageManager.getPackageInfo(it, 0); true } catch (_: Exception) { false } } }.keys.toList())
     }
-    AsyncFunction("inspectGmail") { address: String ->
-      (PhoneService.instance ?: error("请先开启 Beacon 无障碍服务")).inspectGmail(address)
-    }
     AsyncFunction("inspectAccount") { channel: String -> (PhoneService.instance ?: error("请先在设备页开启 Beacon 无障碍服务")).inspectAccount(channel) }
     Function("notificationStatus") { NotificationMonitor.status(context()) }
     Function("notificationSettings") { context().startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }

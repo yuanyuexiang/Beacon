@@ -162,7 +162,9 @@ def project(db: Session, lead_id: uuid.UUID, operator: str, *, include_deleted: 
                 "subject": subject,
                 "status": latest["status"] if latest else task.status.value,
                 "source": task.execution_mode,
-                "mobile_sender": phone_rows[key].snapshot.get("sender")
+                "mobile_sender": (
+                    (phone_rows[key].result or {}).get("verified_sender") or phone_rows[key].snapshot.get("sender")
+                )
                 if task.execution_mode == "mobile"
                 and key in phone_rows
                 and phone_rows[key].snapshot.get("channel") == "gmail"

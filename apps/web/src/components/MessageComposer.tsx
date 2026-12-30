@@ -4,7 +4,7 @@ import Link from "next/link";
 import dayjs from "dayjs";
 import { type ComponentRef, useEffect, useRef, useState } from "react";
 import Button from "@/components/AccessButton";
-import { phoneStatusLabel, MOBILE_ACTIONS, MOBILE_LABELS, mobilePlatform, phoneUnavailableReason, ExecutionPhone } from "@/lib/mobile-channels";
+import { executionPhoneId, phoneStatusLabel, MOBILE_ACTIONS, MOBILE_LABELS, mobilePlatform, phoneUnavailableReason, ExecutionPhone } from "@/lib/mobile-channels";
 import { MobileTask } from "./MobileChannel";
 import ChannelConditions from "./ChannelConditions";
 import { QUICK_REPLIES } from "@/lib/desk";
@@ -16,7 +16,7 @@ import { useOperator } from "@/lib/auth";
 import { displayIssues, nextSendIssue, shouldRecheckNumber } from "@/lib/sendflow";
 
 type Phone = ExecutionPhone;
-type Preview = { preview_hash: string; issues: string[]; payload: { from: string; to: string; subject: string; body: string; mode: string; mobile_context?: { device_id: string; device_label: string; payload: { sender: string; action: string } } } };
+type Preview = { preview_hash: string; issues: string[]; payload: { from: string; to: string; subject: string; body: string; mode: string; mobile_context?: { device_id: string; device_label: string; payload: { sender: string; sender_mode?: string; binding_revision?: string; action: string } } } };
 export default function MessageComposer({ draft, assignees, returnTo, sender, optOut, resolveIdentity, preferredAnalysisId, onViewMenus, onChange, onWorkingChange, onResultChange, lockedRecipient = false, conversation = false }: { onResultChange?: (result?: {status:string;task_id:string;message:string}) => void | Promise<void>; conversation?: boolean; lockedRecipient?: boolean; draft: Draft; assignees: Assignee[]; returnTo: string; sender: string; optOut: string; resolveIdentity?: () => Promise<{sender:string;optOut:string}>; preferredAnalysisId?: string; onViewMenus?: () => void; onChange: (d: Draft) => void; onWorkingChange?: (id:string,active:boolean) => void }) {
   const { me } = useOperator();
   const readOnly = !["admin", "director", "member"].includes(me?.role || "");
@@ -42,8 +42,10 @@ export default function MessageComposer({ draft, assignees, returnTo, sender, op
   const script = useRef<ComponentRef<typeof Input.TextArea>>(null);
   const [rechecking, setRechecking] = useState(false);
   const [recheckNote, setRecheckNote] = useState<string>();
-  const mailbox = phones.find(d => d.id === deviceId)?.gmail;
-  const personal = mail && phones.some(d => d.gmail);
+  const selectedPhone = phones.find(d => d.id === deviceId);
+  const unavailable = selectedPhone && phoneUnavailableReason(selectedPhone, platform);
+  const personal = mail && phones.some(d => d.gmail?.address);
+  const previewAction = preview?.payload.mobile_context?.payload;
   const [phoneRevision, setPhoneRevision] = useState(0);
   useEffect(() => { queueMicrotask(() => {setAction(MOBILE_ACTIONS[platform || ""]?.[0]?.value || "direct_message"); setResult(undefined); setPreview(undefined); setIssues([]); setRecheckNote(undefined);}); }, [draft.id, draft.eligibility_id, draft.execution_mode, platform]);
   useEffect(() => {
@@ -53,8 +55,8 @@ export default function MessageComposer({ draft, assignees, returnTo, sender, op
     api<Phone[]>("/api/mobile/devices").then(list => {
       if (!active) return;
       const visible = list.filter(d => d.status !== "revoked");
-      const ready = visible.filter(d => !phoneUnavailableReason(d, platform));
-      setPhones(visible); setDeviceId(old => mail && visible.some(d => d.gmail) ? visible.find(d => d.gmail)?.id : visible.some(d => d.id === old) ? old : ready.length === 1 ? ready[0].id : visible.length === 1 ? visible[0].id : undefined);
+      setPhones(visible);
+      setDeviceId(old => executionPhoneId(visible, platform, old));
     }).catch(e => { if(active) { setPhones([]); setDeviceId(undefined); setPhoneError(e.message); } }).finally(() => { if(active) setPhoneLoading(false); });
     };
     queueMicrotask(() => {if(active) {setPhoneLoading(true);load();}});
@@ -94,9 +96,8 @@ export default function MessageComposer({ draft, assignees, returnTo, sender, op
   const inspect = async () => {
     if (draft.execution_mode === "mobile" && !deviceId) { setPhoneError("请连接手机并选择执行设备"); return; }
     if (draft.execution_mode === "mobile" && mail) {
-      const phone = phones.find(d => d.id === deviceId);
-      const issue = phone && phoneUnavailableReason(phone, platform);
-      if (!phone || issue) { setPhoneError(issue || "请重新选择 Gmail 手机"); return; }
+      if (!selectedPhone) { setPhoneError("请重新选择执行手机"); return; }
+      if (unavailable) return;
     }
     if (calling && dirty.current && !edits.current.body.trim()) {
       setIssues(["请先填写拨打话术"]);
@@ -161,14 +162,15 @@ export default function MessageComposer({ draft, assignees, returnTo, sender, op
           <Radio.Group aria-label="发件方式" value={draft.execution_mode} disabled={busy || readOnly}
             onChange={e => act(() => patch({execution_mode:e.target.value}))}
             options={[{value:"mobile",label:"手机 Gmail"},{value:"manual",label:"人工记录"},{value:"gmail",label:"Gmail 接口",disabled:personal}]} />
-          {personal && draft.execution_mode === "gmail" && <Typography.Paragraph type="warning">已绑定个人邮箱。请切换至手机 Gmail 并重新预览。</Typography.Paragraph>}
+          {personal && draft.execution_mode === "gmail" && <Typography.Paragraph type="warning">上次使用了本人的手机邮箱，请切换至手机 Gmail 并重新预览。</Typography.Paragraph>}
         </Form.Item> : !!platform ? <Form.Item label="触达方式"><Radio.Group aria-label="触达方式" value={draft.execution_mode} disabled={busy || readOnly} onChange={e => act(() => patch({execution_mode:e.target.value}))} options={[{value:"mobile",label:"手机触达"},{value:"manual",label:"人工触达"}, ...(draft.execution_mode === "social" ? [{value:"social",label:"已连接 API 会话"}] : [])]} />{draft.execution_mode === "manual" && <Typography.Paragraph type="secondary" style={{margin:"8px 0 0"}}>复制消息，打开对方主页后自行粘贴发送。不需要连接手机或配置社媒 API。</Typography.Paragraph>}</Form.Item> : null}
         {draft.execution_mode === "mobile" && <Form.Item label={`通过手机 ${MOBILE_LABELS[platform || ""] || "社媒"} 联系`}>
-          <Space wrap><Select aria-label="执行手机" placeholder="选择已绑定手机" value={deviceId} loading={phoneLoading} disabled={busy || readOnly} style={{width:260}} options={phones.map(d => ({value:d.id,disabled:!!personal && !d.gmail,label:`${d.label} · ${phoneUnavailableReason(d,platform) ? !d.online ? "离线" : "待就绪" : phoneStatusLabel(d)}`}))} onChange={setDeviceId} /><Button disabled={phoneLoading || busy} onClick={() => setPhoneRevision(v => v+1)}>刷新手机</Button>{(MOBILE_ACTIONS[platform || ""]?.length || 0) > 1 && <Select aria-label="手机联系动作" value={action} options={MOBILE_ACTIONS[platform || ""]} style={{width:240}} disabled={busy || readOnly} onChange={setAction} />}</Space>
-          {mail && mailbox && <Typography.Paragraph style={{margin:"8px 0 0",overflowWrap:"anywhere"}}>手机 Gmail · {mailbox.address} · {phones.find(d => d.id === deviceId)?.label}</Typography.Paragraph>}
-          {mail && !mailbox && !phoneLoading && <Typography.Paragraph type="secondary">在手机助手「设备 → Gmail 发件邮箱」识别并绑定本人的邮箱。<Link href="/devices">查看我的手机</Link></Typography.Paragraph>}
+          <Space wrap><Select aria-label="执行手机" placeholder="选择已绑定手机" value={deviceId} loading={phoneLoading} disabled={busy || readOnly} style={{width:260}} options={phones.map(d => ({value:d.id,disabled:personal && !d.gmail?.address,label:`${d.label} · ${phoneUnavailableReason(d,platform) ? !d.online ? "离线" : "待就绪" : phoneStatusLabel(d)}`}))} onChange={setDeviceId} /><Button disabled={phoneLoading || busy} onClick={() => setPhoneRevision(v => v+1)}>刷新手机</Button>{(MOBILE_ACTIONS[platform || ""]?.length || 0) > 1 && <Select aria-label="手机联系动作" value={action} options={MOBILE_ACTIONS[platform || ""]} style={{width:240}} disabled={busy || readOnly} onChange={setAction} />}</Space>
+          {mail && selectedPhone && !unavailable && <Typography.Paragraph style={{margin:"8px 0 0",overflowWrap:"anywhere"}}>
+            {selectedPhone.gmail?.address ? `手机 Gmail · ${selectedPhone.gmail.address} · ${selectedPhone.label}` : "使用 Gmail 当前登录账号，发送前自动核对发件地址。"}
+          </Typography.Paragraph>}
           {phoneError && <Typography.Paragraph type="danger">{phoneError}</Typography.Paragraph>}
-          {deviceId && phones.find(d => d.id === deviceId) && phoneUnavailableReason(phones.find(d => d.id === deviceId)!, platform) && <Typography.Paragraph type="warning" style={{margin:"8px 0"}}>{phoneUnavailableReason(phones.find(d => d.id === deviceId)!, platform)}。手机状态每 10 秒自动更新。</Typography.Paragraph>}
+          {unavailable && <Typography.Paragraph type="warning" style={{margin:"8px 0"}}>{unavailable}。手机状态每 10 秒自动更新。<Link href="/devices">查看我的手机</Link></Typography.Paragraph>}
           {!phoneLoading && !phones.length && <Typography.Paragraph type="secondary">尚未找到当前账号绑定的手机。<Link href="/devices">配对或管理手机</Link></Typography.Paragraph>}
         </Form.Item>}
         {draft.channel === "email" && <Form.Item label="主题"><Input aria-label="邮件主题" value={subject} disabled={(!piece && !conversation) || busy || readOnly} maxLength={200} onChange={e => { dirty.current=true; edits.current.subject=e.target.value; setSubject(e.target.value); setIssues([]); }} /></Form.Item>}
@@ -194,7 +196,7 @@ export default function MessageComposer({ draft, assignees, returnTo, sender, op
         {issue.description && <div>{issue.description}</div>}
         {recheckNote && issue.action === "basis" && <div>{recheckNote}</div>}
         <Space wrap style={{marginTop:6}}>
-          {issue.action === "settings" && <Link href="/settings?section=gmail">检查发件邮箱</Link>}
+          {issue.action === "settings" && (draft.execution_mode === "mobile" ? <Link href="/devices">查看我的手机</Link> : <Link href="/settings?section=gmail">检查发件邮箱</Link>)}
           {issue.action === "contact" && <Button onClick={() => setSection(["contact"])}>查找或添加联系方式</Button>}
           {issue.action === "ownership" && <Button loading={busy} disabled={busy || readOnly} onClick={() => act(async () => {
             await save();
@@ -212,7 +214,7 @@ export default function MessageComposer({ draft, assignees, returnTo, sender, op
         {(details.length > 1 || details[0] !== issue.title) &&
           <Collapse ghost size="small" items={[{key:"details",label:"查看检查详情",children:<ul>{details.map(x => <li key={x}>{x}</li>)}</ul>}]} />}
       </>} style={{marginBottom:12}} />}
-      <Space wrap style={{display:"flex",marginBottom:16}}><Button type="primary" aria-label={actionLabel} loading={busy && operation === "preview"} disabled={readOnly || busy} onClick={() => act(inspect, "preview")}>{rechecking ? "正在核验号码归属…" : busy && operation === "preview" ? "正在准备…" : actionLabel}</Button><Button disabled={busy || readOnly} onClick={() => act(() => patch({queued:!draft.queued}))}>{draft.queued ? "移出准备待办" : "稍后处理"}</Button>{draft.queued && <Link href={taskLink({lead:draft.lead_id,returnTo})}>查看待办</Link>}</Space>
+      <Space wrap style={{display:"flex",marginBottom:16}}><Button type="primary" aria-label={actionLabel} loading={busy && operation === "preview"} disabled={readOnly || busy || (mail && draft.execution_mode === "mobile" && !!unavailable)} onClick={() => act(inspect, "preview")}>{rechecking ? "正在核验号码归属…" : busy && operation === "preview" ? "正在准备…" : actionLabel}</Button><Button disabled={busy || readOnly} onClick={() => act(() => patch({queued:!draft.queued}))}>{draft.queued ? "移出准备待办" : "稍后处理"}</Button>{draft.queued && <Link href={taskLink({lead:draft.lead_id,returnTo})}>查看待办</Link>}</Space>
       <Collapse size="small" activeKey={section} onChange={keys => setSection(typeof keys === "string" ? [keys] : keys)} items={[
         {key:"options",label:`更多选项 · ${draft.execution_mode === "gmail" ? "Gmail 接口" : draft.execution_mode === "social" ? "Meta API（已停用）" : draft.execution_mode === "mobile" ? mail ? "手机 Gmail" : "手机执行" : "人工联系"}`,children:<Space wrap>
           {!platform && <Select aria-label="执行方式" value={draft.execution_mode} options={modes} disabled={busy || readOnly} style={{width:200}} onChange={execution_mode => act(() => patch({execution_mode}))} />}
@@ -238,7 +240,14 @@ export default function MessageComposer({ draft, assignees, returnTo, sender, op
     {draft.execution_mode === "mobile" && action === "public_comment" && <Alert showIcon type="warning" message="本次将发布公开作品留言" description="内容会对外显示；请核对正文。不会将私信失败自动改为留言。" />}
     <Modal title={calling ? "确认拨打准备" : preview?.payload.mode === "mobile" ? mail ? "确认手机 Gmail 邮件" : "确认手机触达" : preview?.payload.mode === "manual" ? "确认联系内容" : "确认发送"} open={!!preview} width={720} onCancel={() => { if(!busy) setPreview(undefined); }} styles={{body:{maxHeight:"65vh",overflowY:"auto"}}} footer={<Button type="primary" disabled={!confirmed || busy} loading={busy} onClick={() => act(async () => { const r=await api<{task_id:string;status:string;message:string}>(`/api/communication/drafts/${draft.id}/confirm`,json({preview_hash:preview!.preview_hash,confirmed:true,...(preview!.payload.mobile_context ? {device_id:preview!.payload.mobile_context.device_id,action:preview!.payload.mobile_context.payload.action} : {})})); setResult(r); setPreview(undefined); await onResultChange?.(r); if(r.status === "manual") setManual(await api(`/api/communication/tasks/${r.task_id}/manual-open`,{method:"POST"})); })}>{calling ? "确认并准备拨打" : preview?.payload.mode === "mobile" ? mail ? "确认并交给手机 Gmail" : "确认并交给手机" : preview?.payload.mode === "manual" ? "确认并准备联系" : "确认发送"}</Button>}>
       {error && <Alert type="error" showIcon message={error} style={{marginBottom:12}} />}
-      {preview && <>{preview.payload.mobile_context?.payload.action === "send_email" && <Alert type="info" showIcon message="本人的手机 Gmail 将执行发送。请在已发送和发件箱核对结果，回复请在客户沟通中记录。" style={{marginBottom:12}} />}{preview.payload.mobile_context?.payload.action === "public_comment" && <Alert type="warning" showIcon message="本次发布公开作品留言，内容会对外显示" style={{marginBottom:12}} />}{calling ? <Typography.Paragraph>确认后可手动打开拨号器，系统不会自动拨打。</Typography.Paragraph> : <Typography.Paragraph>发件账号：{preview.payload.mobile_context?.payload.sender || preview.payload.from || "人工联系"}</Typography.Paragraph>}{preview.payload.mobile_context && <Typography.Paragraph>执行手机：{preview.payload.mobile_context.device_label} · {MOBILE_ACTIONS[platform || ""]?.find(a => a.value === preview.payload.mobile_context?.payload.action)?.label}</Typography.Paragraph>}<Typography.Paragraph strong>{calling ? "拨打号码" : "收件人"}：{preview.payload.to}</Typography.Paragraph>{preview.payload.subject && <Typography.Paragraph strong>主题：{preview.payload.subject}</Typography.Paragraph>}<Typography.Paragraph style={{whiteSpace:"pre-wrap"}}>{preview.payload.body}</Typography.Paragraph><Checkbox checked={confirmed} onChange={e => setConfirmed(e.target.checked)}>{calling ? "我已核对电话号码和拨打话术" : <>我已核对收件人和完整内容，确认{preview.payload.mode === "manual" ? "用于本次联系" : "发送"}</>}</Checkbox></>}
+      {preview && <>
+        {previewAction?.action === "send_email" && <Typography.Paragraph type="secondary">
+          {previewAction.sender_mode === "current_app" && !previewAction.binding_revision
+            ? "请确认 Gmail 已切到本人的工作邮箱。首次执行时会自动核对并记住发件地址。"
+            : "手机会核对发件地址，账号不一致时停止本次发送。"}
+          请在 Gmail 已发送和发件箱核对结果。
+        </Typography.Paragraph>}
+        {previewAction?.action === "public_comment" && <Alert type="warning" showIcon message="本次发布公开作品留言，内容会对外显示" style={{marginBottom:12}} />}{calling ? <Typography.Paragraph>确认后可手动打开拨号器，系统不会自动拨打。</Typography.Paragraph> : <Typography.Paragraph>发件账号：{preview.payload.mobile_context?.payload.sender || preview.payload.from || "人工联系"}</Typography.Paragraph>}{preview.payload.mobile_context && <Typography.Paragraph>执行手机：{preview.payload.mobile_context.device_label} · {MOBILE_ACTIONS[platform || ""]?.find(a => a.value === preview.payload.mobile_context?.payload.action)?.label}</Typography.Paragraph>}<Typography.Paragraph strong>{calling ? "拨打号码" : "收件人"}：{preview.payload.to}</Typography.Paragraph>{preview.payload.subject && <Typography.Paragraph strong>主题：{preview.payload.subject}</Typography.Paragraph>}<Typography.Paragraph style={{whiteSpace:"pre-wrap"}}>{preview.payload.body}</Typography.Paragraph><Checkbox checked={confirmed} onChange={e => setConfirmed(e.target.checked)}>{calling ? "我已核对电话号码和拨打话术" : <>我已核对收件人和完整内容，确认{preview.payload.mode === "manual" ? "用于本次联系" : "发送"}</>}</Checkbox></>}
     </Modal>
   </Card>;
 }

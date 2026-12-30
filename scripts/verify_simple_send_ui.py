@@ -27,6 +27,8 @@ async def main():
     f.selected_content = "message1"
     original = f.draft
     mobile = False
+    protocol = 4
+    mailbox = {"address": "alice@example.org", "revision": "r1"}
     f.draft = lambda: {**original(), "execution_mode": "mobile" if mobile else "gmail"}
     actions = []
     issues = []
@@ -40,28 +42,52 @@ async def main():
             value = (
                 [
                     {
+                        "id": "mine",
+                        "status": "ready",
+                        "label": "My phone",
+                        "online": True,
+                        "capabilities": {
+                            "protocol": protocol,
+                            "installed": ["gmail"],
+                            "accessibility": True,
+                        },
+                        "gmail": mailbox,
+                    },
+                ]
+                if mobile
+                else []
+            )
+            if mobile and (protocol == 5 or mailbox):
+                value.insert(
+                    0,
+                    {
                         "id": "other",
                         "status": "ready",
                         "label": "Other",
                         "online": True,
                         "capabilities": {"protocol": 3, "installed": ["whatsapp"]},
                     },
-                    {
-                        "id": "mine",
-                        "status": "ready",
-                        "label": "My phone",
-                        "online": True,
-                        "capabilities": {
-                            "protocol": 4,
-                            "installed": ["gmail"],
-                            "accessibility": True,
-                        },
-                        "gmail": {"address": "alice@example.org", "revision": "r1"},
-                    },
-                ]
-                if mobile
-                else []
-            )
+                )
+        elif path == "/api/communication/prepare":
+            assert body["execution_mode"] == "mobile" and body["channel"] == "email"
+            actions.append("prepare-mobile")
+            await f.handle(route)
+            return
+        elif path == "/api/mobile/tasks/task1":
+            assert mobile
+            value = {
+                "id": "job",
+                "status": "unknown",
+                "verified_sender": "verified@example.org",
+                "snapshot": {
+                    "channel": "gmail",
+                    "sender": "Gmail 当前登录账号",
+                    "action": "send_email",
+                    "target": "hello@cafe.example",
+                    "subject": f.piece["subject"],
+                    "body": f.piece["body_text"],
+                },
+            }
         elif path.endswith("/auto-admission"):
             actions.append("research")
             issues = []
@@ -88,17 +114,21 @@ async def main():
             }
             if mobile:
                 assert body == {"device_id": "mine", "action": "send_email"}
+                sender = mailbox["address"] if mailbox else "Gmail 当前登录账号"
                 value["payload"].update(
                     mode="mobile",
                     mobile_context={
                         "device_id": "mine",
                         "device_label": "My phone",
                         "payload": {
-                            "sender": "alice@example.org",
+                            "sender": sender,
+                            **({"binding_revision": mailbox["revision"]} if mailbox else {}),
+                            **({"sender_mode": "current_app"} if protocol >= 5 else {}),
                             "action": "send_email",
                         },
                     },
                 )
+                value["payload"]["from"] = sender
             actions.append("preview")
         elif path.endswith("/draft1/confirm"):
             assert body["confirmed"] and body["preview_hash"] == "a" * 64
@@ -207,19 +237,43 @@ async def main():
         submit = mail.get_by_role("button", name="确认并交给手机 Gmail", exact=True)
         await expect(submit).to_be_disabled()
         await expect(mail).to_be_visible()
+        await mail.get_by_role("button", name="Close").click()
+        await expect(page.get_by_role("radio", name="Gmail 接口")).to_be_disabled()
+        mailbox = None
+        await page.reload()
+        await expect(page.get_by_text("请升级手机助手以使用 Gmail 当前登录账号", exact=False)).to_be_visible()
+        await expect(page.get_by_role("button", name="预览手机 Gmail", exact=True)).to_be_disabled()
+        assert actions == ["preview"]
+        protocol = 5
+        f.created_draft = False
+        await page.reload()
+        await page.locator("#customer-contacts").get_by_role("button", name="准备触达", exact=True).click()
+        await expect(page.get_by_text("使用 Gmail 当前登录账号，发送前自动核对发件地址。", exact=True)).to_be_visible()
+        await expect(page.get_by_text("Gmail 发件邮箱", exact=False)).to_have_count(0)
+        await page.get_by_role("button", name="预览手机 Gmail", exact=True).click()
+        await expect(mail).to_contain_text("发件账号：Gmail 当前登录账号")
+        await expect(mail).to_contain_text("首次执行时会自动核对并记住发件地址")
+        await expect(mail).to_contain_text("hello@cafe.example")
+        await expect(mail).to_contain_text("New menu enquiry")
+        await expect(mail).not_to_contain_text("alice@example.org")
+        await expect(submit).to_be_disabled()
         await page.wait_for_timeout(450)
         await page.screenshot(path="data/devchecks/mobile-gmail-preview.png")
-        assert "confirm" not in actions
+        assert actions == ["preview", "prepare-mobile", "preview"]
         await mail.get_by_role("checkbox").check()
         await submit.click()
         await expect(
             page.get_by_text("已交给本人手机 Gmail", exact=True)
         ).to_be_visible()
         assert actions.count("confirm") == 1
+        await page.get_by_role("button", name="手机执行／查看结果", exact=True).click()
+        await expect(page.get_by_text("发件人：verified@example.org", exact=True)).to_be_visible()
+        await expect(page.get_by_text("请核对本人 Gmail 已发送和发件箱", exact=False)).to_be_visible()
         assert not errors, errors
         await browser.close()
     print(
-        "PASS: autosave, one primary action, one blocker action, preview cancel, explicit final confirmation; mocked only"
+        "PASS: autosave, explicit legacy API, protocol 4 compatibility, current Gmail account, "
+        "explicit preview confirmation and verified sender; mocked only"
     )
 
 

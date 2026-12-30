@@ -1,6 +1,6 @@
 "use client";
 import { afterCommit } from "@/lib/after-commit";
-import { phoneStatusLabel } from "@/lib/mobile-channels";
+import { phoneAccounts, phoneStatusLabel } from "@/lib/mobile-channels";
 import { Alert, Button, Card, Drawer, Empty, Image, Input, Modal, Popconfirm, QRCode, Select, Space, Table, Tag, Typography } from "antd";
 import { useCallback, useEffect, useState } from "react";
 import { api, json } from "@/lib/api";
@@ -10,7 +10,7 @@ import { useOperator } from "@/lib/auth";
 
 type Hold = { id: string; task_id: string; status: "claimed" | "sending" | "unknown"; wait_seconds: number; channel?: string; lead_name?: string };
 type Device = { gmail?: {address:string; revision:string} | null; reviews?: Hold[]; hold?: Hold | null; id: string; label: string; account: string | null; status: string; online?: boolean; last_seen_at: string | null; capabilities?: { protocol?: number; accounts?: Record<string, string>; installed?: string[]; unlocked?: boolean | null } };
-type Job = { hold?: Hold | null; engine?: string; agent_history?: {step:number;action:string;detail:string;model?:string}[]; alternate_contact?: {channel:string;label:string;source:string;target?:string | null}; reason_code?: string; screenshot_url?: string | null; navigation_history?: string[]; id: string; status: string; error: string | null; finished_at: string | null; snapshot: { subject?: string; channel?: string; action?: string; target: string; sender: string; body: string; lead_name: string } };
+type Job = { verified_sender?: string | null; hold?: Hold | null; engine?: string; agent_history?: {step:number;action:string;detail:string;model?:string}[]; alternate_contact?: {channel:string;label:string;source:string;target?:string | null}; reason_code?: string; screenshot_url?: string | null; navigation_history?: string[]; id: string; status: string; error: string | null; finished_at: string | null; snapshot: { subject?: string; channel?: string; action?: string; target: string; sender: string; body: string; lead_name: string } };
 import { canTakeOver, resultHelp } from "@/lib/mobile-channels";
 const labels: Record<string, string> = { paired: "待运行检查", ready: "已就绪", revoked: "已解除", queued: "等待手机领取", claimed: "手机正在准备", sending: "发送中", sent: "已发送", unknown: "结果待核对", failed: "执行失败", cancelled: "已取消", needs_action: "需要手机处理", unavailable: "已完成 · 不可联系", request_submitted: "请求已提交，等待接受" };
 
@@ -55,7 +55,7 @@ export default function MobileDevices() {
           </div>
         </>} />;
     })}
-    <Typography.Paragraph type="secondary">准备社媒消息时，可选择手机触达或人工触达。人工触达时，复制消息并在对应平台发送，再回到客户沟通记录结果。</Typography.Paragraph>
+    <Typography.Paragraph type="secondary">在本人手机上登录 Gmail、WhatsApp 等对应应用。网页预览并确认后，手机助手会打开相应应用执行。选择人工触达时，请自行发送并记录结果。</Typography.Paragraph>
     {writable && <Button type="primary" loading={busy.pair} onClick={() => action("pair", async () => setPairing(await api("/api/mobile/pairing", json({}))))}>绑定新手机</Button>}
     {pairing && <Card size="small" style={{ marginTop: 12 }} title="用 Beacon 手机助手扫码配对">
       <Space align="start" wrap size="large">
@@ -76,8 +76,8 @@ export default function MobileDevices() {
     </Card>}
     <Table rowKey="id" dataSource={devices} pagination={false} style={{ marginTop: 16 }} locale={{ emptyText: <Empty description="尚未绑定手机" /> }} columns={[
       { title: "手机", dataIndex: "label" }, { title: "本方渠道账号", render: (_, d) => <Space direction="vertical">
-        {d.status !== "revoked" && <span style={{overflowWrap:"anywhere"}}>Gmail · {d.gmail?.address || ((d.capabilities?.protocol || 1) < 4 ? "需升级手机助手" : d.capabilities?.installed?.includes("gmail") ? "在手机设备页绑定邮箱" : "未安装")}</span>}
-        {Object.entries(d.capabilities?.accounts || (d.account ? { whatsapp: d.account } : {})).map(([p, v]) => <span key={p} style={{ overflowWrap: "anywhere" }}>{MOBILE_LABELS[p] || p} · {v}</span>)}</Space> },
+        {phoneAccounts(d).map(({platform, label, account}) =>
+          <span key={platform} style={{ overflowWrap: "anywhere" }}>{label} · {account}</span>)}</Space> },
       { title: "状态", render: (_, d) => <Space direction="vertical"><Tag>{d.hold ? labels[d.hold.status] : phoneStatusLabel(d)}</Tag><small>{d.last_seen_at ? `最近连接 ${new Date(d.last_seen_at).toLocaleString("zh-CN")}` : "尚未连接"}</small></Space> },
       { title: "操作", render: (_, d) => writable && <Space wrap>{d.status !== "revoked" && <Button danger loading={busy[d.id]} onClick={() => action(d.id, async () => { await api(`/api/mobile/devices/${d.id}/revoke`, json({})); await refresh(); })}>解除绑定</Button>}<Popconfirm title="从列表删除这台手机？" description="同时解除绑定，历史任务和发送记录会保留。未开始的任务取消，已开始的需核对结果。" okText="删除设备" cancelText="取消" onConfirm={() => action(`delete:${d.id}`, async () => { await api(`/api/mobile/devices/${d.id}`, {method:"DELETE"}); await refresh(); })}><Button danger loading={busy[`delete:${d.id}`]}>删除</Button></Popconfirm></Space> },
     ]} />
@@ -125,7 +125,7 @@ export function MobileTask({ taskId, onChanged, platform = "whatsapp", fromDevic
     </Modal>
     <Drawer title={`${MOBILE_LABELS[platform] || platform} 手机执行`} open={open} onClose={() => setOpen(false)} width={620}>
       {error && <Alert type="error" showIcon message={error} style={{ marginBottom: 16 }} />}
-      {job ? <><Tag color={job.status === "sent" ? "green" : review || job.status === "failed" ? "orange" : "blue"}>{review ? labels.unknown : labels[job.status] || job.status}</Tag><p>{job.error}</p>{job.engine === "ai-agent-v1" && <Tag color="blue">AI 执行</Tag>}{!!job.agent_history?.length && <details><summary>AI 执行过程 · {job.agent_history.length} 步</summary><ol>{job.agent_history.map(step => <li key={step.step}>{step.detail} <Typography.Text type="secondary">{step.model}</Typography.Text></li>)}</ol></details>}{job.alternate_contact && <Alert style={{marginTop:12}} type="info" showIcon message={`发现其他联系入口：${MOBILE_LABELS[job.alternate_contact.channel] || job.alternate_contact.channel}`} description={<span>本次未跨渠道发送。{writable && <Button size="small" onClick={() => { setAlternateValue(job.alternate_contact?.target || ""); setTransfer(true); }}>转用此渠道</Button>} <a href={job.alternate_contact.source} target="_blank" rel="noreferrer">打开来源页面</a>，可在客户资料中补充该联系方式后准备消息。</span>} />}{!!job.navigation_history?.length && <details><summary>查看执行步骤</summary><ol>{job.navigation_history.map((step, index) => <li key={index}>{step}</li>)}</ol></details>}{job.finished_at && <p>更新时间：{new Date(job.finished_at).toLocaleString("zh-CN")}</p>}<p>动作：{MOBILE_ACTIONS[job.snapshot.channel || platform]?.find(a => a.value === job.snapshot.action)?.label || "发送消息"}</p><p>客户：{job.snapshot.lead_name}</p>{job.snapshot.channel === "gmail" && <><p>发件人：{job.snapshot.sender}</p><p>主题：{job.snapshot.subject}</p></>}<p>收件人：{job.snapshot.target}</p><p style={{ whiteSpace: "pre-wrap" }}>{job.snapshot.body}</p>
+      {job ? <><Tag color={job.status === "sent" ? "green" : review || job.status === "failed" ? "orange" : "blue"}>{review ? labels.unknown : labels[job.status] || job.status}</Tag><p>{job.error}</p>{job.engine === "ai-agent-v1" && <Tag color="blue">AI 执行</Tag>}{!!job.agent_history?.length && <details><summary>AI 执行过程 · {job.agent_history.length} 步</summary><ol>{job.agent_history.map(step => <li key={step.step}>{step.detail} <Typography.Text type="secondary">{step.model}</Typography.Text></li>)}</ol></details>}{job.alternate_contact && <Alert style={{marginTop:12}} type="info" showIcon message={`发现其他联系入口：${MOBILE_LABELS[job.alternate_contact.channel] || job.alternate_contact.channel}`} description={<span>本次未跨渠道发送。{writable && <Button size="small" onClick={() => { setAlternateValue(job.alternate_contact?.target || ""); setTransfer(true); }}>转用此渠道</Button>} <a href={job.alternate_contact.source} target="_blank" rel="noreferrer">打开来源页面</a>，可在客户资料中补充该联系方式后准备消息。</span>} />}{!!job.navigation_history?.length && <details><summary>查看执行步骤</summary><ol>{job.navigation_history.map((step, index) => <li key={index}>{step}</li>)}</ol></details>}{job.finished_at && <p>更新时间：{new Date(job.finished_at).toLocaleString("zh-CN")}</p>}<p>动作：{MOBILE_ACTIONS[job.snapshot.channel || platform]?.find(a => a.value === job.snapshot.action)?.label || "发送消息"}</p><p>客户：{job.snapshot.lead_name}</p>{job.snapshot.channel === "gmail" && <><p>发件人：{job.verified_sender || job.snapshot.sender}</p><p>主题：{job.snapshot.subject}</p></>}<p>收件人：{job.snapshot.target}</p><p style={{ whiteSpace: "pre-wrap" }}>{job.snapshot.body}</p>
         {job.status === "queued" && <Alert type="info" showIcon message="已交给手机，等待自动执行。请在手机任务页开启“自动执行”并保持解锁；执行结果会自动回填。" />}
         {platform !== "gmail" && job.reason_code && resultHelp[job.reason_code] && <Alert style={{ marginBottom: 12 }} type={job.status === "unknown" ? "warning" : "info"} showIcon message={resultHelp[job.reason_code]} />}
         {platform !== "gmail" && job.finished_at && <details style={{ margin: "12px 0" }}><summary>查看执行截图{!job.screenshot_url && "（未获取）"}</summary>{job.screenshot_url ? <><p>任务结束时的手机页面，点击可放大。</p><Image src={job.screenshot_url} alt="手机执行结果截图" width={240} style={{ maxWidth: "100%" }} /></> : <p>本次未获取截图：可能是旧版记录、系统禁止截屏或已离开目标应用。文字结果仍保留。</p>}</details>}

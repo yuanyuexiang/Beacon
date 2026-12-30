@@ -233,3 +233,178 @@ def test_shared_queue_must_be_resolved_before_enabling_personal_mail(client, db,
     assert bind(client, h).status_code == 409
     assert not db.scalar(select(GmailBinding))
     assert "/send" not in calls
+
+
+CURRENT = {**HEARTBEAT, "protocol": 5, "app_version": "1.0.7"}
+DEVICE = "/api/mobile/device"
+
+
+def connect_current(client, headers):
+    response = client.post(DEVICE + "/heartbeat", headers=headers, json=CURRENT)
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+def current_job(client, db, monkeypatch, *, existing=False):
+    draft, calls = setup(client, db, monkeypatch, "mobile")
+    lead = db.scalar(select(Lead))
+    lead.assigned_to = "tester"
+    db.commit()
+    path = f"/api/communication/drafts/{draft['id']}"
+    h, device = phone(client)
+    if existing:
+        assert bind(client, h).status_code == 200
+    state = connect_current(client, h)
+    assert bool(state["gmail"]) == existing
+    choice = {"device_id": device, "action": "send_email"}
+    preview = client.post(path + "/preview", json=choice).json()
+    assert not preview["issues"], preview
+    assert preview["payload"]["from"] == (SENDER if existing else "Gmail 当前登录账号")
+    args = {**choice, "preview_hash": preview["preview_hash"], "confirmed": True}
+    response = client.post(path + "/confirm", json=args)
+    assert response.status_code == 200, response.text
+    assert client.post(path + "/confirm", json=args).json()["status"] == "existing"
+    job = client.post(DEVICE + "/claim", headers=h).json()["job"]
+    assert job and job["id"] == response.json()["job_id"]
+    p = job["snapshot"]
+    assert p["sender_mode"] == "current_app" and p["protocol"] == 5 and p["engine"] == "gmail-compose-v2"
+    assert ("binding_revision" in p) == existing
+    assert not calls and not db.scalar(select(EmailDelivery.id))
+    return h, DEVICE + "/jobs/" + job["id"], {"attempt": job["attempt"], "lease": job["lease"]}, job
+
+
+def verify(client, h, url, attempt, sender=SENDER):
+    return client.post(url + "/gmail-sender", headers=h, json={**attempt, "sender": sender})
+
+
+@pytest.mark.parametrize("existing", [False, True])
+def test_current_gmail_without_setup_checks_actual_sender_before_start(client, db, monkeypatch, existing):
+    h, url, attempt, job = current_job(client, db, monkeypatch, existing=existing)
+    assert client.post(url + "/start", headers=h, json=attempt).status_code == 409
+    assert bind(client, h, "fake@example.org").status_code == 409
+    assert verify(client, h, url, {**attempt, "attempt": 3}).status_code == 409
+    assert verify(client, h, url, attempt, "multi@example.org,other@example.org").status_code == 422
+    if not existing:
+        assert not db.scalar(select(GmailBinding))
+    for _ in range(2):
+        check = verify(client, h, url, attempt, SENDER.upper())
+        assert check.status_code == 200, check.text
+        assert check.json() == {"sender": SENDER}
+    assert connect_current(client, h)["gmail"]["address"] == SENDER
+    assert db.scalar(select(GmailBinding)).address == SENDER
+    assert client.post(url + "/start", headers=h, json=attempt).status_code == 200
+    assert client.post(url + "/start", headers=h, json=attempt).status_code == 409
+    assert verify(client, h, url, attempt).status_code == 409
+    assert client.post(url + "/result", headers=h, json={**attempt, "status": "sent"}).status_code == 422
+    assert client.post(url + "/result", headers=h, json={**attempt, "status": "unknown"}).status_code == 200
+    task = client.get("/api/mobile/tasks/" + job["task_id"]).json()
+    assert task["snapshot"] == job["snapshot"] and task["verified_sender"] == SENDER
+    conversation = client.get("/api/communication/conversations/" + job["snapshot"]["lead_id"]).json()
+    assert any(m.get("mobile_sender") == SENDER for c in conversation["items"] for m in c["messages"])
+    assert not db.scalar(select(EmailDelivery.id))
+
+
+def test_current_gmail_rejects_shared_address_without_exposing_owner(client, db, monkeypatch):
+    from tests.test_assignment import person
+    from tests.test_users import session
+
+    h, url, attempt, _ = current_job(client, db, monkeypatch)
+    other = session(person(db, "another-sales", "member"))
+    h2, _ = phone(other)
+    assert bind(other, h2).status_code == 200
+    assert verify(other, h2, url, attempt).status_code == 409
+    result = verify(client, h, url, attempt)
+    assert result.status_code == 409 and "another-sales" not in result.text
+    assert client.post(url + "/start", headers=h, json=attempt).status_code == 409
+    assert not db.get(GmailBinding, "tester")
+    assert not db.scalar(select(Execution)).started_at
+
+
+def test_current_gmail_switch_requires_new_confirmation_and_revision(client, db, monkeypatch):
+    h, url, attempt, _ = current_job(client, db, monkeypatch, existing=True)
+    assert verify(client, h, url, attempt, "other@example.org").status_code == 409
+    assert client.post(url + "/start", headers=h, json=attempt).status_code == 409
+    assert client.post(DEVICE + "/gmail", headers=h, json={"address": None}).status_code == 409
+    state = connect_current(client, h)
+    reset = {"address": None, "expected_revision": state["gmail"]["revision"]}
+    assert client.post(DEVICE + "/gmail", headers=h, json=reset).status_code == 200
+    assert client.post(DEVICE + "/gmail", headers=h, json=reset).status_code == 409
+    assert not db.scalar(select(GmailBinding))
+    assert db.scalar(select(Execution)).status == "cancelled"
+    assert verify(client, h, url, attempt).status_code == 409
+    assert client.post(url + "/start", headers=h, json=attempt).status_code == 409
+
+
+def test_current_gmail_owner_changed_before_sender_check(client, db, monkeypatch):
+    h, url, attempt, _ = current_job(client, db, monkeypatch)
+    db.scalar(select(Lead)).assigned_to = None
+    db.commit()
+    assert verify(client, h, url, attempt).status_code == 409
+    assert not db.scalar(select(GmailBinding))
+
+
+def test_existing_v4_mail_keeps_confirmed_address_after_upgrade(client, db, monkeypatch):
+    path, h, choice, calls = ready(client, db, monkeypatch)
+    queue(client, path, choice)
+    connect_current(client, h)
+    job = client.post(DEVICE + "/claim", headers=h).json()["job"]
+    assert job["snapshot"]["protocol"] == 4 and job["snapshot"]["sender"] == SENDER
+    url = DEVICE + "/jobs/" + job["id"]
+    attempt = {"attempt": job["attempt"], "lease": job["lease"]}
+    assert verify(client, h, url, attempt).status_code == 409
+    assert client.post(url + "/start", headers=h, json=attempt).status_code == 200
+    assert not calls
+
+
+def test_current_gmail_expired_attempt_cannot_claim_address(client, db, monkeypatch):
+    h, url, attempt, _ = current_job(client, db, monkeypatch)
+    db.scalar(select(Execution)).lease_until = datetime.now(UTC) - timedelta(seconds=1)
+    db.commit()
+    assert verify(client, h, url, attempt).status_code == 409
+    assert not db.scalar(select(GmailBinding))
+
+
+def test_current_gmail_blank_preview_locks_the_verified_sender_for_start(client, db, monkeypatch):
+    import uuid
+
+    h, url, attempt, _ = current_job(client, db, monkeypatch)
+    assert verify(client, h, url, attempt).status_code == 200
+    b = db.scalar(select(GmailBinding))
+    b.revision = uuid.uuid4()
+    db.commit()
+    assert client.post(url + "/start", headers=h, json=attempt).status_code == 409
+    assert not db.scalar(select(Execution)).started_at
+
+
+def test_current_gmail_reuses_old_identity_only_after_previous_device_revoked(client, db, monkeypatch):
+    path, old, _, calls = ready(client, db, monkeypatch)
+    h, device = phone(client)
+    assert not connect_current(client, h)["gmail"]
+    choice = {"device_id": device, "action": "send_email"}
+    assert client.post(path + "/preview", json=choice).json()["issues"]
+    assert client.post(DEVICE + "/unbind", headers=old, json={}).status_code == 200
+    assert connect_current(client, h)["gmail"]["address"] == SENDER
+    queue(client, path, choice)
+    job = client.post(DEVICE + "/claim", headers=h).json()["job"]
+    url = DEVICE + "/jobs/" + job["id"]
+    attempt = {"attempt": job["attempt"], "lease": job["lease"]}
+    assert verify(client, h, url, attempt, "unrelated@example.org").status_code == 409
+    assert verify(client, h, url, attempt).status_code == 200
+    assert str(db.scalar(select(GmailBinding)).device_id) == device
+    assert client.post(url + "/start", headers=h, json=attempt).status_code == 200
+    assert not calls
+
+
+def test_current_gmail_queue_keeps_other_previews_but_not_changed_content(client, db, monkeypatch):
+    from app.modules.mobile import mail
+
+    h, url, attempt, job = current_job(client, db, monkeypatch)
+    frozen = job["snapshot"]
+    assert verify(client, h, url, attempt).status_code == 200
+    live = {**frozen, "sender": SENDER, "binding_revision": str(db.scalar(select(GmailBinding)).revision)}
+    assert mail.matches(frozen, live)
+    for key in ["target", "body", "subject", "owner", "task_owner", "content_hash", "action", "lead_id"]:
+        assert not mail.matches(frozen, {**live, key: "changed"})
+    assert not mail.matches(live, {**live, "sender": "another@example.org"})
+    assert not mail.matches(live, {**live, "binding_revision": "changed"})
+    assert not mail.matches(live, frozen)

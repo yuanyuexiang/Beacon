@@ -84,7 +84,7 @@ export default function PrepareOutreach({ open, leadIds, batchKey, returnTo, onC
     return () => { active = false; };
   }), [open, initialChannel, savedDrafts, embedded, initialContactId, leadKey, purpose, identity, dataRevision, selectionRequest]);
 
-  const selectedMode = channel === "email" && mode === "gmail" ? defaultExecutionMode(channel,personal) : mode;
+  const selectedMode = channel === "email" && mode === "gmail" && personal ? "mobile" : mode;
   const check = async () => { rowsEpoch.current++; setBusy(true); setError(undefined); const collected: Prepared[] = []; try { for (let offset = 0; offset < leadIds.length; offset += 25) { const next = await api<{ items: Prepared[] }>("/api/communication/prepare", json({ lead_ids: leadIds.slice(offset, offset + 25), channel, execution_mode: selectedMode, batch_key: batchKey, assigned_to: assigned, purpose })); collected.push(...next.items); setRows([...collected]); setNote(leadIds.length > 1 ? `已准备 ${collected.length}/${leadIds.length} 家` : undefined); } onChanged?.(); } catch (e) { setError((e as Error).message); } finally { setBusy(false); } };
   const body = <>
     {embedded && context && !rows.length && <Typography.Paragraph type="secondary">请从左侧选择一个联系方式，开始准备消息。渠道会自动确定，无需重复选择。</Typography.Paragraph>}

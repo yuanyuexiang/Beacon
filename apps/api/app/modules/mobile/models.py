@@ -87,7 +87,7 @@ Index("ix_mobile_execution_device_id_status_created_at", Execution.device_id, Ex
 
 
 class GmailBinding(Base):
-    """Explicit, device-verified sender. A heartbeat must never be able to change this."""
+    """Last verified Gmail sender, including legacy bindings. Never changed via heartbeat."""
 
     __tablename__ = "mobile_gmail_binding"
     owner: Mapped[str] = mapped_column(

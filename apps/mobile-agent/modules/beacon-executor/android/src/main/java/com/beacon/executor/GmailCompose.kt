@@ -14,10 +14,6 @@ internal class GmailCompose(private val root: Node) {
       context.startActivity(Intent(Intent.ACTION_SENDTO, Uri.parse("mailto:"))
         .setPackage(PACKAGE).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
     }
-    fun version(context: Context): String {
-      val version = context.packageManager.getPackageInfo(PACKAGE, 0).longVersionCode
-      return "${android.os.Build.VERSION.SDK_INT}/$version"
-    }
     private fun Node.value() = if (isShowingHintText) "" else text?.toString().orEmpty()
     private fun Node.children() = (0 until childCount).map { getChild(it) ?: error("无法核对 Gmail 控件") }
     private fun Node.write(value: String) {
@@ -104,9 +100,7 @@ internal class GmailCompose(private val root: Node) {
   }
 
   fun fillTo(message: GmailMessage) {
-    val draft = read()
-    // When unfocused, the Gmail WebView exposes the placeholder as text.
-    check(draft.blank || draft.body in setOf("写邮件", "Compose email") && draft.copy(body = "").blank) {
+    check(read().emptyForEntry) {
       "请核对已有草稿、附件或自动签名，不会覆盖原邮件"
     }
     val input = recipients("to").first ?: error("收件人输入栏已改变")

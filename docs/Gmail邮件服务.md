@@ -1,5 +1,7 @@
 # Gmail 邮件服务（D47）
 
+本文说明公共 Gmail 接口。使用[手机 Gmail](操作手册.md#手机-gmail-发信)可直接使用手机上已登录的工作账号，无需配置此服务。
+
 客户自行开通 Google 项目、Gmail 授权及 Places Key，请使用 [客户 Google 服务开通指南](客户Google服务开通指南.md)。
 
 ## 本地首次配置

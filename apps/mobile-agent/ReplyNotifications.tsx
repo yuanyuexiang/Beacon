@@ -2,7 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { AppState, Pressable, StyleSheet, Text, View } from 'react-native';
 import Executor from './modules/beacon-executor';
 import { RestrictedHelp } from './PermissionGuide';
-import { CHANNELS } from './lib/channels';
+import { SOCIAL_CHANNELS, isSocialChannel } from './lib/channels';
 
 export default function ReplyNotifications() {
   const [status, setStatus] = useState<ReturnType<typeof Executor.notificationStatus>>(() => Executor.notificationStatus());
@@ -20,7 +20,7 @@ export default function ReplyNotifications() {
     try { Executor.notificationSettings(); }
     catch { setSettingsFailed(true); }
   }
-  const channels: string[] = status ? JSON.parse(status.channels) : [];
+  const channels: string[] = status ? JSON.parse(status.channels).filter(isSocialChannel) : [];
   function toggle(channel: string) {
     try { Executor.notificationChannels(JSON.stringify(channels.includes(channel) ? channels.filter(c => c !== channel) : [...channels, channel])); refresh(); }
     catch (e) { setError(String(e)); }
@@ -33,8 +33,9 @@ export default function ReplyNotifications() {
     <Text>系统权限：{status?.granted ? '已开启' : '未开启'} · 监听服务：{status?.connected ? '已连接' : '等待系统连接'} · 待上传：{status?.pending || 0}</Text>
     <Text>最近捕获：{status?.captured ? new Date(status.captured).toLocaleString() + ' · ' + status.captureSource : '尚未捕获新回复'} · 最近同步：{status?.synced ? new Date(status.synced).toLocaleString() : '尚未同步'}</Text>
     <Text>{status?.pageStatus}</Text>
-    <View style={styles.channels}>{CHANNELS.map(c => <Pressable accessibilityRole="checkbox" accessibilityState={{ checked: channels.includes(c.id) }} key={c.id} style={[styles.choice, channels.includes(c.id) && styles.selected]} onPress={() => toggle(c.id)}><Text>{channels.includes(c.id) ? '✓ ' : '○ '}{c.label}</Text></Pressable>)}</View>
-    {!channels.length && <Text>监听已关闭。先选择本次要测试的 Facebook 即可。</Text>}
+    <View style={styles.channels}>{SOCIAL_CHANNELS.map(c => <Pressable accessibilityRole="checkbox" accessibilityState={{ checked: channels.includes(c.id) }} key={c.id} style={[styles.choice, channels.includes(c.id) && styles.selected]} onPress={() => toggle(c.id)}><Text>{channels.includes(c.id) ? '✓ ' : '○ '}{c.label}</Text></Pressable>)}</View>
+    {!channels.length && <Text>监听已关闭。请按需选择渠道。</Text>}
+    <Text style={styles.small}>邮件回复请在 Gmail 中查看，手机助手不读取邮件通知。</Text>
     <Pressable accessibilityRole="button" style={styles.button} onPress={showNotifications}>
       <Text style={styles.white}>{status?.granted ? '管理通知使用权' : '打开通知使用权设置'}</Text>
     </Pressable>

@@ -19,25 +19,56 @@ export function pairingAddress(current: string, saved: string | null, origin: st
   return local ? saved || configured || '' : origin;
 }
 export type ExecutionPhone = { gmail?: {address: string; revision: string} | null; id: string; label: string; status: string; online?: boolean; capabilities?: { protocol?: number; installed?: string[]; accounts?: Record<string,string>; accessibility?: boolean; unlocked?: boolean | null } };
+function needsGmailUpgrade(phone: ExecutionPhone): boolean {
+  const protocol = phone.capabilities?.protocol ?? 1;
+  // 旧协议只能继续用已经核对过发件人的设备。
+  return protocol < 4 || (protocol === 4 && !phone.gmail?.address);
+}
+
+export function phoneAccounts(phone: ExecutionPhone & { account?: string | null }) {
+  if (phone.status === 'revoked') return [];
+  const installed = phone.capabilities?.installed || [];
+  const names: Record<string,string | null | undefined> = { whatsapp: phone.account, ...phone.capabilities?.accounts };
+  return Object.entries(MOBILE_LABELS).flatMap(([platform, label]) => {
+    // Gmail 地址只取自服务端的执行核对记录，不接受心跳上报的账号昵称。
+    const name = platform === 'gmail' ? phone.gmail?.address : names[platform];
+    if (!name && !installed.includes(platform)) return [];
+    const account = platform === 'gmail' && needsGmailUpgrade(phone)
+      ? '请升级手机助手'
+      : name || '使用 App 当前账号';
+    return [{ platform, label, account }];
+  });
+}
+
 export function phoneUnavailableReason(phone: ExecutionPhone, platform?: string): string | undefined {
   if (phone.status === 'revoked') return '已解除绑定';
-  if (platform === 'gmail' && (phone.capabilities?.protocol || 1) < 4) return '请升级手机助手以使用 Gmail';
+  if (platform === 'gmail' && needsGmailUpgrade(phone)) return '请升级手机助手以使用 Gmail 当前登录账号';
   if (!phone.online) return '离线，请打开手机助手连接平台';
   if ((phone.capabilities?.protocol || 1) < 2 && platform !== 'whatsapp') return '请更新手机助手';
   if ((phone.capabilities?.protocol || 1) >= 2 && (!platform || !phone.capabilities?.installed?.includes(platform))) return `未安装 ${MOBILE_LABELS[platform || ''] || '对应应用'}`;
   if (phone.capabilities?.accessibility === false) return '请开启 Beacon 无障碍服务';
-  if (platform === 'gmail' && !phone.gmail) return '请在手机助手「设备 → Gmail 发件邮箱」检查并绑定本人工作邮箱';
   if (phone.status !== 'ready') return '在线，待开启执行：请在手机任务页点击“连接并检查任务”';
   return undefined;
 }
+
+export function executionPhoneId(phones: ExecutionPhone[], platform?: string, previous?: string): string | undefined {
+  const visible = phones.filter(phone => phone.status !== 'revoked');
+  const checked = platform === 'gmail' ? visible.filter(phone => phone.gmail?.address) : [];
+  const eligible = checked.length ? checked : visible;
+  if (previous && eligible.some(phone => phone.id === previous)) return previous;
+  const ready = eligible.filter(phone => !phoneUnavailableReason(phone, platform));
+  if (ready.length === 1) return ready[0].id;
+  return eligible.length === 1 ? eligible[0].id : undefined;
+}
+
 export function mobilePlatform(channel: string, contact?: string | null): string | undefined {
   if (channel === 'email') return 'gmail';
   if (channel !== 'other_social') return MOBILE_ACTIONS[channel] ? channel : undefined;
   try { const host = new URL(contact || '').hostname.toLowerCase().replace(/^(www|m)\./, ''); return host === 'youtube.com' ? 'youtube' : ['x.com', 'twitter.com'].includes(host) ? 'x' : undefined; } catch { return undefined; }
 }
 
-export function defaultExecutionMode(channel: string, personalGmail = false): string {
-  return channel === 'email' ? personalGmail ? 'mobile' : 'gmail' : MOBILE_ACTIONS[channel] || channel === 'other_social' ? 'mobile' : 'manual';
+export function defaultExecutionMode(channel: string): string {
+  return channel === 'email' || MOBILE_ACTIONS[channel] || channel === 'other_social' ? 'mobile' : 'manual';
 }
 
 export function pairingServer(value: string): string {

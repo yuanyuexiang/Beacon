@@ -205,19 +205,22 @@ class PhoneService : AccessibilityService() {
     throw NeedsPhoneAction("无法识别 Gmail 发件地址，请检查登录和无障碍权限")
   }
 
-  private fun fillMail(window: Int, message: GmailMessage) {
+  private fun fillMail(window: Int, message: GmailMessage, confirmSender: (GmailFields) -> Unit) {
     fun current() = mailWindow(window).also {
-      check(it.from.equals(message.sender, true)) { "Gmail 当前发件邮箱与绑定不符，请切换账号" }
+      check(it.from.equals(message.sender, true)) { "Gmail 写信期间发件账号发生变化，请核对本人账号" }
     }
     // Gmail changes the hierarchy as focus moves. Wait for each observed state,
     // never repeat a write, suggestion selection or send action.
-    fun step(delay: Long = 350, act: (GmailCompose) -> Unit) {
+    fun <T> step(delay: Long = 350, act: (GmailCompose) -> T): T {
       Thread.sleep(delay)
-      ui { act(current()) }
+      return ui { act(current()) }
     }
     step { it.focusBody() }
     step { it.checkEmptyBody(); it.expand() }
     step { it.focusTo() }
+    // Confirm off the UI thread. The next step re-reads the window, From and
+    // blank draft after the network round trip, before writing the recipient.
+    confirmSender(step { it.read() })
     step { it.fillTo(message) }
     step(750) { it.confirmTo(message) }
     step { it.focusSubject(message) }
@@ -229,42 +232,23 @@ class PhoneService : AccessibilityService() {
     ui { current().verifiedButton(message) }
   }
 
-  // A rehearsal has no lease, no start request and no path to a send action.
-  fun inspectGmail(rehearse: String): String {
-    synchronized(this) {
-      check(!autoEnabled && !running && Journal(this).use { it.unfinished().isEmpty() }) { "请先暂停工作并完成当前任务" }
-      running = true
-      stopRequested = false
-    }
-    try {
-      val page = newMail()
-      if (rehearse.isNotEmpty()) {
-        fillMail(page.window, GmailMessage(rehearse, "beacon-check@example.invalid", "Beacon Gmail 检查", "Test & verify\n仅供本机核对"))
-        getSharedPreferences("gmail-check", MODE_PRIVATE).edit().putString("version", GmailCompose.version(this)).apply()
-      }
-      return page.from
-    } finally {
-      running = false
-      ui {
-        packageManager.getLaunchIntentForPackage(packageName)?.let {
-          startActivity(it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP))
-        }
-      }
-    }
-  }
-
   private fun executeMail(j: JSONObject, snapshot: JSONObject) {
-    check(snapshot.getString("engine") == "gmail-compose-v1" && snapshot.getString("action") == "send_email" &&
-      snapshot.getInt("protocol") == 4) { "手机邮件协议不匹配" }
-    val message = GmailMessage(snapshot.getString("sender"), snapshot.getString("target"),
-      snapshot.getString("subject"), snapshot.getString("body"))
-    check(getSharedPreferences("gmail-check", MODE_PRIVATE).getString("version", null) == GmailCompose.version(this)) {
-      "请在设备页重新检查当前版本的 Gmail 并绑定"
-    }
+    val policy = GmailSenderPolicy(snapshot.getInt("protocol"), snapshot.getString("engine"),
+      snapshot.getString("action"), snapshot.optString("sender_mode"), snapshot.getString("sender"),
+      if (snapshot.isNull("binding_revision")) null else snapshot.getString("binding_revision"))
     progress(j, "opening")
-    val window = newMail().window
+    val page = newMail()
+    val window = page.window
+    val message = GmailMessage(page.from, snapshot.getString("target"),
+      snapshot.getString("subject"), snapshot.getString("body"))
     progress(j, "composing")
-    fillMail(window, message)
+    fillMail(window, message) { draft ->
+      policy.verify(draft) { from ->
+        request("/jobs/${j.getString("id")}/gmail-sender", attempt(j).put("sender", from)).optString("sender")
+      }
+      j.put("verified_sender", draft.sender)
+      Journal(this).use { it.save(j) }
+    }
     check(!stopRequested) { "工作已暂停" }
     j.put("phase", "preflight"); Journal(this).use { it.save(j) }
     request("/jobs/${j.getString("id")}/start", attempt(j))
@@ -406,7 +390,8 @@ class PhoneService : AccessibilityService() {
             if (j.has("outcome")) throw e
             if (j.optString("phase") in setOf("preflight", "click_attempted"))
               throw SendUncertain("发件步骤中断，请核对 Gmail 已发送、发件箱和草稿，不会自动重发")
-            throw NeedsPhoneAction((e.message ?: "请检查 Gmail") + "。未点击发送，请核对残留草稿")
+            val advice = if (j.has("verified_sender")) "未点击发送，请核对草稿" else "尚未填写客户资料，未发送邮件"
+            throw NeedsPhoneAction((e.message ?: "请检查 Gmail") + "。$advice")
           }
           return@thread
         }

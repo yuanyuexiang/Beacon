@@ -77,6 +77,7 @@ export default function GmailSettings() {
   });
   const web = status?.client_type === "web";
   return <Card title="Gmail 邮箱连接" style={{ marginBottom: 16 }}>
+    <Typography.Paragraph type="secondary">此处只配置服务端 Gmail 接口。使用手机 Gmail 时，在本人手机上登录应用并开启手机助手即可，无需在这里授权。</Typography.Paragraph>
     {error && <Alert type="error" showIcon message={error} style={{ marginBottom: 12 }} />}
     {notice && status?.configured && <Alert type="success" showIcon message={notice} style={{ marginBottom: 12 }} />}
     {status && !status.configured && <Alert type="warning" message={status.message || "Gmail 服务暂不可达"} />}

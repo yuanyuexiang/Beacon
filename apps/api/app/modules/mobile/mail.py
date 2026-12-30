@@ -16,6 +16,8 @@ from app.modules.sales.models import Channel, ChannelEligibility, ManualTask
 
 MAIL_ACTION = "send_email"
 ENGINE = "gmail-compose-v1"
+CURRENT_ENGINE = "gmail-compose-v2"
+CURRENT_SENDER = "Gmail 当前登录账号"
 # Single, plain address only. No mailto parameters, display names or recipient lists.
 ADDR = re.compile(
     r"[a-zA-Z0-9_+.-]{1,64}@[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(?:\.[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)+"
@@ -40,19 +42,36 @@ def binding(db: Session, owner: str | None) -> GmailBinding | None:
     return db.get(GmailBinding, owner) if owner else None
 
 
-def public_binding(b: GmailBinding | None, d: Device) -> dict | None:
-    if not b or b.device_id != d.id or d.status == "revoked":
+def current_app(d: Device) -> bool:
+    return (d.capabilities or {}).get("protocol", 1) >= 5
+
+
+def _can_use(db: Session, b: GmailBinding, d: Device) -> bool:
+    if b.owner != d.owner or d.status == "revoked":
+        return False
+    # 换机后仍核对上次的地址。不能从另一台仍在使用的手机接管邮箱。
+    if b.device_id == d.id:
+        return True
+    return current_app(d) and db.scalar(select(Device.status).where(Device.id == b.device_id)) == "revoked"
+
+
+def public_binding(db: Session, b: GmailBinding | None, d: Device) -> dict | None:
+    if not b or not _can_use(db, b, d):
         return None
     return {"address": b.address, "revision": str(b.revision)}
 
 
-def bind(db: Session, d: Device, sender: str | None) -> dict:
-    # Called under the mobile advisory lock. Serialize with API confirmations as well.
+def lock_deliveries(db: Session) -> None:
+    # 与确认发送保持相同锁顺序：手机、公共邮箱、门店。
     from app.modules.gmail.service import LOCK_KEY
 
     db.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": LOCK_KEY})
+
+
+def bind(db: Session, d: Device, sender: str | None) -> dict:
+    """由调用方持有手机和发件锁，并与本次任务的发件核对记录一起提交。"""
     previous = binding(db, d.owner)
-    if sender is None and (not previous or previous.device_id != d.id):
+    if sender is None and (not previous or not _can_use(db, previous, d)):
         raise HTTPException(409, "请在原绑定手机解除邮箱")
     if sender is not None:
         sender = address(sender)
@@ -63,7 +82,7 @@ def bind(db: Session, d: Device, sender: str | None) -> dict:
         ):
             raise HTTPException(409, "请升级手机助手，确认已安装 Gmail 并开启无障碍服务")
         if db.scalar(select(GmailBinding.owner).where(GmailBinding.address == sender, GmailBinding.owner != d.owner)):
-            raise HTTPException(409, "此发件邮箱已有绑定，请先核对归属")
+            raise HTTPException(409, "此发件邮箱已由其他成员使用，请切换至本人的工作账号")
         if db.scalar(
             select(EmailDelivery.id)
             .join(ManualTask, ManualTask.id == EmailDelivery.task_id)
@@ -76,11 +95,11 @@ def bind(db: Session, d: Device, sender: str | None) -> dict:
             raise HTTPException(409, "请先处理公共邮箱待发或待核对的邮件，再启用个人邮箱")
     if previous:
         if sender == previous.address and previous.device_id == d.id:
-            return {"gmail": public_binding(previous, d)}
+            return {"gmail": public_binding(db, previous, d)}
         jobs = list(
             db.scalars(
                 select(Execution).where(
-                    Execution.device_id == previous.device_id,
+                    Execution.device_id.in_([previous.device_id, d.id] if sender is None else [previous.device_id]),
                     Execution.snapshot["channel"].astext == "gmail",
                     Execution.status.in_(("queued", "claimed", "sending", "unknown")),
                 )
@@ -97,8 +116,12 @@ def bind(db: Session, d: Device, sender: str | None) -> dict:
         db.delete(previous)
         updated = None
     else:
+        # 原手机已解绑，用户在新手机上预览的仍是同一个发件人。只迁移设备归属，
+        # 保留本次预览核对过的版本。清除、换号或旧版重新绑定仍生成新版本。
+        transfer = previous and current_app(d) and previous.address == sender and _can_use(db, previous, d)
+        revision = previous.revision if previous and transfer else uuid.uuid4()
         updated = previous or GmailBinding(owner=d.owner)
-        updated.device_id, updated.address, updated.revision = d.id, sender, uuid.uuid4()
+        updated.device_id, updated.address, updated.revision = d.id, sender, revision
         db.add(updated)
     audit.record(
         db,
@@ -109,9 +132,8 @@ def bind(db: Session, d: Device, sender: str | None) -> dict:
         before=old,
         after={"revision": str(updated.revision)} if updated else None,
     )
-    response = {"gmail": public_binding(updated, d)}
-    db.commit()
-    return response
+    db.flush()
+    return {"gmail": public_binding(db, updated, d)}
 
 
 def duplicate(db: Session, target: str, body: str, task_id: uuid.UUID | None = None) -> bool:
@@ -150,8 +172,13 @@ def payload(
     if not (lead.assigned_to == actor == device.owner == assigned_to):
         raise HTTPException(409, "仅门店负责人可用本人绑定的手机 Gmail 发信，请先核对分配")
     b = binding(db, actor)
-    if not b or b.device_id != device.id or device.capabilities.get("protocol", 1) < 4 or action != MAIL_ACTION:
-        raise HTTPException(409, "请在本人手机助手「设备 → Gmail 发件邮箱」核对并绑定邮箱")
+    use_current = current_app(device)
+    if action != MAIL_ACTION:
+        raise HTTPException(409, "请使用发送邮件动作")
+    if not use_current and (not b or device.capabilities.get("protocol", 1) < 4):
+        raise HTTPException(409, "请更新手机助手，使用 Gmail 当前登录账号")
+    if b and not _can_use(db, b, device):
+        raise HTTPException(409, "请使用上次发件的手机，或在原手机的 Gmail 渠道清除上次识别")
     if (
         not subject.strip()
         or len(subject) > 200
@@ -176,12 +203,66 @@ def payload(
     return {
         "channel": "gmail",
         "action": MAIL_ACTION,
-        "engine": ENGINE,
-        "protocol": 4,
-        "sender": b.address,
-        "binding_revision": str(b.revision),
+        "engine": CURRENT_ENGINE if use_current else ENGINE,
+        "protocol": 5 if use_current else 4,
+        **({"sender_mode": "current_app"} if use_current else {}),
+        "sender": b.address if b else CURRENT_SENDER,
+        **({"binding_revision": str(b.revision)} if b else {}),
         "target": recipient,
         "subject": subject,
         "body": body,
         "lead_id": str(lead.id),
     }
+
+
+def matches(snapshot: dict, live: dict) -> bool:
+    """保持确认时的收件人、内容、归属和已有的发件人约束，兼容升级前队列。"""
+    if snapshot == live:
+        return True
+    if live.get("engine") != CURRENT_ENGINE or live.get("sender_mode") != "current_app":
+        return False
+    expected = dict(live)
+    if snapshot.get("engine") == ENGINE and "binding_revision" in snapshot:
+        expected.pop("sender_mode")
+        expected.update(engine=ENGINE, protocol=4)
+    elif snapshot.get("engine") == CURRENT_ENGINE and "binding_revision" not in snapshot:
+        # 多封邮件可能在首次识别账号前就已确认，不能因此丢弃其余队列。
+        expected.pop("binding_revision", None)
+        expected["sender"] = CURRENT_SENDER
+    else:
+        return False
+    return snapshot == expected
+
+
+def verify_sender(db: Session, d: Device, j: Execution, sender: str) -> str:
+    """仅用于已领取的当前账号任务。先核对空白写信页的 From，再允许填写客户资料。"""
+    actual = address(sender)
+    previous = binding(db, d.owner)
+    if previous and previous.address != actual:
+        raise HTTPException(
+            409, "Gmail 发件账号已变化，请切回原账号。若要换号，请在 Gmail 渠道清除上次识别并重新确认邮件"
+        )
+    if not previous or previous.device_id != d.id:
+        bind(db, d, actual)
+    current = binding(db, d.owner)
+    assert current is not None
+    j.result = {
+        **(j.result or {}),
+        "verified_sender": current.address,
+        "sender_revision": str(current.revision),
+        "sender_attempt": j.attempt,
+    }
+    return current.address
+
+
+def require_verified_sender(j: Execution, live: dict) -> None:
+    if j.snapshot.get("engine") != CURRENT_ENGINE:
+        return
+    proof = j.result or {}
+    if (
+        not live.get("binding_revision")
+        or proof.get("sender_revision") != live["binding_revision"]
+        or proof.get("verified_sender") != live["sender"]
+        or proof.get("sender_attempt") != j.attempt
+    ):
+        raise HTTPException(409, "请先核对本次 Gmail 写信页的实际发件账号")

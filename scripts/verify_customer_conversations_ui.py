@@ -194,6 +194,8 @@ async def main():
             value = {"ok": True}
         elif path == "/api/communication/prepare":
             contact = body["eligibility_id"]
+            if body["channel"] == "email":
+                assert body["execution_mode"] == "mobile"
             if contact not in active:
                 key = "draft" + str(len(drafts) + 1)
                 d = {
@@ -227,6 +229,7 @@ async def main():
                 d["content_id"] = d["piece"]["id"]
                 value = public(d)
             elif path.endswith("/preview"):
+                assert d["execution_mode"] == "gmail" and not body
                 c = next(c for c in contacts if c["id"] == d["eligibility_id"])
                 value = {
                     "preview_hash": "hash",
@@ -381,6 +384,12 @@ async def main():
         await expect(
             page.get_by_role("textbox", name="文案内容", exact=True).first
         ).to_have_value("Hello, following up on my earlier note.")
+        # An empty phone list must not switch a new email to the shared API.
+        await expect(page.get_by_role("radio", name="手机 Gmail").first).to_be_checked()
+        await expect(page.get_by_text("尚未找到当前账号绑定的手机。", exact=False).first).to_be_visible()
+        legacy_api = page.get_by_role("radio", name="Gmail 接口").first
+        await legacy_api.click()
+        await expect(legacy_api).to_be_checked()
         await page.get_by_role("button", name="预览邮件", exact=True).first.click()
         await page.locator(".ant-modal").get_by_role("checkbox").check()
         await page.get_by_role("button", name="确认发送", exact=True).click()

@@ -62,7 +62,7 @@ class Heartbeat(Input):
     accessibility: bool = False
     unlocked: bool | None = None
     app_version: str = Field(max_length=64)
-    protocol: Literal[1, 2, 3, 4] = 1
+    protocol: Literal[1, 2, 3, 4, 5] = 1
 
 
 class QueueIn(Input):
@@ -230,6 +230,9 @@ def public_job(j: Execution) -> dict:
         "status": j.status,
         "hold": execution_hold(j),
         "snapshot": j.snapshot,
+        **(
+            {"verified_sender": (j.result or {}).get("verified_sender")} if j.snapshot.get("channel") == "gmail" else {}
+        ),
         "attempt": j.attempt,
         "created_at": j.created_at,
         "finished_at": j.finished_at,
@@ -294,7 +297,7 @@ def devices(db: Session = Depends(get_db), op: Operator = Depends(current_operat
         return []
     activity = device_activity(db, [d.id for d in rows], web=True)
     sender = mail.binding(db, op.username)
-    return [{**public_device(d), "gmail": mail.public_binding(sender, d), **activity[d.id]} for d in rows]
+    return [{**public_device(d), "gmail": mail.public_binding(db, sender, d), **activity[d.id]} for d in rows]
 
 
 @router.post("/devices/{identity}/revoke")
@@ -343,13 +346,23 @@ def unbind_device(d: Device = Depends(device_auth), db: Session = Depends(get_db
 class GmailBindingIn(Input):
     address: str | None
     verified_from: str | None = None
+    expected_revision: uuid.UUID | None = None
 
 
 @worker_router.post("/gmail")
 def configure_gmail(body: GmailBindingIn, d: Device = Depends(device_auth), db: Session = Depends(get_db)):
+    mail.lock_deliveries(db)
+    if mail.current_app(d):
+        if body.address is not None:
+            raise HTTPException(409, "新版手机助手直接使用 Gmail 当前登录账号")
+        previous = mail.binding(db, d.owner)
+        if not previous or previous.revision != body.expected_revision:
+            raise HTTPException(409, "发件账号记录已变化，请刷新后再操作")
     if body.address is not None and mail.address(body.address) != mail.address(body.verified_from):
         raise HTTPException(409, "实际发件地址不符，请在 Gmail 切换至工作邮箱")
-    return mail.bind(db, d, body.address)
+    response = mail.bind(db, d, body.address)
+    db.commit()
+    return response
 
 
 @worker_router.post("/heartbeat")
@@ -392,7 +405,7 @@ def device_state(d: Device = Depends(device_auth), db: Session = Depends(get_db)
         "account": d.account,
         "accounts": (d.capabilities or {}).get("accounts", {"whatsapp": d.account} if d.account else {}),
         "label": d.label,
-        "gmail": mail.public_binding(mail.binding(db, d.owner), d),
+        "gmail": mail.public_binding(db, mail.binding(db, d.owner), d),
         "pending_count": count or 0,
     }
 
@@ -667,7 +680,7 @@ def claim(d: Device = Depends(device_auth), db: Session = Depends(get_db)):
         db.refresh(j)
         if j.status != "queued":
             raise HTTPException(409, "任务已取消或已交接")
-        if payload != j.snapshot:
+        if not mail.matches(j.snapshot, payload):
             raise HTTPException(409, "任务或本方账号已变化，请重新确认")
     except HTTPException as exc:
         j.status, j.error = "cancelled", str(exc.detail)
@@ -699,15 +712,39 @@ def attempt(db: Session, identity: uuid.UUID, d: Device, b: AttemptIn) -> Execut
     return j
 
 
-@worker_router.post("/jobs/{identity}/start")
-def start(identity: uuid.UUID, body: AttemptIn, d: Device = Depends(device_auth), db: Session = Depends(get_db)):
-    j = attempt(db, identity, d, body)
+def claimed_payload(db: Session, d: Device, j: Execution) -> dict:
     payload = checked(db, task_for(db, j.task_id), d, j.confirmed_by, j.snapshot.get("action", "direct_message"))
     db.refresh(j)
     if j.status != "claimed" or not j.lease_until or j.lease_until < service.now():
         raise HTTPException(409, "执行已过期或已开始，不能再次发送")
-    if payload != j.snapshot:
+    if not mail.matches(j.snapshot, payload):
         raise HTTPException(409, "发送快照已变化")
+    return payload
+
+
+class GmailSenderIn(AttemptIn):
+    sender: str = Field(min_length=1, max_length=254)
+
+
+@worker_router.post("/jobs/{identity}/gmail-sender")
+def gmail_sender(
+    identity: uuid.UUID, body: GmailSenderIn, d: Device = Depends(device_auth), db: Session = Depends(get_db)
+):
+    j = attempt(db, identity, d, body)
+    if not mail.current_app(d) or j.snapshot.get("engine") != mail.CURRENT_ENGINE:
+        raise HTTPException(409, "当前任务不支持 Gmail 发件账号核对")
+    mail.lock_deliveries(db)
+    claimed_payload(db, d, j)
+    sender = mail.verify_sender(db, d, j, body.sender)
+    db.commit()
+    return {"sender": sender}
+
+
+@worker_router.post("/jobs/{identity}/start")
+def start(identity: uuid.UUID, body: AttemptIn, d: Device = Depends(device_auth), db: Session = Depends(get_db)):
+    j = attempt(db, identity, d, body)
+    payload = claimed_payload(db, d, j)
+    mail.require_verified_sender(j, payload)
     j.status, j.started_at = "sending", service.now()
     db.commit()
     return {"status": "sending"}

@@ -133,7 +133,7 @@ def snapshot(db: Session, d: Preparation, choice: MobileChoice | None = None, op
         gaps.append("请填写邮件主题")
     personal = mail.binding(db, op.username) if d.channel == "email" and op else None
     if d.channel == "email" and d.execution_mode == "mobile" and not (choice and choice.device_id and d.assigned_to):
-        gaps.append("请选择本人已绑定的手机 Gmail 并核对负责人")
+        gaps.append("请选择本人的手机并核对门店负责人")
     if (
         d.channel == "email"
         and contact

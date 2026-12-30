@@ -6,6 +6,61 @@ import org.junit.Test
 class GmailPolicyTest {
   private val mail = GmailMessage("one@example.org", "desk+menu@shop.co.uk", "Hello & 菜单", " A\r\nB")
   private val ok = GmailFields(mail.sender, listOf(mail.to), emptyList(), emptyList(), mail.subject, " A\nB", false)
+  private val blank = ok.copy(to = emptyList(), subject = "", body = "")
+  private val current = GmailSenderPolicy(5, "gmail-compose-v2", "send_email", "current_app", "Gmail 当前登录账号", null)
+
+  @Test fun firstUseChecksTheActualAddressAndRequiresAnExactResponse() {
+    val calls = mutableListOf<String>()
+    current.verify(blank) { from -> calls.add(from); from.uppercase() }
+    assertEquals(listOf(mail.sender), calls)
+    for (reply in listOf("", "Gmail 当前登录账号", "another@example.org", "name <one@example.org>")) {
+      assertThrows(IllegalStateException::class.java) { current.verify(blank) { reply } }
+    }
+    assertThrows(java.io.IOException::class.java) { current.verify(blank) { throw java.io.IOException() } }
+  }
+
+  @Test fun noRegistrationOnUnknownAccountOrNonemptyDraft() {
+    val hint = blank.copy(body = "Compose email")
+    current.verify(hint) { it }
+    current.verify(blank.copy(body = "写邮件")) { it }
+    for (draft in listOf(ok, blank.copy(sender = ""), blank.copy(sender = "someone"),
+      blank.copy(body = "Signature"), hint.copy(to = ok.to), hint.copy(attachment = true),
+      hint.copy(subject = "Re: order"), hint.copy(bcc = null), blank.copy(cc = ok.to))) {
+      assertThrows(IllegalStateException::class.java) {
+        current.verify(draft) { throw AssertionError("unexpected sender verification") }
+      }
+    }
+  }
+
+  @Test fun bothProtocolGenerationsProtectAnApprovedSender() {
+    val pinned = GmailSenderPolicy(5, "gmail-compose-v2", "send_email", "current_app", mail.sender, "rev1")
+    val old = GmailSenderPolicy(4, "gmail-compose-v1", "send_email", "", mail.sender, "rev0")
+    old.verify(blank) { throw AssertionError("old jobs use the locked preview address") }
+    assertThrows(IllegalStateException::class.java) { pinned.verify(blank) { "other@example.org" } }
+    for (policy in listOf(old, pinned)) {
+      assertThrows(IllegalStateException::class.java) {
+        policy.verify(blank.copy(sender = "other@example.org")) { throw AssertionError("wrong sender") }
+      }
+    }
+  }
+
+  @Test fun cannotInterpretInvalidOrLegacySnapshotsAsFirstUse() {
+    fun rejected(version: Int = 5, engine: String = "gmail-compose-v2", mode: String = "current_app",
+                 sender: String = "Gmail 当前登录账号", revision: String? = null, action: String = "send_email") {
+      assertThrows(IllegalArgumentException::class.java) {
+        GmailSenderPolicy(version, engine, action, mode, sender, revision)
+      }
+    }
+    rejected(version = 4)
+    rejected(version = 4, engine = "gmail-compose-v1", mode = "", sender = mail.sender)
+    rejected(version = 6)
+    rejected(engine = "gmail-compose-v1")
+    rejected(mode = "")
+    rejected(action = "direct_message")
+    rejected(sender = mail.sender)
+    rejected(revision = "rev")
+    rejected(revision = "")
+  }
 
   @Test fun exactEnvelope() {
     assertTrue(mail.matches(ok))
@@ -26,7 +81,6 @@ class GmailPolicyTest {
   }
 
   @Test fun noDraftOverwrite() {
-    val blank = ok.copy(to = emptyList(), subject = "", body = "")
     assertTrue(blank.blank)
     assertFalse(blank.copy(cc = null).blank)
     assertFalse(blank.copy(body = " ").blank)

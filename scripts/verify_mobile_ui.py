@@ -14,6 +14,7 @@ async def main():
     errors = []
     calls = []
     device = dict(id="mock-device", label="验证手机", owner="tester", status="ready", online=True, account="+447700900001", last_seen_at="2026-11-05T09:00:00Z")
+    device["capabilities"] = dict(protocol=5, installed=["gmail", "whatsapp", "facebook", "instagram"])
     device["reviews"] = [
         dict(id="check", task_id="task-1", status="unknown", channel="whatsapp", lead_name="Test Bistro", wait_seconds=40),
         dict(id="other", task_id="task-2", status="unknown", channel="instagram", lead_name="Cafe Two", wait_seconds=0),
@@ -61,6 +62,10 @@ async def main():
         await expect(page.get_by_text("下载手机 App", exact=True)).to_be_visible()
         await expect(page.get_by_text("设备显示「在线 · 执行就绪」", exact=False)).to_be_visible()
         await expect(page.get_by_text("验证手机", exact=True)).to_be_visible()
+        for channel in ("Gmail", "Facebook", "Instagram"):
+            await expect(page.get_by_text(f"{channel} · 使用 App 当前账号", exact=True)).to_be_visible()
+        await expect(page.get_by_text("WhatsApp · +447700900001", exact=True)).to_be_visible()
+        await expect(page.get_by_text("绑定邮箱", exact=False)).to_have_count(0)
         out = Path("data/devchecks/mobile"); out.mkdir(parents=True, exist_ok=True)
         await page.screenshot(path=str(out / f"recovery-{role}-device.png"), full_page=True)
         await expect(page.get_by_text("验证手机 · 2 条消息待核对")).to_be_visible()
