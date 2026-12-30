@@ -215,7 +215,9 @@ class PhoneService : AccessibilityService() {
       Thread.sleep(delay)
       return ui { act(current()) }
     }
-    step { it.focusBody() }
+    // Gmail may expose From before the WebView editor. Each step checks the
+    // original window and sender again before attempting the first focus.
+    awaitGmailEditor { step { it.focusBodyIfReady() } }
     step { it.checkEmptyBody(); it.expand() }
     step { it.focusTo() }
     // Confirm off the UI thread. The next step re-reads the window, From and

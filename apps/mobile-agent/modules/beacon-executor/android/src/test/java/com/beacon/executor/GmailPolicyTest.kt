@@ -9,6 +9,59 @@ class GmailPolicyTest {
   private val blank = ok.copy(to = emptyList(), subject = "", body = "")
   private val current = GmailSenderPolicy(5, "gmail-compose-v2", "send_email", "current_app", "Gmail 当前登录账号", null)
 
+  @Test fun editorStopsPollingOnFirstSuccessfulFocus() {
+    for (readyAt in listOf(1, 2, 8)) {
+      var lookups = 0
+      var focuses = 0
+      awaitGmailEditor {
+        lookups++
+        if (lookups < readyAt) false else {
+          focuses++
+          true
+        }
+      }
+      assertEquals(readyAt, lookups)
+      assertEquals(1, focuses)
+    }
+  }
+
+  @Test fun missingEditorTimesOutBeforeComposing() {
+    var attempts = 0
+    val failure = assertThrows(IllegalStateException::class.java) {
+      awaitGmailEditor { attempts++; false }
+    }
+    assertEquals(8, attempts)
+    assertTrue(failure.message.orEmpty().contains("尚未就绪"))
+  }
+
+  @Test fun editorWaitPropagatesWindowOrFocusErrorsImmediately() {
+    val failure = IllegalStateException("Gmail 写信窗口已改变")
+    var attempts = 0
+    val actual = assertThrows(IllegalStateException::class.java) {
+      awaitGmailEditor {
+        attempts++
+        if (attempts == 2) throw failure
+        false
+      }
+    }
+    assertSame(failure, actual)
+    assertEquals(2, attempts)
+  }
+
+  @Test fun senderChangeWhileWaitingDoesNotResumeOnLaterPoll() {
+    val pinned = GmailSenderPolicy(5, "gmail-compose-v2", "send_email", "current_app", mail.sender, "rev1")
+    var attempts = 0
+    assertThrows(IllegalStateException::class.java) {
+      awaitGmailEditor {
+        attempts++
+        if (attempts == 1) return@awaitGmailEditor false
+        pinned.verify(blank.copy(sender = "other@example.org")) { throw AssertionError("wrong sender") }
+        true
+      }
+    }
+    assertEquals(2, attempts)
+  }
+
   @Test fun firstUseChecksTheActualAddressAndRequiresAnExactResponse() {
     val calls = mutableListOf<String>()
     current.verify(blank) { from -> calls.add(from); from.uppercase() }

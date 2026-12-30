@@ -1,5 +1,14 @@
 package com.beacon.executor
 
+// Only a missing editor returns false. A changed window, sender or failed focus
+// must stop the attempt immediately. Never repeat a write or the send action.
+internal fun awaitGmailEditor(tryFocus: () -> Boolean) {
+  repeat(8) {
+    if (tryFocus()) return
+  }
+  error("Gmail 正文尚未就绪，请稍后重新确认")
+}
+
 /** Protocol 4 always pins the preview address. Protocol 5 additionally verifies the
  * current From with the server before any customer information enters Gmail. */
 internal class GmailSenderPolicy(

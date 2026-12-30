@@ -2,7 +2,7 @@
 
 本页保留 2026-09-30 的试点规划。已有可运行的 Web、API、Gmail 服务和 Android 执行器。当前能力与本地验收边界见[工作台五轮优化](workbench-optimization.md)。
 
-2026-12-30 [手机 Gmail 发送](mobile-gmail.md)与其他手机 App 并列。手机助手 1.0.7 在写信页核对当前账号，免去手动登记与示例草稿。沿用网页单封确认、本人设备和结果核对。旧版做过真机草稿核对，新版尚未进行真实发信验收。
+2026-12-30 [手机 Gmail 发送](mobile-gmail.md)与其他手机 App 并列。手机助手 1.0.7 起在写信页核对当前账号，免去手动登记与示例草稿。1.0.8 增加首次正文框就绪检查，沿用网页单封确认、本人设备和结果核对。真机验证限于草稿，尚未进行真实发信验收。
 
 依据：[产品方案](../欧洲餐厅菜单设计与印刷获客系统方案.md)、[决策记录](decisions.md)。进度见 [tasks.md](tasks.md)，操作细则见 [validation.md](validation.md)，开发交付合同见 [development.md](development.md)。旧版保留在 [历史快照](archive/2026-09-30-v0.1/README.md)。
 

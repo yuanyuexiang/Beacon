@@ -65,14 +65,19 @@ internal class GmailCompose(private val root: Node) {
     return editors.singleOrNull() to addresses
   }
 
-  private fun editor(): Node {
+  private fun editor(): Node = findEditor() ?: error("无法定位 Gmail 正文")
+
+  private fun findEditor(): Node? {
     val fields = mutableListOf<Node>()
     fun visit(n: Node) {
       if (n.isEditable && n.isVisibleToUser && n.viewIdResourceName?.substringAfterLast('/') == "editor") fields.add(n)
       else n.children().forEach(::visit)
     }
-    visit(one("compose_body_parent"))
-    return fields.singleOrNull() ?: error("无法定位 Gmail 正文")
+    val parents = nodes("compose_body_parent")
+    if (parents.isEmpty()) return null
+    visit(parents.singleOrNull() ?: error("无法确定唯一的 Gmail 正文区域"))
+    check(fields.size <= 1) { "无法确定唯一的 Gmail 正文" }
+    return fields.singleOrNull()
   }
 
   fun read(): GmailFields {
@@ -83,10 +88,15 @@ internal class GmailCompose(private val root: Node) {
   }
 
   fun focusBody() {
-    val field = editor()
+    check(focusBodyIfReady()) { "无法定位 Gmail 正文" }
+  }
+
+  fun focusBodyIfReady(): Boolean {
+    val field = findEditor() ?: return false
     check(field.isFocused || field.performAction(Node.ACTION_FOCUS) || field.performAction(Node.ACTION_CLICK)) {
       "无法核对正文和自动签名"
     }
+    return true
   }
 
   fun checkEmptyBody() {
