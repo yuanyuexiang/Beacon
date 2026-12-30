@@ -4,6 +4,12 @@
 
 Beacon 是餐厅菜单销售线索工具。T0/T1 技术探索已完成（`plan/exploration.md`），研究脚本位于 `scripts/`，现有工作台持续迭代。
 
+2026-12-30 门店池与销售线索。管理员／销售总监按范围预览后建名单或追加，按需只查新成员。跨名单按门店去重，成员只见自己的门店。旧名单可直接查看已存联系方式。先更新后端和名单进程，再更新网页，无新增迁移，无需更换手机助手。详见[操作手册](docs/操作手册.md#门店池与销售线索)。
+
+- 后端专项 `cd apps/api && uv run pytest tests/test_sales_workspace.py tests/test_directory_join.py tests/test_list_workflows.py tests/test_assignment.py -q`。
+- 网页专项 `pnpm --filter beacon-web test tests/sales-workspace.test.ts tests/directory-join.test.ts tests/list-workflow.test.ts`。
+- 浏览器在本机 3000 端口运行网页后执行 `uv run --project apps/api --extra maps-worker python scripts/verify_sales_workspace_ui.py`。同样运行 `scripts/verify_directory_ui.py`、`scripts/verify_list_workflows_ui.py`、`scripts/verify_lead_list_ui.py` 和 `scripts/verify_assignment_ui.py`。全部使用模拟接口，不写真实名单，不发送消息。
+
 手机 Gmail 与 WhatsApp 等渠道并列。1.0.8（协议 5）使用本人手机 Gmail 当前账号，仅首次等待正文框就绪，写入客户资料前核对实际发件地址，兼容 1.0.6 已确认的协议 4 邮件。迁移头仍为 `d187a0010001`。先更新后端和网页，再升级手机。后端验证用 `cd apps/api && uv run pytest tests/test_mobile_gmail.py tests/test_migrations.py tests/test_sendflow.py tests/test_mobile.py tests/test_gmail.py tests/test_conversations.py -q`，网页及手机渠道规则用 `pnpm --filter beacon-web test`。全模拟浏览器用 `uv run --project apps/api --extra maps-worker python scripts/verify_simple_send_ui.py`、`scripts/verify_mobile_ui.py`、`scripts/verify_customer_conversations_ui.py`（同样通过 uv 运行）。实际发信需另行授权，见[手机 Gmail 计划与实测](plan/mobile-gmail.md)。
 
 工作台基础迁移 `d186a0010001` 与验收边界见[五轮优化说明](plan/workbench-optimization.md)。可选独立名单进程为 `cd apps/api && uv run python -m app.modules.leads.worker`，采用时关闭 API 内的名单线程。默认部署不变。专项验证为 `cd apps/api && uv run pytest tests/test_communication.py tests/test_assignment.py tests/test_conversations.py tests/test_mobile.py tests/test_mobile_notifications.py tests/test_workflow_worker.py -q`。浏览器回归按说明使用全模拟接口。
@@ -60,7 +66,7 @@ Docker 全套（已实测）：`cp infra/.env.example infra/.env && docker compo
 - `pnpm --filter beacon-web typecheck`、`lint`、`test`（Vitest）、`build`（Next 生产构建）。
 - 名单流程界面回归：仓库根目录 `uv run --project apps/api --extra maps-worker python scripts/verify_list_workflows_ui.py`（需 localhost:3000 和本机 Chrome；全部 API 使用模拟数据，不写真实名单，截图在 `data/devchecks/`）。
 - 门店池后台：`cd apps/api && uv run python -m app.modules.directory.worker`；Compose 服务 `directory-worker`。界面回归：仓库根目录 `uv run --project apps/api --extra maps-worker python scripts/verify_directory_ui.py`（模拟 API，不写真实数据）。
-- 页面（管理系统布局：左侧导航 + 顶部面包屑，导航按角色显示）：`/login`、`/`（仪表盘）、`/directory`（FSA 门店池，member 不可见）、`/leads`（批次与线索：建名单／完善／追加、筛选、导入、导出）、`/leads/[id]`（单家销售工作区：销售准备、菜单资料、来源与历史）、`/tasks`（客户沟通：客户列表与联系人会话、消息确认、回复）、`/devices`（我的手机：配对、设备、App 下载与执行提示，viewer 不可见）、`/settings`（管理员：我们的服务、客户筛选与核验、数据补充、AI 模型、Gmail、操作指南等分类，`?section=` 定位）、`/users`（管理员／销售总监用户管理）、`/account`（个人账号、密码、头像与英文署名）、`/privacy`、`/terms`（公开说明页）。
+- 页面（管理系统布局：左侧导航 + 顶部面包屑，导航按角色显示）：`/login`、`/`（仪表盘）、`/directory`（FSA 门店池，member 不可见）、`/leads`（销售线索／我的门店，跨名单查看、筛选、分配、补查、导入与导出）、`/leads/[id]`（单家销售工作区：销售准备、菜单资料、来源与历史）、`/tasks`（客户沟通：客户列表与联系人会话、消息确认、回复）、`/devices`（我的手机：配对、设备、App 下载与执行提示，viewer 不可见）、`/settings`（管理员：我们的服务、客户筛选与核验、数据补充、AI 模型、Gmail、操作指南等分类，`?section=` 定位）、`/users`（管理员／销售总监用户管理）、`/account`（个人账号、密码、头像与英文署名）、`/privacy`、`/terms`（公开说明页）。
 
 文档工作可使用：
 

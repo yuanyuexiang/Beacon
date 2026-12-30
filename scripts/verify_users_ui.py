@@ -125,7 +125,9 @@ async def main():
         await dialog.get_by_label("显示名称", exact=True).fill("总监添加的销售")
         await dialog.get_by_label("初始密码", exact=True).fill("test-only-password-123")
         await dialog.get_by_role("button", name="创建用户", exact=True).click()
-        await expect(page.get_by_role("row").filter(has=page.get_by_text("director-sales", exact=True))).to_contain_text("业务成员")
+        await expect(
+            page.get_by_role("row").filter(has=page.get_by_text("director-sales", exact=True))
+        ).to_contain_text("业务成员")
         assert users[-1]["role"] == "member"
         await page.screenshot(path="data/devchecks/director-users.png", full_page=True)
         me = {**users[1], "must_change_password": True}
@@ -144,8 +146,8 @@ async def main():
         assert await page.get_by_role("link", name="用户管理", exact=True).count() == 0
         me = {**me, "role": "viewer"}
         await page.goto("http://localhost:3000/leads")
-        await expect(page.get_by_role("button", name="建立名单", exact=True)).to_be_disabled()
-        await expect(page.get_by_role("button", name="重新预筛", exact=True)).to_be_disabled()
+        await expect(page.get_by_role("button", name="建立名单", exact=True)).to_have_count(0)
+        await expect(page.get_by_role("button", name="重新预筛", exact=True)).to_have_count(0)
         await page.goto("http://localhost:3000/users")
         await page.get_by_text("此页面仅限管理员使用", exact=True).wait_for()
         assert not errors, errors

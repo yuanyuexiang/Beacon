@@ -77,19 +77,24 @@ class RunError(ValueError):
     pass
 
 
-def _needs_contact_scan(lead: Lead | None) -> bool:
-    """批量查找联系方式的对象：未被筛选排除、有官网或 Overture 数据，且还没成功查过当前这个官网。"""
+def _needs_contact_scan(lead: Lead | None, configured: bool | None = None) -> bool:
+    """只排除无可用来源、被规则剔除或已成功读取过当前来源组合的门店。"""
+    from app.modules.sales.contact_ranking import VERSION
+    from app.modules.sales.contacts import crawl_sources, source_signature
+
     if lead is None or lead.screening_class.value.startswith("excluded"):
         return False
     raw = lead.raw or {}
-    if not lead.website and not (raw.get("overture") or {}).get("matched"):
+    signature = source_signature(lead)
+    if not signature:
         return False
     scan = raw.get("contacts_scan")
-    from app.modules.sales.contact_ranking import VERSION
-    from app.modules.sales.contacts import crawl_sources
-
-    configured = ai_runtime.available()
+    if configured is None:
+        configured = ai_runtime.available()
     if not scan or scan.get("ranking_version") != VERSION or (configured and scan.get("ai_status") != "completed"):
+        return True
+    # 旧版成功记录没有来源签名，不能仅因升级重新抓取全部官网。
+    if scan.get("source_signature") and scan["source_signature"] != signature:
         return True
     # 只有社媒主页时不抓网页，零页不代表读取失败。有其他官网可回退时仍允许重试。
     return scan.get("website") != lead.website or bool(
@@ -99,21 +104,32 @@ def _needs_contact_scan(lead: Lead | None) -> bool:
 
 def plan_jobs(db: Session, run: BatchRun, batch: Batch, lead_ids: list[str] | None = None) -> int:
     """按批次成员规划 job；已有相同 (lead, step, target) 的不重复创建。返回新增数。"""
-    existing = {
-        (j.lead_id, j.step, j.target_id) for j in db.scalars(select(BatchJob).where(BatchJob.run_id == run.id)).all()
-    }
     added = 0
-    for m in db.scalars(select(BatchLead).where(BatchLead.batch_id == batch.id)).all():
-        if lead_ids is not None and str(m.lead_id) not in lead_ids:
-            continue
-        if "contacts" in run.steps and _needs_contact_scan(db.get(Lead, m.lead_id)):
-            ckey = (m.lead_id, "contacts", None)
-            if ckey not in existing:
-                db.add(
-                    BatchJob(run_id=run.id, lead_id=m.lead_id, step="contacts", status=JobStatus.pending, attempts=0)
-                )
-                existing.add(ckey)
+    members = select(BatchLead).where(BatchLead.batch_id == batch.id)
+    if lead_ids is not None:
+        members = members.where(BatchLead.lead_id.in_([uuid.UUID(i) for i in lead_ids]))
+    if "contacts" in run.steps:
+        from app.modules.sales.models import Suppression, SuppressionScope
+
+        configured = ai_runtime.available()
+        stopped = select(Suppression.id).where(
+            Suppression.lead_id == Lead.id, Suppression.scope == SuppressionScope.lead
+        )
+        planned = select(BatchJob.id).where(
+            BatchJob.run_id == run.id, BatchJob.step == "contacts", BatchJob.lead_id == Lead.id
+        )
+        leads = select(Lead).where(
+            Lead.id.in_(members.with_only_columns(BatchLead.lead_id)), ~stopped.exists(), ~planned.exists()
+        )
+        for lead in db.scalars(leads.execution_options(yield_per=100)):
+            if _needs_contact_scan(lead, configured):
+                db.add(BatchJob(run_id=run.id, lead_id=lead.id, step="contacts", status=JobStatus.pending, attempts=0))
                 added += 1
+    if not {"fetch", "analyze"}.intersection(run.steps):
+        db.commit()
+        return added
+    existing = {(j.lead_id, j.step, j.target_id) for j in db.scalars(select(BatchJob).where(BatchJob.run_id == run.id))}
+    for m in db.scalars(members).all():
         assets = db.scalars(select(MenuAsset).where(MenuAsset.lead_id == m.lead_id)).all()
         for a in assets:
             if "fetch" in run.steps and a.source_url and a.fetch_status != FetchStatus.fetched:
@@ -266,19 +282,19 @@ def _execute_pending(
 
 def _prefetch_websites(db: Session, jobs: Sequence[BatchJob]) -> dict[str, Any]:
     """并行读取这一块 contacts job 涉及的官网（只有网络访问，在线程里不碰数据库会话）。"""
-    urls = []
-    for j in jobs:
-        lead = db.get(Lead, j.lead_id) if j.step == "contacts" else None
-        if lead is not None and lead.website:
-            from app.modules.sales import contacts
+    from app.modules.sales import contacts
 
-            if contacts.cached_scan(lead, lead.website) is None:
-                urls.append(lead.website)
-    if not urls:
+    ids = [job.lead_id for job in jobs if job.step == "contacts"]
+    if not ids:
         return {}
-    from app.modules.sales import contacts  # 延迟导入：sales 依赖 leads
-
-    return contacts.scan_websites(urls)
+    urls = [
+        lead.website
+        for lead in db.scalars(select(Lead).where(Lead.id.in_(ids)))
+        if lead.website
+        and lead.website in contacts.crawl_sources(lead)
+        and contacts.cached_scan(lead, lead.website) is None
+    ]
+    return contacts.scan_websites(urls) if urls else {}
 
 
 def _collect_email(db: Session, run: BatchRun, j: BatchJob, should_stop: Callable[[], bool] | None) -> dict[str, Any]:

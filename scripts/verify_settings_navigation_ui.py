@@ -1,28 +1,44 @@
 """Settings navigation regression; mocked APIs, no credentials or sends."""
+
 import asyncio
 import json
 import os
 from pathlib import Path
 from urllib.parse import urlsplit
+
 from playwright.async_api import async_playwright, expect
+
 
 async def main():
     base = os.environ.get("BEACON_UI_BASE", "http://localhost:3000").rstrip("/")
     requests = []
     errors = []
     profile = dict(version="v1", company="示例公司", services="菜单设计", proof="", constraints="")
+
     async def handle(route):
         path = urlsplit(route.request.url).path
         requests.append((path, route.request.method))
         if path == "/api/auth/me":
             data = dict(id="admin", username="admin", role="admin", must_change_password=False, display_name="管理员")
         elif path == "/api/outreach-profile":
-            if route.request.method == "PUT": profile.update(route.request.post_data_json)
+            if route.request.method == "PUT":
+                profile.update(route.request.post_data_json)
             data = profile
         elif path == "/api/gmail/status":
-            data = dict(configured=True, client_type="web", oauth_configured=True, connected=True, token_present=True, send_authorized=True, email="demo@example.com", policy=dict(sending_enabled=False, queue_enabled=False, daily_limit=1))
-        else: data = {}
+            data = dict(
+                configured=True,
+                client_type="web",
+                oauth_configured=True,
+                connected=True,
+                token_present=True,
+                send_authorized=True,
+                email="demo@example.com",
+                policy=dict(sending_enabled=False, queue_enabled=False, daily_limit=1),
+            )
+        else:
+            data = {}
         await route.fulfill(content_type="application/json", body=json.dumps(data))
+
     async with async_playwright() as p:
         browser = await p.chromium.launch(channel="chrome", headless=True)
         page = await browser.new_page(viewport=dict(width=1600, height=1100))
@@ -49,14 +65,16 @@ async def main():
         assert sum(path == "/api/gmail/status" for path, _ in requests) == 1
         # Internal navigation must not silently discard modified settings.
         page.once("dialog", lambda d: d.dismiss())
-        await page.get_by_role("link", name="批次与线索", exact=True).click()
+        await page.get_by_role("link", name="销售线索", exact=True).click()
         assert "/settings" in page.url
         Path("data/devchecks").mkdir(parents=True, exist_ok=True)
         await page.screenshot(path="data/devchecks/settings-three-columns.png", full_page=True)
         page.once("dialog", lambda d: d.accept())
         await page.goto(base + "/settings?gmail=connected&section=mobile")
         await expect(page.get_by_text("demo@example.com", exact=True)).to_be_visible()
-        await expect(nav.get_by_role("button", name="邮件 · Gmail 已连接 邮箱授权、测试与发送", exact=True)).to_have_attribute("aria-current", "page")
+        await expect(
+            nav.get_by_role("button", name="邮件 · Gmail 已连接 邮箱授权、测试与发送", exact=True)
+        ).to_have_attribute("aria-current", "page")
         await page.set_viewport_size(dict(width=900, height=1000))
         await expect(nav).to_be_hidden()
         picker = page.get_by_role("combobox", name="设置分类", exact=True)
@@ -72,5 +90,6 @@ async def main():
         assert not any(path.startswith("/api/mobile/") for path, _ in requests)
         await browser.close()
     print("PASS: lazy requests, drafts, leave guard, OAuth return, responsive navigation")
+
 
 asyncio.run(main())

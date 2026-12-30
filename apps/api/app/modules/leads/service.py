@@ -108,14 +108,30 @@ def get_batch_by_key(db: Session, batch_key: str) -> Batch | None:
     return db.scalar(select(Batch).where(Batch.batch_key == batch_key))
 
 
+def batch_members(batch_id: uuid.UUID, lead_ids: list[str] | None = None):
+    """在数据库按已冻结的范围取成员，单店和小批任务不读取整份名单的原始资料。"""
+    query = select(Lead).join(BatchLead, BatchLead.lead_id == Lead.id).where(BatchLead.batch_id == batch_id)
+    if lead_ids is not None:
+        query = query.where(Lead.id.in_([uuid.UUID(i) for i in lead_ids]))
+    return query
+
+
 def list_leads(
-    db: Session, batch_id: uuid.UUID | None, screening: ScreeningClass | None, limit: int | None, offset: int
+    db: Session,
+    batch_id: uuid.UUID | None,
+    screening: ScreeningClass | None,
+    limit: int | None,
+    offset: int,
+    *,
+    lead_ids: list[str] | None = None,
 ):
     q = select(Lead)
     if batch_id is not None:
-        q = q.join(BatchLead, BatchLead.lead_id == Lead.id).where(BatchLead.batch_id == batch_id)
+        q = batch_members(batch_id, lead_ids)
         q = q.order_by(BatchLead.sample_order.nulls_last(), Lead.name, Lead.id)
     else:
+        if lead_ids is not None:
+            raise ValueError("指定门店范围时必须指定名单")
         q = q.order_by(Lead.name)
     if screening is not None:
         q = q.where(Lead.screening_class == screening)
@@ -269,12 +285,8 @@ def sync_fsa(
 def batch_bbox(
     db: Session, batch: Batch, margin: float = 0.01, lead_ids: list[str] | None = None
 ) -> tuple[float, float, float, float] | None:
-    leads = list_leads(db, batch.id, None, None, 0)
-    pts = [
-        (lead.lng, lead.lat)
-        for lead in leads
-        if lead.lat is not None and lead.lng is not None and (lead_ids is None or str(lead.id) in lead_ids)
-    ]
+    points = batch_members(batch.id, lead_ids).with_only_columns(Lead.lng, Lead.lat)
+    pts = db.execute(points.where(Lead.lat.is_not(None), Lead.lng.is_not(None))).all()
     if not pts:
         return None
     lons, lats = [p[0] for p in pts], [p[1] for p in pts]
@@ -303,9 +315,7 @@ def enrich_overture(
     if places is None:
         path = overture.ensure_places(bbox, get_settings().data_dir)
         places = overture.load_places(path)
-    leads = list_leads(db, batch.id, None, None, 0)
-    if lead_ids is not None:
-        leads = [lead for lead in leads if str(lead.id) in lead_ids]
+    leads = list_leads(db, batch.id, None, None, 0, lead_ids=lead_ids)
     matched = website_set = phone_set = 0
     now = datetime.now(UTC).isoformat(timespec="seconds")
     for lead in leads:
@@ -414,9 +424,7 @@ def auto_screen(
     selected = policy.Policy.model_validate(policy_data) if policy_data else policy.current(db)
     counts: dict[str, int] = {}
     preserved = 0
-    for lead in list_leads(db, batch.id, None, None, 0):
-        if lead_ids is not None and str(lead.id) not in lead_ids:
-            continue
+    for lead in list_leads(db, batch.id, None, None, 0, lead_ids=lead_ids):
         raw = dict(lead.raw or {})
         previous = raw.get("screening_auto")
         # 只重算仍与上次自动结果相同的记录；历史人工判断和手动修改保留。

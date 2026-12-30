@@ -13,11 +13,9 @@ export function etaLabel(task:ListWorkflow) {
 export type EnrichPhase = "sync" | "review" | "email_backfill";
 
 export function enrichmentRequest(phase: EnrichPhase, selected: string[]) {
-  return {
-    kind: "enrich",
-    phase,
-    ...(phase !== "sync" && selected.length ? { lead_ids: selected } : {}),
-  };
+  // 省略 lead_ids 是旧接口的整批模式，网页必须始终发送明确范围。
+  if (!selected.length || selected.length > 5000) throw new Error("请明确选择 1 至 5000 家门店");
+  return { kind: "enrich", phase, lead_ids: selected };
 }
 
 export type ListWorkflow = {

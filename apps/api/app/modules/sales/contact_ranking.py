@@ -158,7 +158,7 @@ def rank(lead: Any, found: dict) -> dict:
 
 def manual_assessment(lead: Any, channel: str, ref: str | None) -> dict | None:
     row = ((lead.raw or {}).get("contact_confirmations") or {}).get(candidate_id(channel, ref or ""))
-    return row["assessment"] if row and row.get("website") == lead.website else None
+    return row.get("assessment") if isinstance(row, dict) and row.get("website") == lead.website else None
 
 
 def stored(lead: Any, channel: str, ref: str | None) -> dict | None:
@@ -169,5 +169,10 @@ def stored(lead: Any, channel: str, ref: str | None) -> dict | None:
     if record.get("website") != lead.website or record.get("version") not in {VERSION, "contact-ranking-1"}:
         return None
     return next(
-        (c["assessment"] for c in record.get("candidates", []) if c["channel"] == channel and c["value"] == ref), None
+        (
+            c.get("assessment")
+            for c in record.get("candidates") or []
+            if isinstance(c, dict) and c.get("channel") == channel and c.get("value") == ref
+        ),
+        None,
     )

@@ -132,7 +132,7 @@ def enforce_permissions(request: Request, op: Operator) -> None:
         raise HTTPException(403, "此操作需要管理员或销售总监权限")
     admin_only = writes and (
         path in {"/api/lead-policy", "/api/outreach-profile"}
-        or path.startswith("/api/directory/")
+        or (path.startswith("/api/directory/") and path not in {"/api/directory/join", "/api/directory/join/preview"})
         or path
         in {
             "/api/gmail/credentials",

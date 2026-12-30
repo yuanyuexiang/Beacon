@@ -286,66 +286,71 @@
   color: #fab736;
 }
 
-/* 线索筛选按内容区宽度换行，侧栏展开和收起时使用同一套规则。 */
+/* 销售线索：资料在列表直接可读，次要操作按需展开。 */
 .lead-list { container-type: inline-size; }
-.lead-batch-actions, .lead-list-actions, .lead-list-filters {
+.sales-tools, .sales-heading, .sales-inline, .sales-value, .sales-counters {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 8px;
+  min-width: 0;
 }
-.lead-batch-actions { margin-top: 16px; }
-.lead-batch-actions > .ant-select { flex: 1 1 230px; min-width: 0; }
-.lead-batch-actions .ant-btn, .lead-list-actions .ant-btn {
-  flex: none;
-  white-space: nowrap;
+.sales-heading { justify-content: space-between; gap: 10px; }
+.sales-heading h1 { margin: 0 0 3px; font-size: 22px; line-height: 1.4; color: #221c18; }
+.sales-muted { color: #736c65; font-size: 12px; line-height: 1.6; overflow-wrap: anywhere; }
+.sales-warning { color: #9d4b0e; font-size: 12px; }
+.sales-header { margin-bottom: 14px; }
+.sales-scope-bar { margin-top: 14px; }
+.sales-batch { flex: 1 1 255px; min-width: 0; max-width: 100%; }
+.sales-tools > * { max-width: 100%; }
+.sales-admin { margin-top: 12px; padding-block: 12px; border-block: 1px solid #e5dfda; }
+.sales-counters { gap: 6px; margin-bottom: 14px; }
+.sales-counters button {
+  display: flex; align-items: center; justify-content: center; gap: 8px;
+  font: inherit; cursor: pointer; color: #625952; padding: 6px 13px;
+  background: #faf8f6; border: 1px solid transparent; border-radius: 8px;
 }
-.lead-list .lead-batch-actions .ant-btn:disabled,
-.lead-list .lead-batch-actions .ant-select-disabled .ant-select-selector {
-  color: rgba(255, 255, 255, 0.72);
-  background: rgba(255, 255, 255, 0.08);
-  border-color: rgba(255, 255, 255, 0.3);
+.sales-counters b { font-size: 18px; font-variant-numeric: tabular-nums; }
+.sales-counters button[aria-pressed="true"], .sales-counters button:hover {
+  color: #b40813; background: #fff2f0; border-color: #f1b9b7;
 }
-.lead-list-panel > .ant-card-head .ant-card-head-wrapper {
-  flex-wrap: wrap;
-  gap: 8px 16px;
-  padding-block: 10px;
+.sales-counters button[aria-pressed="true"] { font-weight: 600; }
+.sales-filters .sales-filter-toggle { display: none; }
+.sales-compact { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; overflow-wrap: anywhere; }
+.sales-compact .sales-next { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.sales-filters { display: grid; grid-template-columns: repeat(6,minmax(0,1fr)); gap: 8px; }
+.sales-filters > .ant-input-search { grid-column: span 2; }
+.sales-filters > * { min-width: 0; width: 100%; }
+.sales-filters .ant-select .ant-select-selector .ant-select-selection-placeholder,
+.sales-filters .ant-input::placeholder { color: #726e69; }
+.lead-list-selection { margin: 15px 0 12px; color: #706960; font-size: 13px; }
+.sales-values, .sales-detail, .sales-next { display: grid; gap: 3px; overflow-wrap: anywhere; }
+.sales-value { align-items: baseline; flex-wrap: nowrap; }
+.sales-value > span:first-child { color: #766c65; font-size: 12px; flex: none; }
+.sales-value .ant-typography { min-width: 0; line-height: 1.55; }
+.sales-values .ant-btn-link, .sales-next .ant-btn-link {
+  padding-inline: 0; justify-self: start; height: auto; font-size: 13px;
 }
-.lead-list-panel > .ant-card-head .ant-card-head-title { flex: none; }
-.lead-list-panel > .ant-card-head .ant-card-extra { min-width: 0; }
-.lead-list-filters > * { flex: 1 1 0; min-width: 0; }
-.lead-list-filters > .ant-input-search { flex-grow: 1.4; }
-.lead-list-filters > .ant-select:first-of-type { flex-grow: 1.2; }
-.lead-list-filters .ant-select .ant-select-selector .ant-select-selection-placeholder,
-.lead-list-filters .ant-input::placeholder { color: #726e69; }
-.lead-list-selection { margin: 10px 0; color: #706960; font-size: 13px; }
-@container (max-width: 990px) {
-  .lead-batch-actions > .ant-select { flex-basis: 100%; }
-  .lead-list-filters { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.sales-next { justify-items: start; font-size: 13px; }
+.sales-next a:last-child { color: #685f58; }
+.sales-detail { padding: 16px 0; border-top: 1px solid #ede6df; margin: 12px 0; gap: 8px; }
+@container (max-width: 975px) {
+  .sales-filters { grid-template-columns: repeat(4, minmax(0,1fr)); }
 }
-@container (max-width: 900px) {
-  .lead-list .beacon-stat-icon { display: none; }
-  .lead-batch-actions .ant-btn { padding-inline: 10px; }
+@container (max-width: 660px) {
+  .sales-counters, .sales-filters { display:grid; grid-template-columns: repeat(2,minmax(0,1fr)); }
+  .sales-counters button { padding-inline:5px; font-size:13px; gap: 4px; }
+  .sales-batch { flex-basis:100%; }
+  .sales-filters .sales-filter-toggle { display:inline-flex; }
+  .sales-filters:not(.sales-advanced) > .ant-select { display:none; }
+  .sales-filters:not(.sales-advanced) { grid-template-columns: repeat(2,minmax(0,1fr)); }
+  .sales-filters:not(.sales-advanced) > .ant-input-search { grid-column: span 2; }
+  .sales-tools .ant-btn { padding-inline: 8px; font-size: 13px; }
 }
-@container (max-width: 730px) {
-  .lead-list-panel > .ant-card-head .ant-card-extra { width: 100%; }
-}
-@container (max-width: 670px) {
-  .lead-list-actions { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); }
-  .lead-list-actions .ant-upload, .lead-list-actions .ant-upload .ant-btn { width: 100%; }
-}
-@container (max-width: 550px) {
-  .lead-list-filters { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .lead-list-actions, .lead-batch-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .lead-batch-actions > .ant-select { grid-column: 1 / -1; }
-  .lead-list-actions .ant-btn, .lead-batch-actions .ant-btn { padding-inline: 4px; }
-  .lead-list .beacon-hero { padding: 16px; }
-}
-@container (max-width: 365px) {
-  .lead-list-filters { grid-template-columns: minmax(0, 1fr); }
-}
-@container (max-width: 260px) {
-  .lead-list-actions, .lead-batch-actions { grid-template-columns: minmax(0, 1fr); }
+@container (max-width: 340px) {
+  .sales-filters { grid-template-columns: minmax(0,1fr); }
+  .sales-filters > .ant-input-search { grid-column:auto; }
+  .sales-counters button { flex-direction: column-reverse; gap: 0; }
 }
 @media (max-width: 575px) {
   .beacon-header .beacon-account-label { display: none; }

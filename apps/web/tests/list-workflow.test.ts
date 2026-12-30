@@ -5,11 +5,14 @@ import { api } from "../src/lib/api";
 vi.mock("../src/lib/api", () => ({ api: vi.fn() }));
 
 describe("补查缺失邮箱", () => {
-  it("已选只传指定门店，整批省略 lead_ids，其余阶段保留原范围", () => {
+  it("所有阶段固定已选范围，禁止空选择退化为整批调用", () => {
     const ids = ["store1", "store2"];
     expect(enrichmentRequest("email_backfill", ids)).toEqual({ kind: "enrich", phase: "email_backfill", lead_ids: ids });
-    expect(enrichmentRequest("email_backfill", [])).toEqual({ kind: "enrich", phase: "email_backfill" });
-    expect(enrichmentRequest("sync", ids)).toEqual({ kind: "enrich", phase: "sync" });
+    for (const phase of ["sync","review","email_backfill"] as const) {
+      expect(() => enrichmentRequest(phase, [])).toThrow("明确选择");
+      expect(() => enrichmentRequest(phase, Array(5001).fill("store"))).toThrow("5000");
+    }
+    expect(enrichmentRequest("sync", ids)).toEqual({ kind: "enrich", phase: "sync", lead_ids: ids });
     expect(enrichmentRequest("review", ids)).toEqual({ kind: "enrich", phase: "review", lead_ids: ids });
   });
   it("区分门店范围、安排数、运行时跳过数和实际新增邮箱数", () => {

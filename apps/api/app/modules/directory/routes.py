@@ -11,10 +11,11 @@ from app.core import audit
 from app.core.auth import current_operator
 from app.core.db import get_db
 from app.core.models import Operator
-from app.modules.directory import service
+from app.modules.directory import join, service
 from app.modules.directory.models import Authority, Change, Entry, Region, SyncRun, WorkerStatus
 
 router = APIRouter(prefix="/directory", tags=["directory"])
+router.include_router(join.router)
 
 
 class RegionIn(BaseModel):
@@ -193,30 +194,20 @@ def list_changes(run_id: uuid.UUID, page: int = Query(1, ge=1), db: Session = De
 def list_entries(
     authority_id: int,
     business_type_id: int | None = None,
-    view: Literal["current", "added", "changed", "missing", "all"] = "current",
-    q: str = "",
+    view: join.View = "current",
+    q: str = Query("", max_length=256),
     page: int = Query(1, ge=1),
     db: Session = Depends(get_db),
 ) -> dict:
-    where = [Entry.authority_id == authority_id]
-    if business_type_id is not None:
-        where.append(Entry.business_type_id == business_type_id)
-    if view == "current":
-        where.append(Entry.present.is_(True))
-    elif view == "missing":
-        where.append(Entry.present.is_(False))
-    elif view == "added":
-        where.extend([Entry.discovery_kind == "added", Entry.present.is_(True)])
-    elif view == "changed":
-        where.extend([Entry.last_change_kind.in_(["changed", "reappeared"]), Entry.present.is_(True)])
-    if q.strip():
-        where.append(Entry.name.ilike("%" + q.strip() + "%"))
+    where = join.entry_filters(authority_id, business_type_id, view, q)
     total = db.scalar(select(func.count()).select_from(Entry).where(*where)) or 0
-    entries = db.scalars(select(Entry).where(*where).order_by(Entry.fhrsid).limit(100).offset((page - 1) * 100))
+    entries = list(db.scalars(select(Entry).where(*where).order_by(Entry.fhrsid).limit(100).offset((page - 1) * 100)))
+    sales = join.memberships(db, entries)
     return {
         "total": total,
         "items": [
             {
+                **sales.get(e.data["source_key"], {"lead_id": None, "assigned_to": None, "batch_keys": []}),
                 "fhrsid": e.fhrsid,
                 "name": e.name,
                 "address": e.data["address"],

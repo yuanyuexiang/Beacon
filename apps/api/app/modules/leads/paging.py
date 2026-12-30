@@ -1,6 +1,7 @@
 """按当前用户的门店范围筛选。只为当页组装详情，跨页操作使用轻量 ID。"""
 
 import uuid
+from dataclasses import dataclass
 from typing import Literal
 
 from fastapi import Query
@@ -8,12 +9,11 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.core.models import Operator
-from app.integrations.social_profiles import is_platform_link
-from app.modules.leads.email_backfill import missing_email
+from app.modules.leads import contact_index
 from app.modules.leads.models import BatchLead, Lead, ScreeningClass
 from app.modules.menus.models import FetchStatus, MenuAnalysis, MenuAsset
 from app.modules.sales.activity import progress
-from app.modules.sales.models import ChannelEligibility
+from app.modules.sales.models import Channel, ChannelEligibility
 
 
 class ListFilters:
@@ -25,6 +25,43 @@ class ListFilters:
         owner: str | None = None,
         business_type: int | None = None,
         missing: Literal["website", "contacts", "email", "menu", "analysis", "failed"] | None = None,
+        contact_state: Literal[
+            "recorded",
+            "selectable",
+            "pending",
+            "found",
+            "unsearched",
+            "empty",
+            "no_source",
+            "skipped",
+            "partial",
+            "failed",
+            "unknown",
+        ]
+        | None = None,
+        channel: Channel | Literal["social"] | None = None,
+        channel_missing: bool = False,
+        follow_up: Literal[
+            "uncontacted",
+            "needs_attention",
+            "not_started",
+            "preparing",
+            "recorded",
+            "pending",
+            "paused",
+            "replied",
+            "waiting_reply",
+            "completed",
+            "suppressed",
+            "queued",
+            "sending",
+            "send_unknown",
+            "send_failed",
+            "phone_action",
+            "awaiting_send",
+            "waiting_acceptance",
+        ]
+        | None = None,
         sort: Literal["name", "follow_up", "updated_at"] = "updated_at",
         descending: bool = True,
     ):
@@ -34,8 +71,20 @@ class ListFilters:
         self.owner = owner
         self.business_type = business_type
         self.missing = missing
+        self.contact_state = contact_state
+        self.channel = channel
+        self.channel_missing = channel_missing
+        self.follow_up = follow_up
         self.sort = sort
         self.descending = descending
+
+
+@dataclass
+class SalesPage:
+    leads: list[Lead]
+    metadata: dict
+    contacts: dict[uuid.UUID, contact_index.ContactInfo]
+    states: dict[uuid.UUID, dict]
 
 
 def page(
@@ -46,10 +95,13 @@ def page(
     filters: ListFilters,
     offset: int,
     limit: int,
-) -> tuple[list[Lead], dict]:
+    selection: list[uuid.UUID] | None = None,
+) -> SalesPage:
     base = select(Lead).order_by(None)
     if batch_id:
         base = base.join(BatchLead).where(BatchLead.batch_id == batch_id)
+    if selection is not None:
+        base = base.where(Lead.id.in_(selection))
     stats = db.execute(
         base.with_only_columns(
             func.count(Lead.id),
@@ -73,10 +125,6 @@ def page(
         query = query.where(Lead.screening_class == screen)
     if filters.business_type:
         query = query.where(Lead.raw["BusinessTypeID"].astext == str(filters.business_type))
-    if filters.q:
-        query = query.where(
-            Lead.name.icontains(filters.q, autoescape=True) | Lead.postcode.icontains(filters.q, autoescape=True)
-        )
     contact = select(ChannelEligibility.lead_id).where(ChannelEligibility.lead_id == Lead.id)
     assets = select(MenuAsset.id).where(MenuAsset.lead_id == Lead.id)
     fetched = assets.where(MenuAsset.fetch_status == FetchStatus.fetched)
@@ -93,8 +141,6 @@ def page(
     )
     if filters.missing == "website":
         query = query.where(func.coalesce(func.trim(Lead.website), "") == "")
-    if filters.missing == "email":
-        query = query.where(missing_email())
     if filters.missing == "menu":
         query = query.where(~fetched.exists())
     if filters.missing == "analysis":
@@ -113,20 +159,49 @@ def page(
         last_asset = assets.with_only_columns(func.max(MenuAsset.updated_at)).scalar_subquery()
         last_analysis = assets.join(MenuAnalysis).with_only_columns(func.max(MenuAnalysis.updated_at)).scalar_subquery()
         order = func.greatest(Lead.updated_at, last_contact, last_asset, last_analysis)
-    ids = list(db.scalars(query.order_by(order.desc() if filters.descending else order.asc(), Lead.id)))
-    has_contact: set[uuid.UUID] = set()
-    if ids and (filters.missing == "contacts" or filters.sort == "follow_up"):
-        # 只判断是否存在，重复主页不影响结果。先按条件批量筛选，再分页。
-        rows = db.execute(
-            select(ChannelEligibility.lead_id, ChannelEligibility.channel, ChannelEligibility.contact_ref).where(
-                ChannelEligibility.lead_id.in_(query)
-            )
+    ordered = query.order_by(order.desc() if filters.descending else order.asc(), Lead.id)
+    rows = db.execute(ordered.add_columns(Lead.name, Lead.postcode)).all()
+    info = contact_index.index(db, [row.id for row in rows])
+    term = filters.q.casefold()
+    ids = [
+        row.id
+        for row in rows
+        if (
+            not term
+            or term in row.name.casefold()
+            or term in (row.postcode or "").casefold()
+            or info[row.id].contains(term)
         )
-        has_contact = {lead_id for lead_id, channel, value in rows if not is_platform_link(channel.value, value or "")}
-        if filters.missing == "contacts":
-            ids = [lead_id for lead_id in ids if lead_id not in has_contact]
+        and (filters.missing != "contacts" or not info[row.id].rows)
+        and (filters.missing != "email" or not info[row.id].has_channel("email"))
+        and (not filters.channel or info[row.id].has_channel(filters.channel) != filters.channel_missing)
+    ]
+    states = progress(db, ids) if filters.sort == "follow_up" or filters.follow_up else {}
+    if filters.follow_up:
+
+        def matches_follow_up(state: dict) -> bool:
+            if filters.follow_up == "uncontacted":
+                return not state["last_contact_at"] and state["status"] in {"not_started", "preparing", "recorded"}
+            if filters.follow_up == "needs_attention":
+                return state["status"] in {
+                    "send_unknown",
+                    "send_failed",
+                    "replied",
+                    "pending",
+                    "phone_action",
+                    "awaiting_send",
+                    "paused",
+                }
+            return state["status"] == filters.follow_up
+
+        ids = [i for i in ids if matches_follow_up(states[i])]
+    # 快捷统计受其他筛选约束，切换状态时分母保持稳定，不只统计当前页。
+    contact_stats = {"total": len(ids)}
+    for key in ("recorded", "selectable", "pending"):
+        contact_stats[key] = sum(info[i].matches(key) for i in ids)
+    if filters.contact_state:
+        ids = [i for i in ids if info[i].matches(filters.contact_state)]
     if filters.sort == "follow_up" and ids:
-        states = progress(db, ids)
         reviewed = set(
             db.scalars(
                 query.where(fetched.where(current.where(MenuAnalysis.review_state == "reviewed").exists()).exists())
@@ -149,17 +224,23 @@ def page(
                 "paused": 2,
                 "waiting_reply": 6,
             }
-            return rank.get(states[key]["status"], 5 if key not in has_contact else 3 if key in reviewed else 4)
+            return rank.get(states[key]["status"], 5 if not info[key].rows else 3 if key in reviewed else 4)
 
         ids.sort(key=priority, reverse=filters.descending)
     size = max(1, min(500, limit))
     start = min(max(0, offset), max(0, (len(ids) - 1) // size * size))
     selected = ids[start : start + size]
     by_id = {row.id: row for row in db.scalars(select(Lead).where(Lead.id.in_(selected)))}
-    return [by_id[i] for i in selected if i in by_id], {
-        "stats": dict(zip(("total", "website", "candidate", "unchecked"), stats[:4], strict=True)),
-        "owners": sorted(o for o in stats[4] or [] if o),
-        "all_ids": stats[5] or [],
-        "matching_ids": ids,
-        "offset": start,
-    }
+    return SalesPage(
+        leads=[by_id[i] for i in selected if i in by_id],
+        metadata={
+            "contact_stats": contact_stats,
+            "stats": dict(zip(("total", "website", "candidate", "unchecked"), stats[:4], strict=True)),
+            "owners": sorted(o for o in stats[4] or [] if o),
+            "all_ids": stats[5] or [],
+            "matching_ids": ids,
+            "offset": start,
+        },
+        contacts={i: info[i] for i in by_id},
+        states={i: states[i] for i in by_id} if states else progress(db, list(by_id)),
+    )

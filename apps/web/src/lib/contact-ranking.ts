@@ -29,9 +29,9 @@ export function contactRestriction(contact: {
   if (contact.eligibility === "blocked") return "不应联系";
 }
 
-type Candidate = { assessment?: ContactAssessment; recorded: boolean; suppressed: boolean };
+type Candidate = { requires_source_review?: boolean; assessment?: ContactAssessment; recorded: boolean; suppressed: boolean };
 export const canRecord = (candidate: Candidate) => !candidate.recorded && !candidate.suppressed;
 export const initiallyPicked = (candidate: Candidate) =>
-  canRecord(candidate) && candidate.assessment?.recommendation === "recommended";
+  canRecord(candidate) && !candidate.requires_source_review && candidate.assessment?.recommendation === "recommended";
 
 export type AutoAdmission = { status: string; reason: string; missing?: string[]; method?: string; needs_refresh?: boolean; rule_version?: string; rule_source?: string; subscriber_evidence?: { reason?: string; citations?: { quote: string; url?: string }[] } | null };

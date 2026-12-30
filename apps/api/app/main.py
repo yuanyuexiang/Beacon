@@ -88,6 +88,7 @@ async def places_no_store(request: Request, call_next):
                 "/api/files",
                 "/api/communication",
                 "/api/assignment",
+                "/api/directory",
             )
         )
         or "/google-places" in path
@@ -202,6 +203,10 @@ include_module_routers()
 
 @app.exception_handler(RequestValidationError)
 async def validation_error(request: Request, exc: RequestValidationError):
+    if request.url.path.rstrip("/") in {"/api/leads", "/api/leads/selection", "/api/leads/contacts.csv"}:
+        return JSONResponse(
+            status_code=422, content={"detail": "请检查销售线索筛选条件，指定范围每次限 1 至 5000 家门店"}
+        )
     if request.url.path.startswith("/api/google-places/settings"):
         return JSONResponse(status_code=422, content={"detail": "Google Places 配置格式无效，请核对填写内容"})
     if request.url.path.startswith("/api/ai"):

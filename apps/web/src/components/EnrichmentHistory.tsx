@@ -5,7 +5,7 @@ import { useEffect, useState } from "react";
 import { api } from "@/lib/api";
 import { usageLabel, type WorkflowUsage, WORKFLOW_TITLES, workflowSummary } from "@/lib/list-workflow";
 export type HistoryEntry = { ai_usage?:WorkflowUsage; id: string; phase: string; status: string; created_at: string; finished_at: string | null; scope: string; scope_count: number | null; step: number; steps: string[]; results: Record<string, unknown>[]; error: string | null; operator: string };
-const phases: Record<string, string> = { sync: "同步来源资料", review: "AI 核验与完善", email_backfill: WORKFLOW_TITLES.email_backfill, legacy: "历史综合任务" };
+const phases: Record<string, string> = { sync: "同步来源资料", review: "筛选与联系方式", email_backfill: WORKFLOW_TITLES.email_backfill, legacy: "历史综合任务" };
 const statuses: Record<string, string> = { pending: "等待处理", running: "进行中", completed: "已完成", partial: "部分完成，仍有待处理项", failed: "未完成", cancelled: "已结束" };
 export const historyTime = (row: HistoryEntry) => `${row.finished_at ? (["completed", "partial"].includes(row.status) ? "完成本轮" : "结束本轮") : "发起"}：${new Date(row.finished_at || row.created_at).toLocaleString("zh-CN", { hour12: false })}`;
 export const historyScope = (row: HistoryEntry) => `${row.scope === "batch" ? "本批次" : row.scope === "selected" ? "所选门店" : "历史范围未记录"}${row.scope_count == null ? "" : ` · ${row.scope_count} 家`}`;
@@ -30,9 +30,16 @@ export default function EnrichmentHistory({ batchKey, leadId, refreshKey }: { ba
   }), [url,open,refreshKey]);
   if (!url) return null;
   const latest = rows[0];
+  const stage = latest?.steps?.[latest.step];
   return <>
     <div style={{ margin: "12px 0 20px", padding: "12px 16px", background: "#fff", border: "1px solid #eee", borderRadius: 10 }} aria-label="名单完善记录">
       <Space wrap><Typography.Text strong>最近完善</Typography.Text>{error ? <Typography.Text type="warning">记录读取失败</Typography.Text> : latest ? <><span>{phases[latest.phase]}</span><Tag color={latest.status === "completed" ? "green" : "blue"}>{statuses[latest.status]}</Tag><span>{historyTime(latest)}</span><Typography.Text type="secondary">{historyScope(latest)}{["running", "pending"].includes(latest.status) ? ` · 步骤 ${Math.min(latest.step + 1, latest.steps.length)}/${latest.steps.length}` : ""}</Typography.Text></> : <span>{loaded ? "暂无可追溯的完善记录" : "正在读取…"}</span>}<Button type="link" onClick={() => setOpen(true)}>查看记录</Button></Space>
+      {latest && ["running","pending"].includes(latest.status) && stage && WORKFLOW_TITLES[stage] &&
+        <div className="sales-muted">当前步骤 · {WORKFLOW_TITLES[stage]}
+          {latest.steps.includes("contacts") && latest.step < latest.steps.indexOf("contacts") && " · 联系方式查找尚未开始"}
+        </div>}
+      {!leadId && latest?.phase === "sync" && latest.status === "completed" &&
+        <div className="sales-muted">本轮只同步了来源资料。需要补充邮箱、电话或社媒账号时，请点「查找联系方式」。</div>}
     </div>
     <Drawer title="名单完善记录" open={open} width={640} onClose={() => setOpen(false)}>
       {error && <Alert type="warning" message={error} />}

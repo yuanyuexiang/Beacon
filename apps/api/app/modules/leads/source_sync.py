@@ -16,6 +16,23 @@ if TYPE_CHECKING:
     from app.modules.leads.workflows import Workflow
 
 
+def overture_scope(db: Session, batch: Batch, task: "Workflow") -> list[str] | None:
+    """加入时的可选查找复用近期匹配。单独发起的同步仍按原范围刷新。"""
+    scope = task.scope_ids
+    if task.kind != "enrich" or task.params.get("source") != "directory" or not scope:
+        return scope
+    from app.modules.leads.enrichment import fresh as recently_checked
+
+    days = policy.Policy.model_validate(task.params["policy"]).stale_days
+    result = db.execute(
+        service.batch_members(batch.id, scope).with_only_columns(
+            Lead.id, Lead.raw["overture"]["checked_at"].as_string()
+        )
+    )
+    cached = {str(identity) for identity, at in result if recently_checked(at, days)}
+    return [identity for identity in scope if identity not in cached]
+
+
 def fresh(lead: Lead, days: int) -> bool:
     record = (lead.raw or {}).get("source_sync") or {}
     try:
@@ -107,14 +124,21 @@ def advance(db: Session, batch: Batch, task: "Workflow") -> dict:
     op = db.scalar(select(Operator).where(Operator.username == task.started_by))
     if op is None:
         raise ValueError("任务操作者不存在")
-    scope = set(task.params.get("lead_ids") or [])
-    members = [x for x in service.list_leads(db, batch.id, None, None, 0) if not scope or str(x.id) in scope]
-    for member in members:
-        apply_saved(member)
-    db.commit()
+    # 首次检查整个选定范围。后续检查点只读下一小组，避免每处理两家就反复加载整批来源原文。
+    pending = state.pop("pending_ids", None)
+    if pending is None:
+        members = service.list_leads(db, batch.id, None, None, 0, lead_ids=task.scope_ids)
+        for member in members:
+            apply_saved(member)
+        db.commit()
+        processed = set(state["processed"])
+        leads = [x for x in members if str(x.id) not in processed and not fresh(x, selected.stale_days)]
+        pending = [str(x.id) for x in leads]
+    else:
+        members = service.list_leads(db, batch.id, None, None, 0, lead_ids=pending[:2])
+        leads = [x for x in members if not fresh(x, selected.stale_days)]
     if selected.google_mode == "off" or not places_credentials.configured():
         return {**state, "done": True, "note": "Google 补充未启用或未配置；名单可以使用"}
-    leads = [x for x in members if str(x.id) not in state["processed"] and not fresh(x, selected.stale_days)]
     for index, lead in enumerate(leads[:2]):
         if cancelled(db, task.id):
             break
@@ -128,8 +152,10 @@ def advance(db: Session, batch: Batch, task: "Workflow") -> dict:
                 return {
                     **state,
                     "done": True,
-                    "remaining": len(leads) - index,
+                    "remaining": len(pending) - index,
                     "note": "Google 暂停补充：" + str(exc) + "；名单可用，稍后再次同步资料将接续未完成门店",
                 }
         state["processed"] = [*state["processed"], str(lead.id)]
-    return {**state, "remaining": max(0, len(leads) - 2), "done": len(leads) <= 2}
+    if len(pending) > 2:
+        state["pending_ids"] = pending[2:]
+    return {**state, "remaining": max(0, len(pending) - 2), "done": len(pending) <= 2}

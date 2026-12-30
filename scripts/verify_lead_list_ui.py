@@ -19,7 +19,7 @@ async def handle(route):
     if path == "/api/auth/me":
         data = {"id": "ui", "username": "ui", "role": role, "must_change_password": False}
     elif path == "/api/outreach-identity":
-        data = {"sender_identity":"Test","opt_out_text":"Let us know."}
+        data = {"sender_identity": "Test", "opt_out_text": "Let us know."}
     elif path.endswith("/enrichment-history"):
         data = []
     elif path.startswith("/api/avatars/"):
@@ -43,7 +43,15 @@ async def handle(route):
                 "business_type_id": 1,
                 "operating_type": {"category": "cafe"},
                 "communication_progress": {"status": "preparing", "contact_selected": False},
-                "list_summary": {"menu_status": "needs_review", "channels": ["email", "phone"]},
+                "list_summary": {
+                    "menu_status": "needs_review",
+                    "channels": ["email", "phone"],
+                    "contact_state": "found",
+                    "contacts": [
+                        {"id": "1", "channel": "email", "contact_ref": "hello@cafe.test", "selectable": True},
+                        {"id": "2", "channel": "phone", "contact_ref": "01632 960 000", "selectable": True},
+                    ],
+                },
             }
         ]
     else:
@@ -65,18 +73,19 @@ async def main():
         headers = await table.locator("thead th").all_text_contents()
         assert [h for h in headers if h.strip()] == [
             "门店",
-            "资料完善",
+            "联系方式",
             "负责人",
             "跟进状态",
-            "最近更新",
-            "操作",
+            "下一步",
         ], headers
         await expect(page.get_by_text("fsa:123", exact=False)).to_have_count(0)
         await expect(page.get_by_text("AB1 1AA", exact=False)).to_be_visible()
+        await expect(table).to_contain_text("hello@cafe.test")
+        await expect(table).to_contain_text("01632 960 000")
         await expect(page.get_by_role("button", name="选择联系方式", exact=True)).to_be_visible()
         await table.locator(".ant-table-row-expand-icon").first.click()
         await expect(page.get_by_text("来源：fsa:123", exact=True)).to_be_visible()
-        await expect(page.get_by_role("button",name="查看网站与来源",exact=True)).to_be_visible()
+        await expect(page.get_by_role("button", name="查看网站与来源", exact=True)).to_be_visible()
         await table.locator(".ant-table-row-expand-icon").first.click()
         Path("data/devchecks").mkdir(parents=True, exist_ok=True)
         await page.screenshot(path="data/devchecks/sales-lead-list.png", full_page=True, animations="disabled")

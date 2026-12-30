@@ -2,6 +2,7 @@
 
 import uuid
 from collections import Counter, defaultdict
+from itertools import chain
 from typing import Any
 from urllib.parse import urlparse
 
@@ -9,46 +10,33 @@ from sqlalchemy import func, select
 from sqlalchemy.dialects.postgresql import distinct_on
 from sqlalchemy.orm import Session, load_only
 
+from app.modules.leads import contact_index
 from app.modules.leads.models import Lead
 from app.modules.menus.models import FetchStatus, MenuAnalysis, MenuAsset
-from app.modules.sales.contact_visibility import visible_contacts
 from app.modules.sales.models import ChannelEligibility
 
 
-def current_contacts(db: Session, identities: list[uuid.UUID]) -> list[ChannelEligibility]:
-    rows = db.scalars(
-        select(ChannelEligibility)
-        .where(ChannelEligibility.lead_id.in_(identities))
-        .options(
-            load_only(
-                ChannelEligibility.id,
-                ChannelEligibility.lead_id,
-                ChannelEligibility.channel,
-                ChannelEligibility.contact_ref,
-                ChannelEligibility.reviewed_by,
-                ChannelEligibility.eligibility,
-                ChannelEligibility.contact_usable,
-                ChannelEligibility.created_at,
-            )
-        )
-        .order_by(ChannelEligibility.channel)
-    )
-    return visible_contacts(rows)
-
-
-def summarize(db: Session, identities: list[uuid.UUID]) -> tuple[dict[uuid.UUID, dict], Counter[uuid.UUID]]:
+def summarize(
+    db: Session, leads: list[Lead], info: dict[uuid.UUID, contact_index.ContactInfo] | None = None
+) -> tuple[dict[uuid.UUID, dict], Counter[uuid.UUID]]:
+    identities = [lead.id for lead in leads]
+    if info is None:
+        info = contact_index.index(db, identities, leads)
     result: dict[uuid.UUID, dict[str, Any]] = {
         identity: {"menu_status": "missing", "channels": []} for identity in identities
     }
     counts: Counter[uuid.UUID] = Counter()
     if not identities:
         return result, counts
-    for row in current_contacts(db, identities):
+    for row in chain.from_iterable(info[key].rows for key in identities):
         lead_id = row.lead_id
         counts[lead_id] += 1
         name = row.channel.value
         if name == "other_social":
-            host = (urlparse(row.contact_ref or "").hostname or "").lower().removeprefix("www.")
+            try:
+                host = (urlparse(row.contact_ref or "").hostname or "").lower().removeprefix("www.")
+            except ValueError:
+                host = ""
             platforms = {"x.com": "X", "twitter.com": "X", "youtube.com": "YouTube", "youtu.be": "YouTube"}
             name = next((v for k, v in platforms.items() if host == k or host.endswith("." + k)), host or "平台待确认")
         if name not in result[lead_id]["channels"]:
@@ -107,17 +95,19 @@ def summarize(db: Session, identities: list[uuid.UUID]) -> tuple[dict[uuid.UUID,
         previous = result[asset.lead_id]["menu_status"]
         if rank[state] > rank[previous]:
             result[asset.lead_id]["menu_status"] = state
-    for lead in db.scalars(select(Lead).where(Lead.id.in_(identities))):
+    for lead in leads:
         summary = result[lead.id]
+        summary.update(info[lead.id].public(lead))
         raw = lead.raw or {}
         review = raw.get("website_research") or {}
-        scan = raw.get("contacts_scan") or {}
         research = raw.get("auto_research") or {}
         own = grouped[lead.id]
         fetched = [a for a in own if a.fetch_status == FetchStatus.fetched]
         current = [latest[a.id] for a in fetched if a.id in latest and latest[a.id].input_sha256 == a.sha256]
         website = "done" if lead.website else "pending"
-        contact = "done" if summary["channels"] else "failed" if scan.get("pages_failed") else "pending"
+        contact = (
+            "done" if summary["channels"] else "failed" if info[lead.id].state in ("partial", "failed") else "pending"
+        )
         menu = (
             "done"
             if fetched
@@ -150,7 +140,7 @@ def summarize(db: Session, identities: list[uuid.UUID]) -> tuple[dict[uuid.UUID,
         summary["updated_at"] = max(updates).isoformat()
         summary["activity_times"] = {
             "website": (raw.get("source_sync") or {}).get("fetched_at") or review.get("checked_at"),
-            "contacts": scan.get("at"),
+            "contacts": info[lead.id].checked_at,
             "menus": max((a.fetched_at for a in fetched if a.fetched_at), default=None),
             "analysis": max((a.created_at for a in current), default=None),
         }

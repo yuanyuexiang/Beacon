@@ -37,7 +37,7 @@ type Issue = { issue_code: string; fact: string; severity: string; confirmed: bo
 type Candidates = { extraction_quality?: { warnings: string[]; item_numbers: number[]; note: string }; pdf_links?: string[]; image_candidates?: { src: string; alt: string }[]; iframes?: string[] };
 type Analysis = { id: string; version: number; parent_version: number | null; status: string; engine: string; engine_version: string | null; review_state: string | null; items: Item[] | null; issues: Issue[] | null; measurements: (Record<string, unknown> & Candidates) | null; error: string | null };
 type Elig = { suppressed?: boolean; auto_admission?: AutoAdmission | null; recommendation?: ContactAssessment | null; id: string; channel: string; contact_ref: string | null; contact_source: string | null; contact_usable: string; eligibility: string };
-type ContactCandidate = { assessment?: ContactAssessment; evidence?: { page_url: string; text: string }[]; kind: string; channel: string; value: string; sources: { type: string; ref: string }[]; personal: boolean; mobile: boolean; recorded: boolean; eligibility: string | null; contact_usable?: string | null; suppressed: boolean };
+type ContactCandidate = { requires_source_review?: boolean; assessment?: ContactAssessment; evidence?: { page_url: string; text: string }[]; kind: string; channel: string; value: string; sources: { type: string; ref: string }[]; personal: boolean; mobile: boolean; recorded: boolean; eligibility: string | null; contact_usable?: string | null; suppressed: boolean };
 type ContactLookup = { ai?: { status: string; reason: string }; candidates: ContactCandidate[]; notice: string; website: { url: string; pages: { url: string; ok: boolean; error: string | null }[] } | null };
 const CONTACT_KIND: Record<string, string> = { email: "邮箱", phone: "电话", whatsapp: "WhatsApp", instagram: "Instagram", facebook: "Facebook", tiktok: "TikTok", x: "X", linkedin: "LinkedIn", youtube: "YouTube", contact_form: "联系表单" };
 const contactKey = (c: ContactCandidate) => `${c.kind}|${c.value}`;
@@ -445,6 +445,7 @@ export default function LeadDetail() {
             { title: "提示", width: 220, render: (_, c) => {
               const restriction = contactRestriction(c, progress === "suppressed");
               return <Space size={[0, 4]} wrap>
+                {c.requires_source_review && <Tag color="orange">多个地点，请核对门店后再记录</Tag>}
                 {c.personal && <Tag color="orange">可能是个人邮箱</Tag>}
                 {c.mobile && <Tag>手机号</Tag>}
                 {restriction && <Tag color="red">{restriction}</Tag>}

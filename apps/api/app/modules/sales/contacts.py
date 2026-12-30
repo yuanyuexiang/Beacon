@@ -1,6 +1,8 @@
 """联系方式查找与记录：官网页面 + 已存的 Overture 数据 → 候选；人工勾选后记为渠道准入行。
 记录只表示“找到了这个联系方式及其来源”：新记录的可用性与准入保持 unknown，可逐条预览确认。原审核结果保留。"""
 
+import hashlib
+import json
 import threading
 import uuid
 from collections.abc import Callable
@@ -70,14 +72,25 @@ def scan_websites(urls: list[str]) -> dict[str, dict[str, Any] | Exception]:
         return dict(zip(unique, pool.map(one, unique), strict=True))
 
 
+def _places(lead: Lead) -> list[dict]:
+    rows = ((lead.raw or {}).get("source_sync") or {}).get("candidates")
+    return [p for p in rows if isinstance(p, dict)] if isinstance(rows, list) else []
+
+
+def _strings(values: list | None) -> list[str]:
+    if not isinstance(values, list):
+        return []
+    return [v.strip() for v in values if isinstance(v, str) and v.strip()]
+
+
 def website_sources(lead: Lead) -> list[str]:
     """Current/manual website first, then distinct source websites; never rewrite the lead."""
     raw = lead.raw or {}
     urls = [lead.website]
-    urls += [c.get("website") for c in (raw.get("source_sync") or {}).get("candidates", [])]
+    urls += [c.get("website") for c in _places(lead)]
     ov = raw.get("overture") or {}
     if ov.get("matched"):
-        urls += ov.get("websites") or []
+        urls += _strings(ov.get("websites"))
     unique: dict[str, str] = {}
     for url in urls:
         if not isinstance(url, str):
@@ -96,6 +109,48 @@ def website_sources(lead: Lead) -> list[str]:
 def crawl_sources(lead: Lead) -> list[str]:
     """社媒主页作为直接联系值保留，不占用四个官网回退名额。"""
     return [url for url in website_sources(lead) if not is_social_url(url)][:4]
+
+
+def source_signature(lead: Lead) -> str | None:
+    """批量和单店共享可查来源。首选官网不变时也要识别新增的备选官网、电话或社媒。"""
+    raw = lead.raw or {}
+    ov = raw.get("overture") or {}
+    places = _places(lead)
+    urls = [url for url in website_sources(lead) if not is_social_url(url) or wc.classify_link(url)]
+    phones = _strings([c.get("phone") for c in places])
+    socials = []
+    if ov.get("matched"):
+        phones.extend(_strings(ov.get("phones")))
+        socials = [url for url in _strings(ov.get("socials")) if wc.classify_link(url)]
+    if not (urls or any(phones) or socials):
+        return None
+    data = [
+        urls,
+        phones,
+        socials,
+        [(c.get("place_id"), c.get("postcode_match"), c.get("phone")) for c in places],
+        (raw.get("google_places_link") or {}).get("place_id"),
+    ]
+    return hashlib.sha256(json.dumps(data, ensure_ascii=False).encode()).hexdigest()
+
+
+def _place_phones(lead: Lead) -> list[tuple[str, str, bool]]:
+    """保留各地点的候选。号码冲突时，仅自动采用明确关联或唯一邮编匹配的地点。"""
+    raw = lead.raw or {}
+    linked = (raw.get("google_places_link") or {}).get("place_id")
+    numbers = []
+    for place in _places(lead):
+        value = place.get("phone")
+        if isinstance(value, str) and value.strip():
+            numbers.append((place, wc.normalize_uk_phone(value) or value.strip()))
+    matched = {phone for place, phone in numbers if place.get("postcode_match")}
+    conflict = len({phone for _, phone in numbers}) > 1
+    approved = {
+        phone
+        for place, phone in numbers
+        if (place.get("place_id") == linked if linked else not conflict or matched == {phone})
+    }
+    return [(phone, f"Google Places:{place.get('place_id')}", phone not in approved) for place, phone in numbers]
 
 
 def cached_scan(lead: Lead, url: str) -> dict[str, Any] | None:
@@ -228,22 +283,17 @@ def find_contacts(db: Session, lead: Lead, website_scan: dict[str, Any] | None =
     ov = (lead.raw or {}).get("overture") or {}
     if ov.get("matched"):
         ref = f"overture:{ov.get('place_id')}（名称相似度 {ov.get('similarity')}，距离 {ov.get('distance_m')} 米）"
-        for phone in ov.get("phones") or []:
-            add("phone", wc.normalize_uk_phone(phone) or str(phone).strip(), "overture", ref)
-        for url in ov.get("socials") or []:
+        for phone in _strings(ov.get("phones")):
+            add("phone", wc.normalize_uk_phone(phone) or phone, "overture", ref)
+        for url in _strings(ov.get("socials")):
             hit = wc.classify_link(url)
             if hit:
                 add(*hit, "overture", ref)
 
-    for place in ((lead.raw or {}).get("source_sync") or {}).get("candidates", []):
-        phone = place.get("phone")
-        if phone:
-            add(
-                "phone",
-                wc.normalize_uk_phone(phone) or str(phone).strip(),
-                "google_places",
-                f"Google Places:{place.get('place_id')}",
-            )
+    for phone, source, ambiguous in _place_phones(lead):
+        candidate = add("phone", phone, "google_places", source)
+        if ambiguous and all(s["type"] == "google_places" for s in candidate["sources"]):
+            candidate["requires_source_review"] = True
 
     out = sorted(found.values(), key=lambda c: KIND_ORDER.index(c["kind"]))
     for c in out:
@@ -346,7 +396,7 @@ def review_contacts(db: Session, lead: Lead, website_scan: dict[str, Any] | None
     from app.modules.leads import website_review
     from app.modules.leads.google_places import _lead
 
-    original = website_review.snapshot(lead)
+    original = website_review.snapshot(lead), source_signature(lead)
     found = find_contacts(db, lead, website_scan)
     meta = contact_ranking.rank(lead, found)
     from app.modules.leads import policy
@@ -355,7 +405,7 @@ def review_contacts(db: Session, lead: Lead, website_scan: dict[str, Any] | None
     selected = policy.current(db)
     prepared = admission.prepare(lead, found, selected)
     locked = _lead(db, lead.id, lock=True)
-    if website_review.snapshot(locked) != original:
+    if (website_review.snapshot(locked), source_signature(locked)) != original:
         raise ValueError("查找期间门店或官网发生变化，已保留最新资料，请重新查找")
     preserve_partial_review(locked, found, meta)
     found["ai"] = meta
@@ -374,11 +424,14 @@ def review_contacts(db: Session, lead: Lead, website_scan: dict[str, Any] | None
 
 
 def collect(db: Session, lead: Lead, website_scan: dict[str, Any] | None = None) -> dict[str, Any]:
-    """保存所有来源联系方式，AI 只排序，不决定是否展示；不改变既有准入。"""
+    """保存未拒收的来源联系方式。冲突地点电话待人工核对，AI 只排序，不决定是否展示。"""
     found = review_contacts(db, lead, website_scan)
-    items, held = [], 0
+    items, held, unconfirmed = [], 0, []
     for c in found["candidates"]:
         if c["recorded"] or c["suppressed"] or service.is_suppressed(db, lead.id, c["value"]):
+            continue
+        if c.get("requires_source_review"):
+            unconfirmed.append(c["value"])
             continue
         if c["assessment"]["recommendation"] != "recommended":
             held += 1
@@ -400,6 +453,8 @@ def collect(db: Session, lead: Lead, website_scan: dict[str, Any] | None = None)
         ),
         "recorded": result["created"],
         "held_for_review": held,
+        "unconfirmed_phones": unconfirmed,
+        "source_signature": source_signature(lead),
         "pages_ok": sum(1 for p in pages if p["ok"]),
         "pages_failed": sum(1 for p in pages if not p["ok"]),
         "website": lead.website,

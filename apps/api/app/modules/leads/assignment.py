@@ -216,20 +216,24 @@ def return_assignment(
     return {"status": "returned"}
 
 
-@router.post("/assignment/apply")
-def assign(body: AssignIn, db: Session = Depends(get_db), op: Operator = Depends(manager)):
+def lock_assignment(db: Session, op: Operator, assigned_to: str | None) -> None:
     # 与两个发送 worker 同序锁定，避免交接与发送确认交错。
     for key in (470012, 480012):
         db.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": key})
-    if not body.reason.strip():
-        raise HTTPException(422, "请填写分配或转交原因")
     lock_current(db, op)
     if op.role not in {"admin", "director"}:
         raise HTTPException(403, "分配权限已变化")
-    if body.assigned_to:
-        target = db.scalar(select(Operator).where(Operator.username == body.assigned_to).with_for_update())
+    if assigned_to:
+        target = db.scalar(select(Operator).where(Operator.username == assigned_to).with_for_update())
         if not target or not target.is_active or target.role != "member":
             raise HTTPException(422, "接收人必须为有效业务成员")
+
+
+@router.post("/assignment/apply")
+def assign(body: AssignIn, db: Session = Depends(get_db), op: Operator = Depends(manager)):
+    if not body.reason.strip():
+        raise HTTPException(422, "请填写分配或转交原因")
+    lock_assignment(db, op, body.assigned_to)
     output = []
     for identity, expected in sorted(body.expected.items()):
         try:

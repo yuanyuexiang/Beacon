@@ -150,8 +150,8 @@ async def main():
         for value in (EXISTING, PHONE, SUPPRESSED):
             await expect(checkbox(value)).to_be_disabled()
             await expect(checkbox(value)).not_to_be_checked()
-        await expect(modal.get_by_text("在抑制名单", exact=True)).to_be_visible()
-        await expect(modal.get_by_text("已标无效", exact=True)).to_be_visible()
+        await expect(candidates.filter(has_text=SUPPRESSED).get_by_text("已拒收", exact=True)).to_be_visible()
+        await expect(candidates.filter(has_text=EXISTING).get_by_text("已标记无效", exact=True)).to_be_visible()
         for address in (SUPPRESSED, EXISTING):
             await expect(candidates.filter(has_text=address).locator("a[href^='mailto:']")).to_have_count(0)
         await expect(modal.get_by_role("button", name="记录所选 1 项")).to_be_enabled()

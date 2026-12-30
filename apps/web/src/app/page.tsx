@@ -1,7 +1,7 @@
 "use client";
 import { CheckCircleOutlined, DollarOutlined, FileSearchOutlined, MessageOutlined, PhoneOutlined, ShopOutlined, StarOutlined, TagsOutlined } from "@ant-design/icons";
 import { Button, Card, Col, Empty, Row, Select, Table, Tag, Typography } from "antd";
-import Link from "next/link";
+import { useOperator } from "@/lib/auth";
 import { useEffect, useState } from "react";
 import { api } from "@/lib/api";
 import { BRAND, Bars, HeroBand, StatCard } from "@/components/ui";
@@ -24,6 +24,9 @@ const STEPS: { code: string; label: string; icon: React.ReactNode; color: string
 ];
 
 export default function Dashboard() {
+  const { me } = useOperator();
+  const manager = me?.role === "admin" || me?.role === "director";
+  const member = me?.role === "member";
   const [batches, setBatches] = useState<Batch[]>([]);
   const [key, setKey] = useState<string>();
   const [summary, setSummary] = useState<Summary | null>(null);
@@ -47,7 +50,9 @@ export default function Dashboard() {
       <HeroBand kicker="DASHBOARD" title="仪表盘" subtitle="按批次查看从候选到报价的完整漏斗；所有数字按门店去重，分母为零记为不适用。"
         extra={<>
           <Select style={{ width: 300 }} value={key} onChange={setKey} placeholder="选择批次" options={batches.map((x) => ({ value: x.batch_key, label: `${x.batch_key}（${x.region ?? x.country}，${x.candidate_count ?? "?"} 家）` }))} />
-          <Link href="/leads"><Button type="primary">去建名单</Button></Link>
+          <Button type="primary" href={manager ? "/directory" : "/leads"}>
+            {manager ? "从门店池选店" : member ? "我的门店" : "查看销售线索"}
+          </Button>
         </>}>
         {s && <div style={{ marginTop: 18, display: "flex", gap: 24, flexWrap: "wrap", fontSize: 12, color: "rgba(255,255,255,0.75)" }}>
           <span>商业状态：<Tag color={sent ? "gold" : "default"} style={{ marginInlineEnd: 0 }}>{sent ? "已触达，待复盘" : "未验证（无实际触达）"}</Tag></span>
@@ -57,7 +62,8 @@ export default function Dashboard() {
         </div>}
       </HeroBand>
       <Today />
-      {!s ? <Card><Empty description="没有批次。先到「批次与线索」用 FSA 建立候选。" /></Card> : (
+      {!s ? <Card><Empty description={key ? "暂无这份名单的统计数据" : manager ? "暂无销售名单。可从门店池选店建立名单。" :
+        member ? "暂无分配给你的门店" : "暂无可查看的销售名单"} /></Card> : (
         <>
           <Row gutter={[16, 16]}>
             {STEPS.map((st) => (

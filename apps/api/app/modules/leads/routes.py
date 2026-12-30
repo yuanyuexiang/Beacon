@@ -2,7 +2,7 @@ import uuid
 from datetime import datetime
 from typing import Literal
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile, status
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Response, UploadFile, status
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
@@ -34,6 +34,9 @@ def idle_run(run_id: uuid.UUID, db: Session = Depends(get_db)):
         raise HTTPException(404, "运行不存在")
     if "email_backfill" in run.steps:
         raise HTTPException(409, "请从名单任务继续或重试邮箱补查")
+    if db.scalar(select(workflows.Workflow.id).where(workflows.Workflow.contact_run_id == run.id)):
+        # 独立运行的 resume 会纳入后来加入的门店，不能用于名单工作流已冻结的范围。
+        raise HTTPException(409, "本次查找已固定门店范围，请从名单任务继续或重试")
     batch = db.get(Batch, run.batch_id)
     assert batch is not None
     with workflows.lock(db, batch):
@@ -306,22 +309,68 @@ def list_leads(
     op: Operator = Depends(current_operator),
     filters: paging.ListFilters = Depends(),
 ) -> list[LeadOut] | dict:
+    return _list_leads(batch_key, screening_class, limit, offset, db, op, filters)
+
+
+class LeadSelection(BaseModel):
+    lead_ids: list[uuid.UUID] = Field(min_length=1, max_length=5000)
+
+
+@router.post("/leads/selection")
+def list_selected_leads(
+    body: LeadSelection,
+    batch_key: str | None = None,
+    screening_class: ScreeningClass | None = None,
+    limit: int = 100,
+    offset: int = 0,
+    db: Session = Depends(get_db),
+    op: Operator = Depends(current_operator),
+    filters: paging.ListFilters = Depends(),
+) -> dict:
+    """固定选中的 ID 与当前用户、目标名单取交集。即使无匹配项也不回退到全量。"""
+    result = _list_leads(batch_key, screening_class, limit, offset, db, op, filters, body.lead_ids)
+    assert isinstance(result, dict)
+    return result
+
+
+@router.post("/leads/contacts.csv")
+def export_selected_contacts(body: LeadSelection, db: Session = Depends(get_db)) -> Response:
+    from app.modules.leads.contact_index import export_csv
+
+    return Response(
+        export_csv(db, body.lead_ids),
+        media_type="text/csv",
+        headers={"Content-Disposition": 'attachment; filename="contacts.csv"'},
+    )
+
+
+def _list_leads(
+    batch_key: str | None,
+    screening_class: ScreeningClass | None,
+    limit: int,
+    offset: int,
+    db: Session,
+    op: Operator,
+    filters: paging.ListFilters,
+    selection: list[uuid.UUID] | None = None,
+) -> list[LeadOut] | dict:
     batch_id = None
     if batch_key:
         b = service.get_batch_by_key(db, batch_key)
         if b is None:
             raise HTTPException(status.HTTP_404_NOT_FOUND, "批次不存在")
         batch_id = b.id
-    if filters.paged:
-        leads, metadata = paging.page(db, batch_id, screening_class, op, filters, offset, limit)
-    else:
-        leads = list(service.list_leads(db, batch_id, screening_class, min(limit, 500), offset))
     from app.modules.leads.list_summary import summarize
     from app.modules.sales.activity import progress
 
-    identities = [lead.id for lead in leads]
-    states = progress(db, identities)
-    summaries, counts = summarize(db, identities)
+    page = None
+    if filters.paged or selection is not None:
+        page = paging.page(db, batch_id, screening_class, op, filters, offset, limit, selection)
+        leads, states = page.leads, page.states
+    else:
+        leads = list(service.list_leads(db, batch_id, screening_class, min(limit, 500), offset))
+        states = progress(db, [lead.id for lead in leads])
+    summaries, counts = summarize(db, leads, page.contacts if page else None)
     out = []
     for lead in leads:
         row = LeadOut.model_validate(lead)
@@ -329,7 +378,7 @@ def list_leads(
         row.communication_progress = states[lead.id]
         row.list_summary = summaries[lead.id]
         out.append(row)
-    return {"items": out, **metadata} if filters.paged else out
+    return {"items": out, **page.metadata} if page else out
 
 
 @router.get("/leads/{lead_id}", response_model=LeadOut)
@@ -341,7 +390,7 @@ def get_lead(lead_id: uuid.UUID, db: Session = Depends(get_db), op: Operator = D
     from app.modules.sales.activity import progress
 
     row = LeadOut.model_validate(lead)
-    summaries, counts = summarize(db, [lead.id])
+    summaries, counts = summarize(db, [lead])
     row.list_summary = summaries[lead.id]
     row.communication_progress = progress(db, [lead.id])[lead.id]
     row.contact_count = counts[lead.id]

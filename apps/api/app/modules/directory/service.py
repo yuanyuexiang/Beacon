@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import uuid
 from datetime import UTC, datetime, timedelta
 
 from fastapi import HTTPException
@@ -236,9 +237,10 @@ def add_to_batch(
     )
     if exclude_awaiting:
         entries = [e for e in entries if e.data["raw"].get("RatingValue") != "AwaitingInspection"]
-    existing_members = {m.lead_id for m in db.scalars(select(BatchLead).where(BatchLead.batch_id == batch.id))}
-    existing_keys = (
-        set(db.scalars(select(Lead.source_key).where(Lead.id.in_(existing_members)))) if existing_members else set()
+    existing_keys = set(
+        db.scalars(
+            select(Lead.source_key).join(BatchLead, BatchLead.lead_id == Lead.id).where(BatchLead.batch_id == batch.id)
+        )
     )
     fetched = len(entries)
     already = sum(e.data["source_key"] in existing_keys for e in entries)
@@ -246,45 +248,61 @@ def add_to_batch(
     pool = len(entries)
     if limit is not None:
         entries = entries[:limit]
+    added, created = attach_entries(db, batch, region, type_ids, entries, operator)
+    return {
+        "added_ids": [str(i) for i in added],
+        "fetched": fetched,
+        "pool": pool,
+        "already_in_list": already,
+        "selected": len(entries),
+        "created": len(created),
+        "linked": len(entries) - len(created),
+        "skipped": 0,
+        "directory_synced_at": region.last_success_at.isoformat() if region.last_success_at else None,
+        "business_type_ids": type_ids,
+    }
+
+
+def attach_entries(
+    db: Session,
+    batch: Batch,
+    region: Region,
+    type_ids: list[int],
+    entries: list[Entry],
+    operator: str | None,
+    *,
+    selection: str = "全量／稳定顺序",
+) -> tuple[list[uuid.UUID], set[uuid.UUID]]:
+    """调用方已锁定名单、排除已有成员。只增加关联，绝不覆盖已有门店资料。"""
+    authority_id = region.authority_id
     order = db.scalar(select(func.max(BatchLead.sample_order)).where(BatchLead.batch_id == batch.id)) or 0
-    created = linked = 0
-    for entry in entries:
-        data = entry.data
-        lead = db.scalar(select(Lead).where(Lead.source_key == data["source_key"]))
-        if lead is None:
-            # 不同名单同时选中同一来源门店时，仅新建一个 Lead，不覆盖已有人工字段。
-            inserted_id = db.scalar(
-                insert(Lead)
-                .values(
-                    source_key=data["source_key"],
-                    source_name="fsa",
-                    name=data["name"],
-                    address=data["address"],
-                    postcode=data["postcode"],
-                    lat=data["lat"],
-                    lng=data["lng"],
-                    raw=data["raw"],
-                    screening_class=ScreeningClass.unchecked,
-                )
-                .on_conflict_do_nothing(index_elements=[Lead.source_key])
-                .returning(Lead.id)
+    fields = ("source_key", "name", "address", "postcode", "lat", "lng", "raw")
+    keys = [e.data["source_key"] for e in entries]
+    existing = dict(db.execute(select(Lead.source_key, Lead.id).where(Lead.source_key.in_(keys))).all())
+    new_rows = [
+        {**{k: e.data[k] for k in fields}, "source_name": "fsa", "screening_class": ScreeningClass.unchecked}
+        for e in entries
+        if e.data["source_key"] not in existing
+    ]
+    created: set[uuid.UUID] = set()
+    if new_rows:
+        # 另一名单并发选中同一门店时只创建一个主档。后续批量读回本次新建和并发复用的主键。
+        created.update(
+            db.scalars(
+                insert(Lead).on_conflict_do_nothing(index_elements=[Lead.source_key]).returning(Lead.id), new_rows
             )
-            lead = db.scalar(select(Lead).where(Lead.source_key == data["source_key"]))
-            assert lead is not None
-            if inserted_id is not None:
-                created += 1
-            else:
-                linked += 1
-        else:
-            linked += 1  # 已有线索的人工字段、官网、分析、联系方式都不覆盖。
+        )
+        existing.update(db.execute(select(Lead.source_key, Lead.id).where(Lead.source_key.in_(keys))).all())
+    members = [existing[key] for key in keys]
+    for entry, lead_id in zip(entries, members, strict=True):
         order += 1
         db.add(
             BatchLead(
                 batch_id=batch.id,
-                lead_id=lead.id,
+                lead_id=lead_id,
                 sample_order=order,
                 source_snapshot={
-                    **data,
+                    **entry.data,
                     "sync_id": str(entry.last_seen_run_id),
                     "fhrsid": entry.fhrsid,
                     "authority_id": authority_id,
@@ -292,7 +310,7 @@ def add_to_batch(
                 source_synced_at=entry.last_seen_at,
             )
         )
-        existing_members.add(lead.id)
+    db.flush()
     previous_types = {
         int(t) for t in (batch.business_type or "").removeprefix("fsa:").split(",") if t in {"1", "7843", "7844"}
     }
@@ -300,9 +318,10 @@ def add_to_batch(
     batch.source_name, batch.source_licence = "fsa", "OGL-3.0"
     batch.source_version = region.last_success_at.isoformat() if region.last_success_at else None
     batch.sampling_method = (
-        f"FSA 门店池 localAuthorityId={authority_id} businessTypeIds={type_ids}；全量／稳定顺序；成员来源快照保留"
+        f"FSA 门店池 localAuthorityId={authority_id} businessTypeIds={type_ids}；{selection}；成员来源快照保留"
     )
-    batch.sampling_seed, batch.candidate_count = None, len(existing_members)
+    batch.sampling_seed = None
+    batch.candidate_count = db.scalar(select(func.count()).select_from(BatchLead).where(BatchLead.batch_id == batch.id))
     db.add(
         ImportRun(
             batch_id=batch.id,
@@ -310,21 +329,11 @@ def add_to_batch(
             file_sha256=hashlib.sha256(json.dumps([e.fhrsid for e in entries]).encode()).hexdigest(),
             operator=operator,
             row_count=len(entries),
-            created_count=created,
-            linked_count=linked,
+            created_count=len(created),
+            linked_count=len(members) - len(created),
             skipped_count=0,
             error_count=0,
             errors=[],
         )
     )
-    return {
-        "fetched": fetched,
-        "pool": pool,
-        "already_in_list": already,
-        "selected": len(entries),
-        "created": created,
-        "linked": linked,
-        "skipped": 0,
-        "directory_synced_at": region.last_success_at.isoformat() if region.last_success_at else None,
-        "business_type_ids": type_ids,
-    }
+    return members, created

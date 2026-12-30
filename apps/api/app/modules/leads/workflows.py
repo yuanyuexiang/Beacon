@@ -45,6 +45,12 @@ class Workflow(UUIDPk, Timestamped, Base):
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     started_by: Mapped[str] = mapped_column(String(64), nullable=False)
 
+    @property
+    def scope_ids(self) -> list[str] | None:
+        """没有快照的旧任务沿用原行为。已冻结的空范围不能回退到整份名单。"""
+        explicit = self.params.get("lead_ids")
+        return explicit if explicit is not None else (self.history_scope or {}).get("lead_ids")
+
 
 class WorkflowIn(BaseModel):
     kind: Literal["create", "enrich", "append"] = "enrich"
@@ -116,6 +122,14 @@ def ensure_idle(db: Session, batch: Batch) -> None:
 
 
 def start(db: Session, batch: Batch, body: WorkflowIn, by: str) -> Workflow:
+    task = prepare(db, batch, body, by)
+    db.commit()
+    db.refresh(task)
+    return task
+
+
+def prepare(db: Session, batch: Batch, body: WorkflowIn, by: str) -> Workflow:
+    """创建未提交的任务，允许与门店池成员、分配及审计在同一事务落库。"""
     ensure_idle(db, batch)
     if body.phase == email_backfill.PHASE and body.kind != "enrich":
         raise HTTPException(422, "仅支持对已有名单补查邮箱")
@@ -159,11 +173,7 @@ def start(db: Session, batch: Batch, body: WorkflowIn, by: str) -> Workflow:
                 select(BatchLead.lead_id).where(BatchLead.batch_id == batch.id, BatchLead.lead_id.in_(body.lead_ids))
             )
         )
-        if (
-            body.kind != "enrich"
-            or body.phase not in {"review", email_backfill.PHASE}
-            or not set(body.lead_ids) <= members
-        ):
+        if body.kind != "enrich" or not set(body.lead_ids) <= members:
             raise HTTPException(422, "所选门店必须属于当前名单且支持所选完善方式")
         params["lead_ids"] = [str(x) for x in dict.fromkeys(body.lead_ids)]
     if body.kind == "enrich":
@@ -200,8 +210,7 @@ def start(db: Session, batch: Batch, body: WorkflowIn, by: str) -> Workflow:
         started_by=by,
     )
     db.add(task)
-    db.commit()
-    db.refresh(task)
+    db.flush()
     return task
 
 
@@ -255,6 +264,12 @@ def advance(db: Session, batch: Batch, task: Workflow) -> Workflow:
                 p["sample_n"],
                 task.started_by,
             )
+            ids = result.pop("added_ids")
+            task.history_scope = {
+                "kind": "selected" if task.kind == "append" else "batch",
+                "count": len(ids),
+                "lead_ids": ids,
+            }
         elif stage == "fsa":
             p = task.params
             result = service.sync_fsa(
@@ -271,10 +286,16 @@ def advance(db: Session, batch: Batch, task: Workflow) -> Workflow:
                 commit=False,
             )
         elif stage == "overture":
+            from app.modules.leads import source_sync
+
+            scope_ids = source_sync.overture_scope(db, batch, task)
             try:
-                result = service.enrich_overture(db, batch)
+                if scope_ids == [] and task.scope_ids:
+                    result = {"leads": 0, "note": "本次加入的门店已有近期 Overture 结果，已复用"}
+                else:
+                    result = service.enrich_overture(db, batch, lead_ids=scope_ids)
             except Exception:
-                if task.params.get("phase") != "sync":
+                if task.params.get("phase") not in {"sync", "review"}:
                     raise
                 db.rollback()
                 result = {"note": "Overture 补充未完成，已有资料保留；继续 Google 补充，可稍后再次同步"}
@@ -294,9 +315,7 @@ def advance(db: Session, batch: Batch, task: Workflow) -> Workflow:
                 save_progress(db, task)
                 return task
         elif stage == "screen":
-            result = service.auto_screen(
-                db, batch, policy_data=task.params.get("policy"), lead_ids=task.params.get("lead_ids")
-            )
+            result = service.auto_screen(db, batch, policy_data=task.params.get("policy"), lead_ids=task.scope_ids)
         else:
             backfill = stage == email_backfill.PHASE
             scope = (task.history_scope or {}).get("lead_ids", [])
@@ -325,7 +344,7 @@ def advance(db: Session, batch: Batch, task: Workflow) -> Workflow:
                     job.status, job.error = runs.JobStatus.pending, None
             save_progress(db, task)
             if not backfill:
-                runs.plan_jobs(db, run, batch, lead_ids=task.params.get("lead_ids"))
+                runs.plan_jobs(db, run, batch, lead_ids=task.scope_ids)
             remaining_before = (run.totals or {}).get("pending")
             started = time.monotonic()
             runs.execute(db, run, max_jobs=5 if backfill else 20, should_stop=lambda: cancelled(db, task.id))
@@ -356,7 +375,7 @@ def advance(db: Session, batch: Batch, task: Workflow) -> Workflow:
         if cancelled(db, task.id):
             db.refresh(task)
             return task
-        if not task.history_scope and task.steps[task.step] in {"pool", "fsa"}:
+        if not task.history_scope and stage == "fsa":
             ids = [str(x.id) for x in service.list_leads(db, batch.id, None, None, 0)]
             task.history_scope = {"kind": "batch", "count": len(ids), "lead_ids": ids}
         task.results = task.results[: task.step] + [result]

@@ -6,6 +6,12 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## 当前状态与依据
 
+2026-12-30 门店池与销售线索。管理员／销售总监按范围预览后建名单或追加，按需只查新成员。跨名单按门店去重，成员只见自己的门店。旧名单可直接查看已存联系方式。先更新后端和名单进程，再更新网页，无新增迁移，无需更换手机助手。详见[操作手册](docs/操作手册.md#门店池与销售线索)。
+
+- 后端专项 `cd apps/api && uv run pytest tests/test_sales_workspace.py tests/test_directory_join.py tests/test_list_workflows.py tests/test_assignment.py -q`。
+- 网页专项 `pnpm --filter beacon-web test tests/sales-workspace.test.ts tests/directory-join.test.ts tests/list-workflow.test.ts`。
+- 浏览器在本机 3000 端口运行网页后执行 `uv run --project apps/api --extra maps-worker python scripts/verify_sales_workspace_ui.py`。同样运行 `scripts/verify_directory_ui.py`、`scripts/verify_list_workflows_ui.py`、`scripts/verify_lead_list_ui.py` 和 `scripts/verify_assignment_ui.py`。全部使用模拟接口，不写真实名单，不发送消息。
+
 手机 Gmail 与 WhatsApp 等渠道并列。1.0.8（协议 5）使用本人手机 Gmail 当前账号，仅首次等待正文框就绪，写入客户资料前核对实际发件地址，兼容 1.0.6 已确认的协议 4 邮件。迁移头仍为 `d187a0010001`。先更新后端和网页，再升级手机。后端验证用 `cd apps/api && uv run pytest tests/test_mobile_gmail.py tests/test_migrations.py tests/test_sendflow.py tests/test_mobile.py tests/test_gmail.py tests/test_conversations.py -q`，网页及手机渠道规则用 `pnpm --filter beacon-web test`。全模拟浏览器用 `uv run --project apps/api --extra maps-worker python scripts/verify_simple_send_ui.py`、`scripts/verify_mobile_ui.py`、`scripts/verify_customer_conversations_ui.py`（同样通过 uv 运行）。实际发信需另行授权，见[手机 Gmail 计划与实测](plan/mobile-gmail.md)。
 
 工作台基础迁移 `d186a0010001` 与验收边界见[五轮优化说明](plan/workbench-optimization.md)。可选独立名单进程为 `cd apps/api && uv run python -m app.modules.leads.worker`，采用时关闭 API 内的名单线程。默认部署不变。专项验证为 `cd apps/api && uv run pytest tests/test_communication.py tests/test_assignment.py tests/test_conversations.py tests/test_mobile.py tests/test_mobile_notifications.py tests/test_workflow_worker.py -q`。浏览器回归按说明使用全模拟接口。

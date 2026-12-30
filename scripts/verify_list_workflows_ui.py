@@ -10,7 +10,7 @@ import copy
 import json
 import re
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 from playwright.async_api import async_playwright, expect
 
@@ -36,10 +36,9 @@ def make_task(key, body):
         "status": "pending",
         "step": 0,
         "steps": (
-            ["google", "screen", "contacts"]
+            ["google_sync", "screen", "contacts"]
             if body.get("phase") == "review"
-            else (["pool"] if body["kind"] != "enrich" else [])
-            + ["overture", "google_sync"]
+            else (["pool"] if body["kind"] != "enrich" else []) + ["overture", "google_sync"]
         ),
         "params": {**body, "seed": None},
         "results": [],
@@ -57,8 +56,7 @@ async def handle(route):
     path = urlsplit(request.url).path
     body = (
         request.post_data_json
-        if request.method == "POST"
-        and request.headers.get("content-type", "").startswith("application/json")
+        if request.method == "POST" and request.headers.get("content-type", "").startswith("application/json")
         else None
     )
     requests.append((request.method, path, body))
@@ -105,10 +103,28 @@ async def handle(route):
         )
         status = 201
     elif path == "/api/leads":
-        from urllib.parse import parse_qs
-
-        key = parse_qs(urlsplit(request.url).query)["batch_key"][0]
-        result = leads.get(key, [])
+        query = parse_qs(urlsplit(request.url).query)
+        assert query.get("paged") == ["true"]
+        key = query.get("batch_key", [None])[0]
+        all_rows = leads.get(key, []) if key else [row for stores in leads.values() for row in stores]
+        rows = [
+            row
+            for row in all_rows
+            if query.get("missing") != ["email"] or "email" not in row.get("list_summary", {}).get("channels", [])
+        ]
+        result = {
+            "items": rows,
+            "all_ids": [row["id"] for row in all_rows],
+            "matching_ids": [row["id"] for row in rows],
+            "owners": [],
+            "offset": 0,
+            "stats": {
+                "total": len(all_rows),
+                "website": sum(bool(r["website"]) for r in all_rows),
+                "candidate": 0,
+                "unchecked": len(all_rows),
+            },
+        }
     elif "/workflow" in path:
         key = path.split("/")[3]
         if request.method == "GET":
@@ -135,9 +151,7 @@ async def handle(route):
         result = {"created_count": 1, "linked_count": 0, "error_count": 0}
     else:
         raise AssertionError(path)
-    await route.fulfill(
-        status=status, content_type="application/json", body=json.dumps(result)
-    )
+    await route.fulfill(status=status, content_type="application/json", body=json.dumps(result))
 
 
 async def background(key):
@@ -198,25 +212,25 @@ async def background(key):
                     "done": True,
                     "note": "Google quota; list available",
                 }
-            elif stage == "google":
-                r = {"verified": 1, "review": 1, "failed": 0, "done": True}
             elif stage == "screen":
                 r = {"counts": {"unchecked": len(leads[key])}}
             elif stage == "email_backfill":
-                ids = t["params"].get("lead_ids")
+                ids = t["params"]["lead_ids"]
+                single = len(ids) == 1
                 run_id = "run-" + t["id"]
                 totals = {
-                    "total": 1 if ids else 3,
-                    "emails_added": 2 if ids else 1,
+                    "total": 1 if single else 3,
+                    "emails_added": 2 if single else 1,
                     "stores_added": 1,
-                    "skipped": 0 if ids else 1,
-                    "read_complete": 1 if ids else 2,
+                    "skipped": 0 if single else 1,
+                    "read_complete": 1 if single else 2,
                     "pending": 0,
                     "running": 0,
                     "failed": 0,
                 }
-                r = {"run_id": run_id, "scope_count": len(ids or leads[key]), "totals": totals}
-                lead = leads[key][0 if ids else 1]
+                r = {"run_id": run_id, "scope_count": len(ids), "totals": totals}
+                lead = leads[key][0 if single else 1]
+                assert lead["id"] in ids
                 lead.update(contact_count=1, list_summary={"menu_status": "missing", "channels": ["email"]})
                 runs[run_id] = {
                     "totals": totals,
@@ -237,7 +251,7 @@ async def background(key):
                         "status": "completed",
                         "operator": "ui-test",
                         "phase": stage,
-                        "scope": "selected" if ids else "batch",
+                        "scope": "selected",
                         "scope_count": r["scope_count"],
                         "step": 1,
                         "results": [r],
@@ -263,8 +277,14 @@ async def background(key):
         await asyncio.sleep(0.05)
 
 
+async def more_actions(page):
+    menu = page.get_by_role("button", name=re.compile("^更多操作"))
+    if await menu.get_attribute("aria-expanded") != "true":
+        await menu.click()
+
+
 async def verify_email_backfill(page):
-    """已勾选与整批分别建任务。缺邮箱筛选不改变未勾选时的整批范围。"""
+    """已勾选与明确选择整份名单分别建任务，验证筛选和关闭重开均不会自动扩大范围。"""
     key = "ui-workflow"
     endpoint = f"/api/batches/{key}/workflow"
     first_request = len(requests)
@@ -280,52 +300,47 @@ async def verify_email_backfill(page):
     phase = drawer.get_by_role("radio", name="补查缺失邮箱", exact=True)
     await open_button.click()
     await phase.check()
-    await expect(drawer.get_by_text("仅检查已勾选的 1 家", exact=True)).to_be_visible()
-    await drawer.get_by_role("button", name="补查已选 1 家的邮箱", exact=True).click()
-    await expect(drawer.get_by_text("邮箱补查完成", exact=True)).to_be_visible(
-        timeout=15000
-    )
+    await expect(drawer.get_by_role("radio", name="已勾选 1 家")).to_be_checked()
+    start = drawer.get_by_role("button", name="补查缺失邮箱", exact=True)
+    await drawer.get_by_role("button", name="补查缺失邮箱 · 1 家", exact=True).click()
+    await expect(drawer.get_by_text("邮箱补查完成", exact=True)).to_be_visible(timeout=15000)
     await expect(drawer).to_contain_text("新增 2 个邮箱，涉及 1 家门店")
     await drawer.get_by_text("查看新增邮箱的门店（1 家）", exact=True).click()
-    await expect(
-        drawer.get_by_role("link", name="Restaurant 0", exact=True)
-    ).to_have_attribute("href", re.compile(r"^/leads/0\?section=contacts&returnTo=.+$"))
+    await expect(drawer.get_by_role("link", name="Restaurant 0", exact=True)).to_have_attribute(
+        "href", re.compile(r"^/leads/0\?section=contacts&returnTo=.+$")
+    )
     await drawer.locator(".ant-drawer-close").click()
     await expect(drawer).not_to_be_visible()
 
     await row.get_by_role("checkbox").uncheck()
     await page.get_by_role("combobox", name="资料缺项", exact=True).click()
-    async with page.expect_response(
-        lambda r: "/api/leads?" in r.url and "missing=email" in r.url
-    ):
-        await (
-            page.locator(".ant-select-item-option:visible")
-            .filter(has_text="缺邮箱")
-            .click()
-        )
+    async with page.expect_response(lambda r: "/api/leads?" in r.url and "missing=email" in r.url):
+        await page.locator(".ant-select-item-option:visible").filter(has_text="缺邮箱").click()
     await expect(row).not_to_be_visible()
     await expect(page.locator('tr[data-row-key="1"]')).to_be_visible()
     await open_button.click()
     await phase.check()
-    await expect(drawer).to_contain_text("当前筛选结果有 4 家")
-    await expect(drawer).to_contain_text("未勾选门店，将检查整批 5 家")
-    start = drawer.get_by_role("button", name="补查整批 5 家的邮箱", exact=True)
+    filtered = drawer.get_by_role("radio", name="当前筛选结果 4 家")
+    whole = drawer.get_by_role("radio", name="整份名单 5 家")
+    await expect(filtered).not_to_be_checked()
+    await expect(whole).not_to_be_checked()
     await expect(start).to_be_disabled()
-    await drawer.get_by_role("checkbox", name="我确认按整批 5 家补查").check()
-    await expect(start).to_be_enabled()
+    await filtered.check()
+    await expect(drawer.get_by_role("button", name="补查缺失邮箱 · 4 家", exact=True)).to_be_enabled()
+    await whole.check()
+    await expect(drawer).to_contain_text("将包含当前筛选结果之外的门店")
+    whole_start = drawer.get_by_role("button", name="补查缺失邮箱 · 5 家", exact=True)
+    await expect(whole_start).to_be_enabled()
     await drawer.locator(".ant-drawer-close").click()
     await expect(drawer).not_to_be_visible()
     await open_button.click()
     await phase.check()
     await expect(start).to_be_disabled()
-    await drawer.get_by_role("checkbox", name="我确认按整批 5 家补查").check()
-    await page.screenshot(
-        path="data/devchecks/list-email-backfill-scope.png", animations="disabled"
-    )
-    await start.click()
-    await expect(drawer.get_by_text("邮箱补查完成", exact=True)).to_be_visible(
-        timeout=15000
-    )
+    await expect(whole).not_to_be_checked()
+    await whole.check()
+    await page.screenshot(path="data/devchecks/list-email-backfill-scope.png", animations="disabled")
+    await whole_start.click()
+    await expect(drawer.get_by_text("邮箱补查完成", exact=True)).to_be_visible(timeout=15000)
     await expect(drawer).to_contain_text("范围 5 家，安排扫描 3 家")
     await expect(drawer).to_contain_text("执行时跳过 1 家")
     await expect(drawer).not_to_contain_text("暂无 AI 调用记录")
@@ -333,42 +348,29 @@ async def verify_email_backfill(page):
     await expect(drawer).not_to_be_visible()
 
     await page.get_by_role("button", name="查看记录", exact=True).click()
-    await expect(drawer).to_contain_text("本批次 · 5 家")
-    await (
-        drawer.locator(".ant-collapse-header")
-        .filter(has_text="补查缺失邮箱")
-        .first.click()
-    )
+    await expect(drawer).to_contain_text("所选门店 · 5 家")
+    await drawer.locator(".ant-collapse-header").filter(has_text="补查缺失邮箱").first.click()
     await expect(drawer).to_contain_text("新增 1 个邮箱，涉及 1 家门店")
-    await page.screenshot(
-        path="data/devchecks/list-email-backfill-history.png", animations="disabled"
-    )
+    await page.screenshot(path="data/devchecks/list-email-backfill-history.png", animations="disabled")
     await drawer.locator(".ant-drawer-close").click()
     await expect(drawer).not_to_be_visible()
 
-    writes = [
-        (path, body)
-        for method, path, body in requests[first_request:]
-        if method != "GET"
-    ]
+    writes = [(path, body) for method, path, body in requests[first_request:] if method != "GET"]
     assert [body for path, body in writes if path == endpoint] == [
         {"kind": "enrich", "phase": "email_backfill", "lead_ids": ["0"]},
-        {"kind": "enrich", "phase": "email_backfill"},
+        {"kind": "enrich", "phase": "email_backfill", "lead_ids": ["0", "1", "2", "3", "4"]},
     ], writes
-    assert len(writes) == 4 and all(
-        path == endpoint or path.endswith("/resume") for path, _ in writes
-    ), writes
+    assert len(writes) == 4 and all(path == endpoint or path.endswith("/resume") for path, _ in writes), writes
     assert [stage for _, _, stage in advances[before:]] == [
         "email_backfill",
         "email_backfill",
     ]
-    print(
-        "PASS: selected and explicitly confirmed batch email backfill, progress and history"
-    )
+    print("PASS: selected and explicitly confirmed batch email backfill, progress and history")
 
 
 async def verify_lead_toolbar(page):
     """管理员拥有最多的操作和筛选项，检查可见文字与卡片边界。"""
+    await more_actions(page)
     policy = page.get_by_role("link", name="配置筛选策略", exact=True)
     export = page.get_by_role("link", name="导出 CSV", exact=True)
     progress = page.get_by_role("link", name="查看沟通进展", exact=True)
@@ -381,19 +383,24 @@ async def verify_lead_toolbar(page):
         await page.set_viewport_size({"width": width, "height": 950})
         # 侧栏折叠有过渡动画，完成后检查实际可用宽度。
         await page.wait_for_timeout(350)
+        toggle = page.get_by_role("button", name="更多筛选")
+        if await toggle.is_visible():
+            await toggle.click()
+        await expect(page.get_by_role("combobox", name="联系方式渠道")).to_be_visible()
         for link in (policy, export, progress):
             await link.click(trial=True)
         issues = await policy.evaluate(
             """policy => {
               const issues = [];
-              const card = policy.closest('.ant-card');
-              const title = card.querySelector('.ant-card-head-title');
+              const card = document.querySelector('.lead-list-panel');
+              const header = policy.closest('.sales-header');
+              const title = header.querySelector('h1');
               if (title.scrollWidth > title.clientWidth) issues.push('线索标题截断');
               if (document.documentElement.scrollWidth > innerWidth) issues.push('整页横向溢出');
-              for (const group of [card, document.querySelector('.beacon-hero')]) {
+              for (const group of [card, header]) {
                 const outer = group.getBoundingClientRect();
                 for (const item of group.querySelectorAll('.ant-btn,.ant-select,.ant-input-search')) {
-                  if (item.closest('.ant-table-wrapper')) continue;
+                  if (item.closest('.ant-table-wrapper') || !item.getClientRects().length) continue;
                   const rect = item.getBoundingClientRect();
                   if (rect.left < outer.left || rect.right > outer.right || item.scrollWidth > item.clientWidth + 1) {
                     issues.push('控件超出边界 ' + item.innerText);
@@ -427,32 +434,19 @@ async def main():
         page.on("pageerror", lambda e: errors.append(str(e)))
         page.on(
             "console",
-            lambda m: (
-                errors.append(m.text)
-                if m.type == "error" and "409" not in m.text
-                else None
-            ),
+            lambda m: errors.append(m.text) if m.type == "error" and "409" not in m.text else None,
         )
         await page.goto("http://localhost:3000/leads")
         await page.get_by_text("ui-test", exact=True).wait_for()
+        await more_actions(page)
         await page.get_by_role("button", name="建立名单", exact=True).click()
         await page.get_by_label("地区", exact=True).click()
         await page.locator(".ant-select-item-option").filter(has_text="Adur").click()
         assert await page.get_by_label("获取餐厅数量", exact=True).count() == 0
-        await expect(
-            page.get_by_text("从门店池选入所选类型的全部商户", exact=True)
-        ).to_be_visible()
+        await expect(page.get_by_text("从门店池选入所选类型的全部商户", exact=True)).to_be_visible()
         await page.get_by_label("商户类型", exact=True).click()
-        await (
-            page.locator(".ant-select-item-option")
-            .filter(has_text="外卖店、三明治店")
-            .click()
-        )
-        await (
-            page.locator(".ant-select-item-option")
-            .filter(has_text="酒吧、Pub、夜店")
-            .click()
-        )
+        await page.locator(".ant-select-item-option").filter(has_text="外卖店、三明治店").click()
+        await page.locator(".ant-select-item-option").filter(has_text="酒吧、Pub、夜店").click()
         await page.get_by_label("名单名称", exact=True).fill("ui-workflow")
         await page.get_by_role("button", name="创建并开始获取", exact=True).click()
         await page.get_by_role("button", name="重试未完成步骤", exact=True).wait_for()
@@ -462,12 +456,8 @@ async def main():
                 exact=True,
             )
         ).to_be_visible()
-        await expect(
-            page.get_by_role("button", name="追加商户", exact=True)
-        ).to_be_enabled()
-        await expect(
-            page.get_by_role("button", name="建立名单", exact=True)
-        ).to_be_enabled()
+        await expect(page.get_by_role("button", name="追加商户", exact=True)).to_be_enabled()
+        await expect(page.get_by_role("button", name="建立名单", exact=True)).to_be_enabled()
         assert len([s for _, _, s in advances if s == "pool"]) == 1
         assert tasks["ui-workflow"]["params"]["sample_n"] is None
         assert sorted(tasks["ui-workflow"]["params"]["business_type_ids"]) == [
@@ -477,6 +467,7 @@ async def main():
         ]
         await page.locator(".ant-drawer-close").click()
         await page.reload()
+        await more_actions(page)
         await page.get_by_role("button", name="查看 / 继续任务", exact=True).click()
         await page.get_by_role("button", name="重试未完成步骤", exact=True).click()
         await page.get_by_text("处理完成", exact=True).wait_for()
@@ -485,21 +476,13 @@ async def main():
         await page.get_by_role("button", name="完善名单", exact=True).click()
         before = len(advances)
         hold = True
-        await page.get_by_role("button", name="开始同步资料", exact=True).click()
-        await expect(
-            page.get_by_role("dialog").get_by_role(
-                "button", name=re.compile("继续任务")
-            )
-        ).to_be_disabled()
-        await expect(
-            page.get_by_role("button", name="追加 CSV", exact=True)
-        ).to_be_disabled()
-        await expect(
-            page.get_by_role("button", name="批量抓取 + 分析", exact=True)
-        ).to_be_disabled()
-        await expect(
-            page.get_by_role("button", name="删除批次", exact=True)
-        ).to_be_disabled()
+        await expect(page.get_by_role("button", name="开始同步资料")).to_be_disabled()
+        await page.get_by_role("radio", name="当前筛选结果 3 家").check()
+        await page.get_by_role("button", name="开始同步资料 · 3 家", exact=True).click()
+        await expect(page.get_by_role("dialog").get_by_role("button", name=re.compile("继续任务"))).to_be_disabled()
+        await expect(page.get_by_role("button", name="追加 CSV", exact=True)).to_be_disabled()
+        await expect(page.get_by_role("button", name="批量抓取 + 分析", exact=True)).to_be_disabled()
+        await expect(page.get_by_role("button", name="删除批次", exact=True)).to_be_disabled()
         # Switching lists no longer controls server execution.
         hold = False
         release.set()
@@ -508,41 +491,37 @@ async def main():
             "overture",
             "google_sync",
         ]
+        assert tasks["ui-workflow"]["params"]["phase"] == "sync"
+        assert tasks["ui-workflow"]["params"]["lead_ids"] == ["0", "1", "2"]
         await page.locator(".ant-drawer-close").click()
-        await page.get_by_role("button", name="完善名单", exact=True).click()
-        await page.get_by_role("radio", name="筛选与联系方式", exact=True).check()
-        await page.screenshot(
-            path="data/devchecks/list-review-phase.png", full_page=True
-        )
+        await page.get_by_role("button", name="查找联系方式", exact=True).click()
+        await expect(page.get_by_role("radio", name="筛选与联系方式", exact=True)).to_be_checked()
+        await expect(page.get_by_role("button", name="开始筛选与联系方式")).to_be_disabled()
+        await page.get_by_role("radio", name="当前筛选结果 3 家").check()
+        await page.screenshot(path="data/devchecks/list-review-phase.png", full_page=True)
         before_review = len(advances)
-        await page.get_by_role("button", name="开始筛选与联系方式", exact=True).click()
+        await page.get_by_role("button", name="开始筛选与联系方式 · 3 家", exact=True).click()
         await page.get_by_text("处理完成", exact=True).wait_for()
         assert [stage for _, _, stage in advances[before_review:]] == [
-            "google",
+            "google_sync",
             "screen",
             "contacts",
         ]
+        assert tasks["ui-workflow"]["params"]["phase"] == "review"
+        assert tasks["ui-workflow"]["params"]["lead_ids"] == ["0", "1", "2"]
         await page.locator(".ant-drawer-close").click()
         await page.get_by_role("button", name="追加商户", exact=True).click()
-        await expect(
-            page.get_by_role("dialog").get_by_label("地区", exact=True)
-        ).to_be_disabled()
-        await expect(
-            page.get_by_role("dialog").get_by_label("地区", exact=True)
-        ).to_have_value("Adur")
+        await expect(page.get_by_role("dialog").get_by_label("地区", exact=True)).to_be_disabled()
+        await expect(page.get_by_role("dialog").get_by_label("地区", exact=True)).to_have_value("Adur")
         assert await page.get_by_label("追加商户数量", exact=True).count() == 0
         await page.wait_for_timeout(400)
-        await page.screenshot(
-            path="data/devchecks/list-workflow-append.png", full_page=True
-        )
+        await page.screenshot(path="data/devchecks/list-workflow-append.png", full_page=True)
         await page.get_by_role("button", name="追加并完善", exact=True).click()
         await page.get_by_text("处理完成", exact=True).wait_for()
         assert tasks["ui-workflow"]["params"]["sample_n"] is None
         assert len(leads["ui-workflow"]) == 5
         await page.wait_for_timeout(400)
-        await page.screenshot(
-            path="data/devchecks/list-workflow-complete.png", full_page=True
-        )
+        await page.screenshot(path="data/devchecks/list-workflow-complete.png", full_page=True)
         await page.locator(".ant-drawer-close").click()
         # 刷新后保存的 pending 任务可以结束；确认框必须在抽屉之上且可点击。
         tasks["ui-workflow"]["status"] = "pending"
@@ -555,27 +534,20 @@ async def main():
         await expect(confirm).not_to_be_visible()
         assert tasks["ui-workflow"]["status"] == "pending"
         await page.get_by_role("button", name="结束任务", exact=True).click()
-        await confirm.get_by_role("button", name="结束任务", exact=True).click(
-            timeout=5000
-        )
+        await confirm.get_by_role("button", name="结束任务", exact=True).click(timeout=5000)
         await expect(confirm.get_by_text("未能结束任务", exact=True)).to_be_visible()
         assert tasks["ui-workflow"]["status"] == "pending"
-        await page.screenshot(
-            path="data/devchecks/list-workflow-cancel-retry.png", full_page=True
-        )
-        await confirm.get_by_role("button", name="结束任务", exact=True).click(
-            timeout=5000
-        )
+        await page.screenshot(path="data/devchecks/list-workflow-cancel-retry.png", full_page=True)
+        await confirm.get_by_role("button", name="结束任务", exact=True).click(timeout=5000)
         await expect(page.get_by_role("dialog")).to_have_count(0)
         assert tasks["ui-workflow"]["status"] == "cancelled"
         assert len(leads["ui-workflow"]) == 5
         await page.reload()
-        await expect(
-            page.get_by_role("button", name="完善名单", exact=True)
-        ).to_be_enabled()
+        await expect(page.get_by_role("button", name="完善名单", exact=True)).to_be_enabled()
         await verify_lead_toolbar(page)
         await verify_email_backfill(page)
         # 完整保留 CSV、空名单创建路径。
+        await more_actions(page)
         await page.get_by_role("button", name="建立名单", exact=True).click()
         await page.get_by_role("radio", name="导入 CSV", exact=True).check()
         await page.get_by_label("名单名称", exact=True).fill("ui-csv")
@@ -592,9 +564,7 @@ async def main():
         )
         await page.get_by_role("button", name=re.compile("创建并导入$")).click()
         await expect(page.get_by_role("dialog")).to_have_count(0)
-        await expect(
-            page.get_by_role("button", name="建立名单", exact=True)
-        ).to_be_enabled()
+        await expect(page.get_by_role("button", name="建立名单", exact=True)).to_be_enabled()
         await page.get_by_role("button", name="建立名单", exact=True).click()
         await page.get_by_role("radio", name="仅建空名单", exact=True).check()
         await page.get_by_label("名单名称", exact=True).fill("ui-empty")

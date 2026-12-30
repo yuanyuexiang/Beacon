@@ -2,8 +2,9 @@
 
 import uuid
 from collections import defaultdict
+from datetime import datetime
 
-from sqlalchemy import select
+from sqlalchemy import ARRAY, Uuid, any_, literal, select
 from sqlalchemy.orm import Session, load_only
 
 from app.modules.gmail.models import EmailDelivery
@@ -55,55 +56,74 @@ def progress(db: Session, identities: list[uuid.UUID]) -> dict[uuid.UUID, dict]:
     }
     if not identities:
         return result
+    lead_ids = any_(literal(identities, type_=ARRAY(Uuid)))
     tasks = list(
-        db.scalars(select(ManualTask).where(ManualTask.lead_id.in_(identities)).order_by(ManualTask.created_at.desc()))
+        db.scalars(
+            select(ManualTask)
+            .options(
+                load_only(
+                    ManualTask.lead_id,
+                    ManualTask.status,
+                    ManualTask.created_at,
+                    ManualTask.sent_at,
+                    ManualTask.sent_recorded_at,
+                    ManualTask.execution_mode,
+                )
+            )
+            .where(ManualTask.lead_id == lead_ids)
+            .order_by(ManualTask.created_at.desc())
+        )
     )
     drafts = list(
         db.scalars(
             select(Preparation)
-            .where(Preparation.lead_id.in_(identities), Preparation.status == "draft")
+            .options(load_only(Preparation.lead_id, Preparation.eligibility_id, Preparation.content_id))
+            .where(Preparation.lead_id == lead_ids, Preparation.status == "draft")
             .order_by(Preparation.created_at.desc())
         )
     )
     events = list(
         db.scalars(
             select(Event)
-            .options(load_only(Event.lead_id, Event.kind, Event.recorded_at))
-            .where(Event.lead_id.in_(identities))
+            .options(load_only(Event.lead_id, Event.kind, Event.recorded_at, Event.occurred_at))
+            .where(Event.lead_id == lead_ids)
             .order_by(Event.recorded_at.desc())
         )
     )
     suppressed = set(
         db.scalars(
             select(Suppression.lead_id).where(
-                Suppression.lead_id.in_(identities), Suppression.scope == SuppressionScope.lead
+                Suppression.lead_id == lead_ids, Suppression.scope == SuppressionScope.lead
             )
         )
     )
+    task_ids = any_(literal([task.id for task in tasks], type_=ARRAY(Uuid)))
     email_records = {
         d.task_id: d
         for d in db.execute(
-            select(EmailDelivery.task_id, EmailDelivery.status).where(EmailDelivery.task_id.in_([t.id for t in tasks]))
+            select(EmailDelivery.task_id, EmailDelivery.status).where(EmailDelivery.task_id == task_ids)
         )
     }
     from app.modules.mobile.models import Execution
 
     mobile_jobs = {
         j.task_id: j
-        for j in db.execute(
-            select(Execution.task_id, Execution.status).where(Execution.task_id.in_([t.id for t in tasks]))
-        )
+        for j in db.execute(select(Execution.task_id, Execution.status).where(Execution.task_id == task_ids))
     }
-    conversation_ids = set(db.scalars(select(Conversation.lead_id).where(Conversation.lead_id.in_(identities))))
+    conversation_ids = set(db.scalars(select(Conversation.lead_id).where(Conversation.lead_id == lead_ids)))
     by_task: dict[uuid.UUID, list[ManualTask]] = defaultdict(list)
     by_draft: dict[uuid.UUID, list[Preparation]] = defaultdict(list)
     by_reply: dict[uuid.UUID, Event] = {}
+    last_inbound: dict[uuid.UUID, datetime] = {}
     for task in tasks:
         by_task[task.lead_id].append(task)
     for draft in drafts:
         by_draft[draft.lead_id].append(draft)
     for event in events:
         conversation_ids.add(event.lead_id)
+        if event.kind in (EventKind.reply, EventKind.reject, EventKind.unsubscribe):
+            when = event.occurred_at or event.recorded_at
+            last_inbound[event.lead_id] = max(when, last_inbound.get(event.lead_id, when))
         if event.kind == EventKind.reply:
             by_reply.setdefault(event.lead_id, event)
     for identity in identities:
@@ -161,8 +181,12 @@ def progress(db: Session, identities: list[uuid.UUID]) -> dict[uuid.UUID, dict]:
         if unresolved and state != "suppressed":
             state = "send_unknown"
         selected_task = unresolved or active or sent
+        contacts_at = [t.sent_at or t.sent_recorded_at for t in ts if t.status in SENT]
+        contacts_at.append(last_inbound.get(identity))
+        last_contact = max((dt for dt in contacts_at if dt), default=None)
         result[identity] = {
             "status": state,
+            "last_contact_at": last_contact.isoformat() if last_contact else None,
             "task_id": str(selected_task.id) if selected_task else None,
             "draft_id": str(ds[0].id) if ds else None,
             "contact_selected": bool(ds and ds[0].eligibility_id),

@@ -99,7 +99,10 @@ async def handle(route):
     if path == "/api/auth/me":
         data = {"id": "ui", "username": "ui", "role": role, "must_change_password": False}
     elif path == "/api/outreach-identity":
-        data = {"sender_identity": "Alice\nExample Studio", "opt_out_text": "Please let me know if you would prefer not to hear from us again."}
+        data = {
+            "sender_identity": "Alice\nExample Studio",
+            "opt_out_text": "Please let me know if you would prefer not to hear from us again.",
+        }
     elif path == f"/api/leads/{ID}":
         if method == "PATCH":
             assert body.get("expected_website", website) == website
@@ -123,7 +126,11 @@ async def handle(route):
     elif path in {f"/api/leads/{ID}/content", f"/api/leads/{ID}/outreach-message"}:
         if method == "POST":
             if fail_ai:
-                await route.fulfill(status=503, content_type="application/json", body=json.dumps({"detail": "AI 起草暂不可用，已有消息未修改"}))
+                await route.fulfill(
+                    status=503,
+                    content_type="application/json",
+                    body=json.dumps({"detail": "AI 起草暂不可用，已有消息未修改"}),
+                )
                 return
             assert path.endswith("/outreach-message")
             assert body["channel"] == "email"
@@ -135,7 +142,9 @@ async def handle(route):
                 "subject": "Menu design collaboration",
                 "rationale": "结合门店与真实服务，询问菜单负责人",
                 "missing": ["当前菜单"],
-                "sources": [{"id": "services", "text": '{"company": "Test Company", "services": "Menu design and printing"}'}],
+                "sources": [
+                    {"id": "services", "text": '{"company": "Test Company", "services": "Menu design and printing"}'}
+                ],
                 "approved": False,
                 "reason": "待审批",
                 "kind": "message_short",
@@ -252,16 +261,55 @@ async def handle(route):
 
 
 async def main():
-    global fail_menus, role, state, empty_contacts, fail_ai
+    global fail_menus, role, state, empty_contacts, fail_ai, website
     output = Path("data/devchecks")
     output.mkdir(parents=True, exist_ok=True)
     async with async_playwright() as p:
         browser = await p.chromium.launch(channel="chrome", headless=True)
         page = await browser.new_page(viewport={"width": 1440, "height": 1000})
         page.on("pageerror", lambda e: errors.append(str(e)))
-        await page.route("**/api/**", handle)
+
+        async def workspace_api(route):
+            global state
+            request = route.request
+            path = urlsplit(request.url).path
+            if path in {"/api/mobile/devices", "/api/mobile/notifications"} and request.method == "GET":
+                return await route.fulfill(json=[])
+            if path == "/api/communication/drafts/draft1/preview":
+                assert request.method == "POST" and chosen_contact == "email1" and selected_content == "content1"
+                assert not piece["approved"] and state == "preparing"
+                data = {
+                    "issues": [],
+                    "preview_hash": "b" * 64,
+                    "payload": {
+                        "mode": "manual",
+                        "to": CONTACT["contact_ref"],
+                        "subject": piece["subject"],
+                        "body": piece["body_text"],
+                    },
+                }
+            elif path == "/api/communication/drafts/draft1/confirm":
+                assert request.method == "POST" and request.post_data_json == {
+                    "confirmed": True,
+                    "preview_hash": "b" * 64,
+                }
+                assert state == "preparing" and writes[-1][1].endswith("/preview")
+                piece.update(approved=True, approval_valid=True, reason=None)
+                state = "pending"
+                data = {"task_id": "task1", "status": "manual", "message": "人工联系任务已准备"}
+            elif path == "/api/communication/tasks/task1/manual-open":
+                assert request.method == "POST" and piece["approved"] and state == "pending"
+                data = {"text": piece["body_text"], "url": None}
+            else:
+                return await handle(route)
+            writes.append((request.method, path, request.post_data_json if request.post_data else {}, ""))
+            return await route.fulfill(json=data)
+
+        await page.route("**/api/**", workspace_api)
         await page.goto(f"http://localhost:3000/leads/{ID}")
-        await expect(page.get_by_text("选择渠道并保存草稿，随后生成文案、确认内容。没有菜单也可以先询问菜单或负责人。", exact=True)).to_be_visible()
+        await expect(
+            page.get_by_text("请从左侧选择一个联系方式，开始准备消息。渠道会自动确定，无需重复选择。", exact=True)
+        ).to_be_visible()
         empty_contacts = True
         await page.reload()
         await expect(page.get_by_text("先找到合适的联系人", exact=True)).to_be_visible()
@@ -272,23 +320,29 @@ async def main():
         right = await page.locator("#sales-composer").bounding_box()
         assert left and right and right["x"] > left["x"] + left["width"]
         empty_contacts = False
+        fail_menus = True
         await page.reload()
+        await expect(page.get_by_role("button", name="重试加载", exact=True)).to_be_visible()
         assert not writes, writes
         await expect(page.get_by_role("tab", name="销售准备", exact=True)).to_be_visible()
         await page.get_by_role("tab", name="来源与历史", exact=True).click()
-        await page.get_by_role("button", name="查看核验结果", exact=True).click()
-        await page.get_by_role("button", name="AI 核验／重试", exact=True).click()
-        await page.get_by_role("dialog").get_by_role("button", name="Close", exact=True).click()
-        await expect(page.locator("#website")).to_have_value("https://new1.example")
+        await page.get_by_role("button", name="查看网站与来源", exact=True).click()
+        source = page.get_by_role("dialog")
+        await expect(source.get_by_role("link", name=website)).to_have_attribute("href", website)
+        await source.locator(".ant-modal-close").click()
+        # 模拟后台同步后重读。未编辑时刷新网址，正在编辑时不应覆盖输入。
+        website = "https://new1.example"
+        await page.get_by_role("button", name="重试加载", exact=True).click()
+        await expect(page.locator("#website")).to_have_value(website)
         await page.locator("#website").fill("https://typed.example")
-        await page.get_by_role("button", name="查看核验结果", exact=True).click()
-        await page.get_by_role("button", name="AI 核验／重试", exact=True).click()
-        await expect(page.get_by_role("dialog").get_by_text("测试官网已更新", exact=True)).to_be_visible()
-        await page.get_by_role("dialog").get_by_role("button", name="Close", exact=True).click()
-        await expect(page.get_by_text("官网已有更新，当前输入尚未保存", exact=True)).to_be_visible()
+        website, fail_menus = "https://new2.example", False
+        await page.get_by_role("button", name="重试加载", exact=True).click()
+        await expect(page.get_by_text("网站已有更新，当前输入尚未保存", exact=True)).to_be_visible()
+        await expect(page.get_by_role("button", name=re.compile(r"^保\s*存$"))).to_be_disabled()
         await expect(page.locator("#website")).to_have_value("https://typed.example")
-        await page.get_by_role("button", name="采用最新官网", exact=True).click()
-        await expect(page.locator("#website")).to_have_value("https://new2.example")
+        await page.get_by_role("button", name="采用最新网站", exact=True).click()
+        await expect(page.locator("#website")).to_have_value(website)
+        assert not writes, writes
         await page.get_by_role("tab", name="菜单资料", exact=True).click()
         await page.get_by_role("button", name="查找官网菜单", exact=True).click()
         await page.get_by_role("button", name="核对并抓取", exact=True).click()
@@ -309,19 +363,19 @@ async def main():
         await manual.locator(".ant-select-selector").first.click()
         await page.get_by_title("电话", exact=True).click()
         await manual.get_by_label("联系方式", exact=True).fill("+441234567890")
-        await manual.get_by_label("来源", exact=True).fill("客户提供的名片")
+        await manual.get_by_label("来源（选填）", exact=True).fill("客户提供的名片")
         await manual.get_by_role("button", name="保存联系方式", exact=True).click()
         await expect(manual).not_to_be_visible()
         await expect(page.get_by_role("link", name="+441234567890", exact=True)).to_be_visible()
         await page.get_by_role("button", name="准备触达", exact=True).first.click()
-        await expect(page.get_by_text("尚不能创建可执行任务，草稿已保存", exact=True)).to_be_visible()
+        await expect(page.get_by_label("当前收件人")).to_contain_text(CONTACT["contact_ref"])
         assert chosen_contact == "email1"
         before_reload = len(writes)
         await page.reload()
-        await expect(page.get_by_text("尚不能创建可执行任务，草稿已保存", exact=True)).to_be_visible()
+        await expect(page.get_by_label("当前收件人")).to_contain_text(CONTACT["contact_ref"])
         assert len(writes) == before_reload, "读取已有草稿不得自动写入"
 
-        await page.get_by_text("发件身份与退出说明", exact=True).click()
+        await page.get_by_text("署名设置", exact=True).click()
         await page.get_by_label("发件身份", exact=True).fill("Test Company")
         sender_box = await page.get_by_label("发件身份", exact=True).bounding_box()
         optout_box = await page.get_by_label("退出说明", exact=True).bounding_box()
@@ -330,26 +384,40 @@ async def main():
         await page.get_by_label("发件身份", exact=True).scroll_into_view_if_needed()
         await page.wait_for_timeout(400)
         await page.screenshot(path="data/devchecks/outreach-signature-layout.png")
-        await page.get_by_text("发件身份与退出说明", exact=True).click()
-        await page.get_by_role("button", name="AI 起草触达消息", exact=True).click()
+        await page.get_by_text("署名设置", exact=True).click()
+        await page.get_by_role("button", name="AI 起草消息", exact=True).click()
         await expect(page.get_by_label("文案内容", exact=True)).to_have_value(re.compile("Could you share your menu"))
         await expect(page.get_by_label("邮件主题", exact=True)).to_have_value("Menu design collaboration")
-        await page.get_by_text("为什么这样写 · 生成依据", exact=True).click()
+        await page.get_by_text("AI 起草依据", exact=True).click()
         await expect(page.get_by_text("结合门店与真实服务，询问菜单负责人", exact=True)).to_be_visible()
         fail_ai = True
-        await page.get_by_role("button", name=re.compile("AI 重新起草消息")).click()
+        await page.get_by_role("button", name=re.compile("AI 重新起草")).click()
         await expect(page.get_by_text("AI 起草暂不可用，已有消息未修改", exact=True)).to_be_visible()
         await expect(page.get_by_label("文案内容", exact=True)).to_have_value(re.compile("Could you share your menu"))
         fail_ai = False
-        await page.get_by_text("为什么这样写 · 生成依据", exact=True).click()
-        await page.get_by_role("checkbox", name="我已核对引用事实、身份和退出说明", exact=True).check()
-        await page.get_by_role("button", name="确认消息内容", exact=True).click()
-        await expect(page.get_by_role("button", name="创建就绪任务（1）", exact=True)).to_be_enabled()
-        await page.evaluate("window.scrollTo(0, 0)")
+        await page.get_by_text("AI 起草依据", exact=True).click()
+        assert chosen_contact == "email1" and piece["body_text"].endswith(
+            "Test Company\nPlease let me know if you would prefer not to hear from us again."
+        )
+        await page.get_by_role("button", name="预览人工触达", exact=True).click()
+        preview = page.get_by_role("dialog", name="确认联系内容")
+        await expect(preview).to_contain_text(CONTACT["contact_ref"])
+        await expect(preview).to_contain_text(piece["subject"])
+        await expect(preview).to_contain_text(piece["body_text"])
+        confirm = preview.get_by_role("button", name="确认并准备联系", exact=True)
+        await expect(confirm).to_be_disabled()
+        await preview.get_by_role("checkbox", name="我已核对收件人和完整内容，确认用于本次联系").check()
+        await expect(confirm).to_be_enabled()
+        assert not piece["approved"] and state == "preparing"
         await page.screenshot(path=str(output / "detail-workspace-sales.png"), full_page=True, animations="disabled")
-        await page.get_by_role("button", name="创建就绪任务（1）", exact=True).click()
-        await expect(page.get_by_role("link", name="进入本次触达工作台 →", exact=True)).to_be_visible()
-        assert not any("send" in x[1] for x in writes)
+        await confirm.click()
+        await expect(page.get_by_label("人工触达消息")).to_have_value(piece["body_text"])
+        await expect(page.get_by_role("link", name="查看沟通记录", exact=True)).to_have_attribute(
+            "href", re.compile(r"^/tasks\?.*task=task1")
+        )
+        assert state == "pending" and piece["approved"]
+        assert sum(path.endswith("/confirm") for _, path, *_ in writes) == 1
+        assert all("send" not in path and not path.endswith("/sent") for _, path, *_ in writes)
         state = "replied"
         await page.reload()
         await expect(page.get_by_role("button", name="处理客户回复", exact=True)).to_be_visible()
@@ -371,7 +439,8 @@ async def main():
         role, state = "admin", "suppressed"
         await page.reload()
         await expect(page.get_by_text("该客户已停止触达", exact=True)).to_be_visible()
-        await expect(page.get_by_role("button", name="保存并检查草稿", exact=True)).to_have_count(0)
+        await expect(page.get_by_role("button", name="预览人工触达", exact=True)).to_have_count(0)
+        await expect(page.get_by_label("文案内容")).to_have_count(0)
         assert len(writes) == before
         assert not errors, errors
         await browser.close()

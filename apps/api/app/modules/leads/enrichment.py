@@ -66,7 +66,7 @@ def items(db: Session, lead: Lead) -> list[dict]:
     days = policy.current(db).stale_days
     source = raw.get("source_sync") or {}
     scan = raw.get("contacts_scan") or {}
-    from app.modules.leads.list_summary import current_contacts
+    from app.modules.leads.contact_index import current_contacts
 
     contact_count = len(current_contacts(db, [lead.id]))
     assets = list(db.scalars(select(MenuAsset).where(MenuAsset.lead_id == lead.id)))
