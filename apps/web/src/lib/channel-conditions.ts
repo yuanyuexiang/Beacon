@@ -45,7 +45,7 @@ export function screening(key: string) {
   return key === "tps" || key === "ctps";
 }
 
-export function restoreReview(record: Conditions["record"]): ReviewInput {
+export function restoreReview(record: Conditions["record"], eligibility?: string): ReviewInput {
   const purpose = record?.purpose || "business_marketing";
   const evidence: ReviewInput["evidence"] = {};
   for (const e of record?.evidence || []) {
@@ -60,7 +60,8 @@ export function restoreReview(record: Conditions["record"]): ReviewInput {
   }
   return {
     purpose,
-    decision: record?.decision || "unknown",
+    // 旧版禁联可能仅存在于联系方式上。编辑其他资料时保留禁联，也不据此代填允许。
+    decision: eligibility === "blocked" ? "blocked" : record?.decision || "unknown",
     content_id: record?.content_id || undefined,
     notes: { [purpose]: record?.note || "" },
     evidence,

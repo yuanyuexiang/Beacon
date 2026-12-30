@@ -51,8 +51,6 @@ REQUIREMENTS: dict[str, list[dict[str, str]]] = {
         }
     ],
 }
-# 这些渠道的同意／筛查依据不能由最终预览里的“确认收件人”代替（2026-12-02 用户决定）。
-STRICT_CHANNELS = frozenset({"whatsapp", "phone"})
 
 SOCIAL = [
     {
@@ -84,10 +82,6 @@ class Review(BaseModel):
     evidence: list[Evidence] = Field(default_factory=list, max_length=8)
     note: str = Field(min_length=5, max_length=1500)
     confirmed: bool = False
-
-
-def requires_record(channel: str, record: dict | None) -> bool:
-    return channel in STRICT_CHANNELS or bool(record)
 
 
 def missing(channel: str, record: dict | None, at: datetime | None = None) -> list[str]:
@@ -153,7 +147,7 @@ def content_missing(record: dict | None, content_id: str, content_hash: str) -> 
 
 def public(row) -> dict:
     record = row.conditions
-    gaps = missing(row.channel.value, record) if requires_record(row.channel.value, record) else []
+    gaps = missing(row.channel.value, record) if record else []
     return {
         "version": VERSION,
         "purpose": "business_marketing",
@@ -164,6 +158,6 @@ def public(row) -> dict:
         "status": "unknown" if gaps else row.eligibility.value,
         "execution": "需另行检查账号、权限及会话窗口"
         if row.channel.value in {"facebook", "instagram", "whatsapp", "tiktok", "linkedin"}
-        else "执行前重新检查联系条件与消息确认",
+        else "执行前重新检查联系方式与消息确认",
         "legacy": record is None,
     }

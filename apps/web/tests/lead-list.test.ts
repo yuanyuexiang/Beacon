@@ -8,7 +8,7 @@ it("沟通状态优先于资料缺项，抑制和回复不能退回准备", () =
 it("准备中按已选择的数据提示操作，不宣称可以发送", () => {
   expect(leadNextAction({ contact_count: 0 }).target).toBe("contacts");
   expect(leadNextAction({ contact_count: 1, communication_progress: { status: "preparing", contact_selected: false } }).text).toBe("选择联系方式");
-  expect(leadNextAction({ contact_count: 1, communication_progress: { status: "preparing", contact_selected: true, content_selected: false } }).text).toBe("准备并审批文案");
+  expect(leadNextAction({ contact_count: 1, communication_progress: { status: "preparing", contact_selected: true, content_selected: false } }).text).toBe("填写消息并预览");
   expect(leadNextAction({ contact_count: 1, communication_progress: { status: "preparing", contact_selected: true, content_selected: true } }).text).toBe("继续准备消息");
 });
 it("没有菜单也能准备询问，已有分析指向核对", () => {

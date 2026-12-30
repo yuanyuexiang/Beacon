@@ -2,7 +2,6 @@
 
 import uuid
 from typing import Literal
-from urllib.parse import quote, urlsplit
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
@@ -13,7 +12,6 @@ from app.core import audit
 from app.core.auth import current_operator
 from app.core.db import get_db
 from app.core.models import Operator
-from app.integrations.fetcher import FetchBlocked, check_url
 from app.integrations.social_profiles import identity as profile_identity
 from app.modules.content import service as content_service
 from app.modules.content.models import ContentKind, ContentPiece
@@ -23,13 +21,18 @@ from app.modules.mobile import mail
 from app.modules.sales import channel_conditions, service
 from app.modules.sales.activity import progress as progress
 from app.modules.sales.activity import task_public, tasks_for, timeline
-from app.modules.sales.contact_visibility import SOCIAL, invalid_profile, target_issue, visible_contacts
+from app.modules.sales.contact_visibility import (
+    SOCIAL,
+    contact_issue,
+    invalid_profile,
+    manual_target,
+    target_issue,
+    visible_contacts,
+)
 from app.modules.sales.models import SENT as SENT
 from app.modules.sales.models import (
     Channel,
     ChannelEligibility,
-    ContactUsable,
-    Eligibility,
     ManualTask,
 )
 from app.modules.sales.overview import router as overview_router
@@ -119,47 +122,6 @@ def check_mode(channel: str, mode: str) -> None:
         raise HTTPException(422, "该渠道不支持手机执行")
     if mode == "gmail" and channel != "email":
         raise HTTPException(422, "该渠道不支持所选接口执行方式，请选择人工执行")
-
-
-def manual_target(channel: str, value: str | None) -> str | None:
-    import re
-
-    value = (value or "").strip()
-    if channel == "post":
-        return (
-            "#postal-address"
-            if len(value) >= 8 and not value.lower().startswith(("http:", "https:", "javascript:"))
-            else None
-        )
-    if channel == "email":
-        return (
-            "mailto:" + quote(value, safe="@.+") if re.fullmatch(r"[^\s@?&#]+@[^\s@?&#]+\.[^\s@?&#]+", value) else None
-        )
-    if channel in {"phone", "whatsapp"}:
-        number = re.sub(r"[\s()-]", "", value)
-        if not re.fullmatch(r"\+?[0-9]{8,16}", number):
-            return None
-        return "tel:" + number if channel == "phone" else "https://wa.me/" + number.lstrip("+")
-    try:
-        u = urlsplit(value)
-        if u.scheme != "https" or not u.hostname or u.username or u.password or u.port not in (None, 443):
-            return None
-        domains = {
-            "facebook": ("facebook.com", "fb.com", "fb.me"),
-            "instagram": ("instagram.com",),
-            "tiktok": ("tiktok.com",),
-            "linkedin": ("linkedin.com",),
-        }
-        if channel in domains and not any(
-            u.hostname.lower() == d or u.hostname.lower().endswith("." + d) for d in domains[channel]
-        ):
-            return None
-        if invalid_profile(channel, value):
-            return None
-        check_url(value, resolve=False)
-        return value
-    except (ValueError, FetchBlocked):
-        return None
 
 
 def context(db: Session, lead: Lead, selected_content: uuid.UUID | None = None) -> dict:
@@ -262,54 +224,8 @@ def context(db: Session, lead: Lead, selected_content: uuid.UUID | None = None) 
     }
 
 
-def _review_issues(
-    db: Session, elig: ChannelEligibility, piece: ContentPiece | None, *, relaxed_recipient: bool
-) -> list[str]:
-    from app.modules.sales import admission
-
-    phone = elig.channel == Channel.phone
-    gaps: list[str] = []
-    if not relaxed_recipient and channel_conditions.requires_record(elig.channel.value, elig.conditions):
-        gaps = channel_conditions.missing(elig.channel.value, elig.conditions)
-        if phone and not elig.conditions:
-            gaps = ["尚未记录本渠道的联系依据，请分别记录 TPS 和 CTPS 的筛查结果，或针对本方的有效来电同意"]
-        if piece:
-            gaps.extend(channel_conditions.content_missing(elig.conditions, str(piece.id), piece.content_hash))
-
-    issues = []
-    if elig.eligibility != Eligibility.allowed and (not relaxed_recipient or elig.eligibility == Eligibility.blocked):
-        lead = db.get(Lead, elig.lead_id)
-        auto = (admission.public(db, lead, elig) if lead else None) or {}
-        reason = auto.get("reason")
-        if phone:
-            # 人工条件已列出缺项时，不重复提示运行 AI。过期和归属等独立核验原因仍需展示。
-            if not auto.get("needs_refresh") and (
-                auto.get("method") == "manual" or reason == admission.PHONE_SCREENING
-            ):
-                reason = None
-            if elig.eligibility == Eligibility.blocked:
-                issues.append("该电话号码已禁止联系")
-            if reason:
-                issues.append(reason)
-            elif not gaps and not issues:
-                issues.append("电话渠道准入尚未允许，请核对并确认本次联系依据")
-        else:
-            issues.append(reason or "渠道准入尚未允许，请运行 AI 自动准入或补充证据")
-    issues.extend(gaps)
-    # 自动审核和人工依据都可写入复核期限。保留具体过期原因，只有独立到期时才补通用提示。
-    explained = phone and (
-        admission.EXPIRED_EVIDENCE in issues
-        or admission.EXPIRED_REVIEW in issues
-        or any(gap.endswith("日期无效或已过期") for gap in gaps)
-    )
-    if not relaxed_recipient and elig.review_due_at and elig.review_due_at < service.now() and not explained:
-        issues.append("渠道准入复核已到期")
-    return issues
-
-
-def assess(
-    db: Session, draft: Preparation, *, require_approval: bool = True, confirm_recipient: bool = False
-) -> list[str]:
+def assess(db: Session, draft: Preparation) -> list[str]:
+    """草稿和最终预览共用检查。确认后由 create_task 另行验证实际审批和收件人。"""
     blockers = []
     try:
         service.check_member_owner(db, draft.lead_id, draft.assigned_to)
@@ -327,25 +243,13 @@ def assess(
     piece = db.get(ContentPiece, draft.content_id) if draft.content_id else None
     if service.is_suppressed(db, draft.lead_id, elig.contact_ref if elig else None):
         blockers.append("客户或联系方式已被抑制，不能触达")
-    relaxed_recipient = bool(
-        elig and confirm_recipient and elig.channel.value not in channel_conditions.STRICT_CHANNELS
-    )
     if not elig:
         blockers.append("尚未选择联系方式")
     else:
-        if issue := target_issue(db, elig):
+        if issue := target_issue(db, elig) or contact_issue(elig):
             blockers.append(issue)
         if elig.lead_id != draft.lead_id or elig.channel.value != draft.channel:
             blockers.append("联系方式与客户或渠道不一致")
-        blockers.extend(_review_issues(db, elig, piece, relaxed_recipient=relaxed_recipient))
-        if elig.contact_usable == ContactUsable.invalid:
-            blockers.append("联系方式无效")
-        if (
-            not issue
-            and draft.execution_mode in {"manual", "mobile"}
-            and not manual_target(draft.channel, elig.contact_ref)
-        ):
-            blockers.append("缺少有效邮箱、电话或该平台的 HTTPS 主页链接")
     needs_script = draft.channel == "phone" and (not piece or not (piece.body_text or "").strip())
     if needs_script:
         blockers.append("请先填写拨打话术")
@@ -357,25 +261,9 @@ def assess(
     else:
         if not message_matches(piece, draft.channel, draft.eligibility_id):
             blockers.append("消息面向其他渠道或联系人，请为当前收件人重新起草")
-        valid, why = (
-            content_service.approval_valid(db, piece)
-            if require_approval
-            else content_service.source_still_valid(db, piece)
-        )
+        valid, why = content_service.source_still_valid(db, piece)
         if not valid and not (needs_script and why == "文案不能为空"):
-            blockers.append("文案审批无效：" + (why or "待审批"))
-    if (
-        elig
-        and piece
-        and elig.eligibility == Eligibility.allowed
-        and not relaxed_recipient
-        and (elig.rule_version or "").startswith("ai-admission:")
-    ):
-        try:
-            service.check_can_contact(db, elig, piece, require_approval=require_approval)
-        except service.SalesError as exc:
-            if str(exc) not in blockers:
-                blockers.append(str(exc))
+            blockers.append("请核对消息：" + (why or "内容已变化"))
     if draft.execution_mode == "social":
         blockers.append(META_RETIRED)
     return list(dict.fromkeys(blockers))
@@ -474,13 +362,42 @@ def prepare(body: PrepareIn, db: Session = Depends(get_db), op: Operator = Depen
                         raise HTTPException(422, "所选联系方式不属于当前门店或渠道")
                     if issue := target_issue(db, chosen):
                         raise HTTPException(422, issue)
+                target = body.eligibility_id
+                if target is None:
+                    contacts = visible_contacts(
+                        db.scalars(
+                            select(ChannelEligibility).where(
+                                ChannelEligibility.lead_id == identity, ChannelEligibility.channel == body.channel
+                            )
+                        )
+                    )
+                    from app.modules.sales import contact_ranking
+
+                    available = [
+                        e
+                        for e in contacts
+                        if not contact_issue(e) and not service.is_suppressed(db, identity, e.contact_ref)
+                    ]
+                    if len(available) == 1:
+                        target = available[0].id
+                    elif len(available) > 1:
+                        recommended = [
+                            e
+                            for e in available
+                            if (contact_ranking.stored(lead, e.channel.value, e.contact_ref) or {}).get(
+                                "recommendation"
+                            )
+                            == "recommended"
+                        ]
+                        if len(recommended) == 1:
+                            target = recommended[0].id
                 prior = next(
                     (
                         t
                         for t in tasks_for(db, identity)
                         if body.purpose != "message"
                         and t.channel == body.channel
-                        and same_recipient(db, t, body.eligibility_id)
+                        and same_recipient(db, t, target)
                         and (t.status in service.OPEN_STATUSES or (body.purpose == "initial" and t.status in SENT))
                     ),
                     None,
@@ -495,28 +412,6 @@ def prepare(body: PrepareIn, db: Session = Depends(get_db), op: Operator = Depen
                         }
                     )
                     continue
-                target = body.eligibility_id
-                if target is None:
-                    contacts = visible_contacts(
-                        db.scalars(
-                            select(ChannelEligibility).where(
-                                ChannelEligibility.lead_id == identity, ChannelEligibility.channel == body.channel
-                            )
-                        )
-                    )
-                    from app.modules.sales import contact_ranking
-
-                    suitable = [
-                        e
-                        for e in contacts
-                        if not service.is_suppressed(db, identity, e.contact_ref)
-                        and (contact_ranking.stored(lead, e.channel.value, e.contact_ref) or {}).get(
-                            "recommendation", "recommended"
-                        )
-                        == "recommended"
-                    ]
-                    if len(suitable) == 1:
-                        target = suitable[0].id
                 d = db.scalar(
                     select(Preparation).where(
                         Preparation.lead_id == identity,

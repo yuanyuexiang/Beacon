@@ -202,7 +202,7 @@ def test_platform_targets(channel, target):
     assert manual_target(channel, target) == target
 
 
-def test_read_draft_rechecks_current_admission_without_creating_task(client, db):
+def test_read_draft_rechecks_explicit_block_without_creating_task(client, db):
     from app.core.models import AuditLog
     from app.modules.sales.models import ChannelEligibility, Eligibility
     from tests.test_auth import make_operator
@@ -211,11 +211,14 @@ def test_read_draft_rechecks_current_admission_without_creating_task(client, db)
     identity, _, _ = _ready(client, db)
     e = _elig(client, identity, eligibility="unknown").json()
     d = prepare(client, identity)["draft"]
-    assert d["blockers"]
+    assert d["blockers"] == []
     before = len(list(db.scalars(select(AuditLog))))
     endpoint = f"/api/communication/drafts/{d['id']}"
-    assert client.get(endpoint).json()["blockers"]
+    assert client.get(endpoint).json()["blockers"] == []
     row = db.get(ChannelEligibility, uuid.UUID(e["id"]))
+    row.eligibility = Eligibility.blocked
+    db.commit()
+    assert "禁止联系" in str(client.get(endpoint).json()["blockers"])
     row.eligibility = Eligibility.allowed
     db.commit()
     assert client.get(endpoint).json()["blockers"] == []
@@ -333,3 +336,24 @@ def test_today_matches_filtered_customers_and_new_reply(client, db):
         == 200
     )
     check("unread", 0)
+
+
+def test_batch_preselects_only_usable_number_even_without_recommendation(client, db, monkeypatch):
+    from app.modules.sales import contact_ranking
+
+    lead = setup_lead(client, db)
+    monkeypatch.setattr(contact_ranking, "stored", lambda *args: {"recommendation": "backup"})
+    for number, state, usable in [
+        ("+447700900100", "blocked", "valid"),
+        ("+447700900101", "allowed", "invalid"),
+        ("wrong", "unknown", "unknown"),
+        ("+447700900102", "unknown", "unknown"),
+    ]:
+        result = _elig(client, lead, channel="phone", contact_ref=number, eligibility=state, contact_usable=usable)
+        assert result.status_code == 200, result.text
+    draft = prepare(client, lead, channel="phone", execution_mode="manual")["draft"]
+    assert draft["eligibility_id"] == result.json()["id"]
+    assert draft["blockers"] == ["请先填写拨打话术"]
+    _elig(client, lead, channel="phone", contact_ref="+447700900103", eligibility="unknown")
+    another = prepare(client, lead, channel="phone", execution_mode="manual")["draft"]
+    assert another["eligibility_id"] is None

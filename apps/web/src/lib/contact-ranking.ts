@@ -6,7 +6,7 @@ export const contactRank = (assessment?: ContactAssessment | null) => ({ recomme
 type RankedContact = { channel: string; assessment?: ContactAssessment; recommendation?: ContactAssessment | null };
 const rating = (item: RankedContact) => item.assessment ?? item.recommendation;
 
-// 已记录项和查找候选使用同一套展示规则，筛选不改变推荐结果或渠道准入。
+// 已记录项和查找候选使用同一套展示规则，筛选不改变推荐结果或联系状态。
 export function contactView<T extends RankedContact>(items: T[], onlyRecommended = false) {
   const sorted = [...items].sort((a, b) => contactRank(rating(a)) - contactRank(rating(b)));
   const recommended = sorted.filter(item => rating(item)?.recommendation === "recommended");
@@ -18,6 +18,15 @@ export function contactView<T extends RankedContact>(items: T[], onlyRecommended
     rows, canFilter, filtered, recommendedCount: recommended.length,
     emailCount: emails(sorted), visibleEmails: emails(rows),
   };
+}
+
+// 核验记录与推荐只供参考。实际目标格式、权限和设备仍由预览接口检查。
+export function contactRestriction(contact: {
+  suppressed?: boolean; eligibility?: string | null; contact_usable?: string | null;
+}, leadSuppressed = false) {
+  if (leadSuppressed || contact.suppressed) return "已拒收";
+  if (contact.contact_usable === "invalid") return "已标记无效";
+  if (contact.eligibility === "blocked") return "不应联系";
 }
 
 type Candidate = { assessment?: ContactAssessment; recorded: boolean; suppressed: boolean };

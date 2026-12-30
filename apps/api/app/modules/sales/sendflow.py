@@ -112,7 +112,7 @@ class MobileChoice(BaseModel):
 
 
 def snapshot(db: Session, d: Preparation, choice: MobileChoice | None = None, op: Operator | None = None) -> dict:
-    gaps = workbench.assess(db, d, require_approval=False, confirm_recipient=True)
+    gaps = workbench.assess(db, d)
     piece = db.get(ContentPiece, d.content_id) if d.content_id else None
     contact = db.get(ChannelEligibility, d.eligibility_id) if d.eligibility_id else None
     if piece:

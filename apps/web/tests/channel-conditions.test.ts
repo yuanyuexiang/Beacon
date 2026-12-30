@@ -10,6 +10,12 @@ const checked = dayjs("2026-10-19T12:00:00Z");
 const deadline = dayjs("2026-11-16T12:00:00Z");
 const now = dayjs("2026-10-23T12:00:00Z").valueOf();
 
+it("旧联系方式没有核验记录时保留明确禁联，不代填客户同意", () => {
+  expect(restoreReview(null, "blocked").decision).toBe("blocked");
+  expect(restoreReview(null, "allowed").decision).toBe("unknown");
+  expect(restoreReview(null, "unknown").evidence).toEqual({});
+});
+
 describe("电话联系依据", () => {
   it("按证据键恢复、提交，无论记录顺序或缺少哪一项", () => {
     const form = restoreReview({

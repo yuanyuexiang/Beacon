@@ -1,4 +1,4 @@
-"""电话预览不执行拨号。草稿、联系依据及最终确认分别检查。"""
+"""电话预览不执行拨号。草稿与最终确认不依赖联系依据，也不改写已有核验。"""
 
 import uuid
 from datetime import UTC, datetime, timedelta
@@ -85,8 +85,8 @@ def blocked_preview(client, db, base):
     return preview["issues"]
 
 
-@pytest.mark.parametrize("age, reason", [(100, admission.EXPIRED_EVIDENCE), (2, admission.EXPIRED_REVIEW)])
-def test_expired_automatic_review_with_no_script_keeps_refresh_reason_once(client, db, phone, age, reason):
+@pytest.mark.parametrize("age", [100, 2])
+def test_expired_automatic_review_only_requires_script(client, db, phone, age):
     row, base = phone
     lead = db.get(Lead, row.lead_id)
     checked = datetime.now(UTC) - timedelta(days=age)
@@ -99,18 +99,17 @@ def test_expired_automatic_review_with_no_script_keeps_refresh_reason_once(clien
 
     issues = blocked_preview(client, db, base)
     assert issues == client.get(base).json()["blockers"]
-    assert len(issues) == 3 and issues[0] == reason
-    assert "TPS 和 CTPS" in issues[1] and issues[2] == NEED_SCRIPT
+    assert issues == [NEED_SCRIPT]
     db.refresh(lead)
     assert lead.raw["admission_reviews"][str(row.id)] == record
     assert not db.scalar(select(ContentPiece.id))
 
 
-def test_phone_needs_basis_even_after_message_is_saved(client, db, phone):
+def test_phone_confirmation_needs_no_basis_and_does_not_grant_consent(client, db, phone):
     row, base = phone
     save_script(client, base)
-    (issue,) = blocked_preview(client, db, base)
-    assert "尚未记录本渠道的联系依据" in issue and "TPS 和 CTPS" in issue and "有效来电同意" in issue
+    assert client.get(base).json()["blockers"] == []
+    assert client.post(base + "/preview").json()["issues"] == []
 
     lead = db.get(Lead, row.lead_id)
     row.rule_version = admission.VERSION
@@ -125,7 +124,15 @@ def test_phone_needs_basis_even_after_message_is_saved(client, db, phone):
     }
     lead.raw = {**(lead.raw or {}), "admission_reviews": {str(row.id): record}}
     db.commit()
-    assert blocked_preview(client, db, base) == [issue]
+    preview = client.post(base + "/preview").json()
+    assert preview["issues"] == []
+    response = client.post(base + "/confirm", json={"preview_hash": preview["preview_hash"], "confirmed": True})
+    assert response.status_code == 200, response.text
+    opened = client.post(f"/api/communication/tasks/{response.json()['task_id']}/manual-open")
+    assert opened.status_code == 200 and opened.json()["url"] == "tel:+447700900123"
+    db.refresh(row)
+    assert row.eligibility == Eligibility.unknown and row.conditions is None
+    assert db.scalar(select(ManualTask)).sent_at is None
 
 
 def test_phone_missing_and_blank_script_have_same_action(client, db, phone):
@@ -139,7 +146,7 @@ def test_phone_missing_and_blank_script_have_same_action(client, db, phone):
 
 
 @pytest.mark.parametrize("reply", [False, True])
-def test_phone_expired_evidence_keeps_specific_reason_and_purpose(client, db, phone, reply):
+def test_phone_expired_evidence_does_not_block_or_change_purpose(client, db, phone, reply):
     row, base = phone
     content_id = save_script(client, base)
     allow(client, row, reply_to=content_id if reply else None)
@@ -156,9 +163,13 @@ def test_phone_expired_evidence_keeps_specific_reason_and_purpose(client, db, ph
         ],
     }
     db.commit()
-    issues = blocked_preview(client, db, base)
-    labels = ["客户请求及本次回复范围"] if reply else ["TPS 筛查", "CTPS 筛查"]
-    assert issues == [f"{label}日期无效或已过期" for label in labels]
+    old_review = row.conditions
+    preview = client.post(base + "/preview").json()
+    assert preview["issues"] == [] and client.get(base).json()["blockers"] == []
+    response = client.post(base + "/confirm", json={"preview_hash": preview["preview_hash"], "confirmed": True})
+    assert response.status_code == 200, response.text
+    db.refresh(row)
+    assert row.conditions == old_review and row.review_due_at == expired
 
 
 @pytest.mark.parametrize("change", [None, "expired", "suppressed", "invalid", "blocked", "unknown"])
@@ -187,7 +198,7 @@ def test_phone_confirmation_rechecks_after_valid_preview(client, db, phone, chan
         row.eligibility = Eligibility(change)
     db.commit()
     result = client.post(base + "/confirm", json={"preview_hash": preview["preview_hash"], "confirmed": True})
-    if change:
+    if change in {"suppressed", "invalid", "blocked"}:
         assert result.status_code == 409, result.text
         assert not db.scalar(select(ManualTask.id)) and not db.scalar(select(Approval.id))
     else:
@@ -277,7 +288,7 @@ def test_automatic_refresh_only_updates_selected_number_and_never_grants_permiss
             )
 
     monkeypatch.setattr(rj, "ResearchJudge", Judge)
-    assert client.post(base + "/preview").json()["issues"][0] == admission.EXPIRED_EVIDENCE and not calls
+    assert client.post(base + "/preview").json()["issues"] == [NEED_SCRIPT] and not calls
     result = client.post(url)
     assert result.status_code == 200 and result.json()["ai"]["status"] == "completed", result.text
     db.expire_all()
@@ -288,7 +299,7 @@ def test_automatic_refresh_only_updates_selected_number_and_never_grants_permiss
     assert reviews[str(row.id)]["contact_evidence"]["owner"] == "Restaurant"
     assert row.eligibility == Eligibility.unknown and not row.conditions
     issues = blocked_preview(client, db, base)
-    assert len(issues) == 2 and "TPS 和 CTPS" in issues[0] and issues[1] == NEED_SCRIPT
+    assert issues == [NEED_SCRIPT]
     assert client.post(url).json()["ai"]["status"] == "needs_review"
     assert calls == [lead.website]
 

@@ -313,7 +313,7 @@ def test_manual_api_cannot_claim_system_rule_version(client, db, eligible):
 
 
 @pytest.mark.parametrize("corporate", [True, False])
-def test_gm_role_mailbox_and_pending_reason_is_not_duplicated(client, db, eligible, corporate):
+def test_gm_role_mailbox_keeps_review_separate_from_preparation(client, db, eligible, corporate):
     from tests.test_communication import prepare
     from tests.test_content import IDENT, OPTOUT
 
@@ -343,7 +343,7 @@ def test_gm_role_mailbox_and_pending_reason_is_not_duplicated(client, db, eligib
     ).json()
     client.post(f"/api/content/{piece['id']}/approve", json={"decision": "approved"})
     blockers = prepare(client, str(lead.id))["draft"]["blockers"]
-    assert len(blockers) == (0 if corporate else 1), blockers
+    assert blockers == []
 
 
 def test_free_domain_role_email_uses_cited_role_not_suffix(client, db, eligible):

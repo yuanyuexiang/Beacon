@@ -4,7 +4,6 @@ import csv
 import io
 import uuid
 from collections import defaultdict
-from datetime import UTC, datetime
 from decimal import Decimal
 
 from sqlalchemy import select
@@ -15,13 +14,11 @@ from app.integrations.social_profiles import identity
 from app.modules.content.models import ContentPiece, ContentStatus
 from app.modules.leads.models import Batch, BatchLead, Lead, ScreeningClass
 from app.modules.menus.models import FetchStatus, MenuAnalysis, MenuAsset
-from app.modules.sales import channel_conditions
-from app.modules.sales.contact_visibility import visible_contacts
+from app.modules.sales.contact_visibility import contact_issue, visible_contacts
 from app.modules.sales.models import SENT as SENT_STATUSES
 from app.modules.sales.models import (
     ChannelEligibility,
     CostEntry,
-    Eligibility,
     Event,
     EventKind,
     ManualTask,
@@ -154,7 +151,6 @@ def per_lead_rows(db: Session, batch: Batch) -> list[dict]:
         if v
     }
     rows = []
-    checked_at = datetime.now(UTC)
     for lead in members:
         assets = by_asset[lead.id]
         fetched = [a for a in assets if a.fetch_status == FetchStatus.fetched]
@@ -165,19 +161,14 @@ def per_lead_rows(db: Session, batch: Batch) -> list[dict]:
         allowed = [
             e
             for e in visible_contacts(eligs)
-            if e.eligibility == Eligibility.allowed
+            if not suppressed
+            and not contact_issue(e)
             and (
                 e.contact_ref.strip().lower()
                 if e.contact_ref and e.channel.value == "email"
                 else identity("other_social", e.contact_ref or "")
             )
             not in blocked_contacts
-            and e.contact_usable != "invalid"
-            and not (e.review_due_at and e.review_due_at < checked_at)
-            and (
-                e.channel.value not in channel_conditions.STRICT_CHANNELS
-                or not channel_conditions.missing(e.channel.value, e.conditions, checked_at)
-            )
         ]
         sent = by_task[lead.id]
         sources = _sent_task_batches(memberships[lead.id], sent)

@@ -14,7 +14,12 @@ from playwright.async_api import async_playwright, expect
 async def main():
     f.created_draft = True
     f.chosen_contact = "email1"
-    f.CONTACT.update(eligibility="allowed")
+    f.CONTACT.update(
+        eligibility="unknown",
+        review_due_at="2025-01-01T00:00:00Z",
+        auto_admission={"method": "ai_rules", "status": "unknown", "needs_refresh": True},
+        contact_conditions={"status": "unknown", "missing": ["尚未记录本渠道的联系依据"]},
+    )
     f.state = "preparing"
     f.piece = {
         "id": "message1",
@@ -30,13 +35,18 @@ async def main():
     protocol = 4
     mailbox = {"address": "alice@example.org", "revision": "r1"}
     f.draft = lambda: {**original(), "execution_mode": "mobile" if mobile else "gmail"}
+    base = os.environ.get("BEACON_UI_URL", "http://localhost:3000").rstrip("/")
     actions = []
     issues = []
     errors = []
 
     async def handle(route):
-        nonlocal issues
-        path = urlsplit(route.request.url).path
+        url = urlsplit(route.request.url)
+        if url.netloc != urlsplit(base).netloc:
+            return await route.abort()
+        path = url.path
+        if not path.startswith("/api/"):
+            return await route.continue_()
         body = route.request.post_data_json if route.request.post_data else {}
         if path == "/api/mobile/devices":
             value = (
@@ -88,10 +98,9 @@ async def main():
                     "body": f.piece["body_text"],
                 },
             }
-        elif path.endswith("/auto-admission"):
-            actions.append("research")
-            issues = []
-            value = {}
+        elif path.endswith(("/auto-admission", "/conditions")):
+            errors.append(f"不应自动核验 {path}")
+            return await route.fulfill(status=400, json={"detail": errors[-1]})
         elif path.endswith("/message") and route.request.method == "PUT":
             f.piece = {
                 **f.piece,
@@ -148,26 +157,20 @@ async def main():
 
     async with async_playwright() as p:
         browser = await p.chromium.launch(channel="chrome", headless=True)
-        page = await browser.new_page(viewport={"width": 1500, "height": 1050})
+        page = await browser.new_page(viewport={"width": 1500, "height": 1050}, service_workers="block")
         page.set_default_navigation_timeout(90000)
         expect.set_options(timeout=15000)
         page.on("pageerror", lambda e: (errors.append(str(e)), print("PAGE ERROR:", e)))
-        await page.route("**/api/**", handle)
-        await page.goto(
-            f"{os.environ.get('BEACON_UI_URL', 'http://localhost:3000')}/leads/{f.ID}"
-        )
-        await expect(
-            page.get_by_role("button", name=re.compile("预览邮件$"))
-        ).to_be_visible()
+        await page.route("**/*", handle)
+        await page.goto(f"{base}/leads/{f.ID}")
+        await expect(page.get_by_role("button", name=re.compile("预览邮件$"))).to_be_visible()
         for label in [
             "保存并检查草稿",
             "重新核验准入",
             "重新检查创建条件",
             "确认消息内容",
         ]:
-            await expect(
-                page.get_by_role("button", name=label, exact=True)
-            ).to_have_count(0)
+            await expect(page.get_by_role("button", name=label, exact=True)).to_have_count(0)
         await page.get_by_label("邮件主题", exact=True).fill("New menu enquiry")
         await expect(page.get_by_text("草稿已保存", exact=True)).to_be_visible()
         assert "save" in actions
@@ -180,50 +183,33 @@ async def main():
         await page.get_by_role("button", name=re.compile("预览邮件$")).click()
         dialog = page.get_by_role("dialog", name="确认发送", exact=True)
         await expect(dialog).to_be_visible()
-        await expect(
-            dialog.get_by_role("button", name="确认发送", exact=True)
-        ).to_be_disabled()
+        await expect(dialog.get_by_role("button", name="确认发送", exact=True)).to_be_disabled()
         assert "confirm" not in actions
         Path("data/devchecks").mkdir(parents=True, exist_ok=True)
         await page.wait_for_timeout(350)
         await page.screenshot(path="data/devchecks/simple-send-preview.png")
         await dialog.get_by_role("button", name="Close").click()
         assert "confirm" not in actions
-        issues = ["尚缺职务邮箱说明；缺少公司订户证据"]
+        # 预览时客户刚拒收，不能继续确认或靠补充依据解除。
+        issues = ["客户或联系方式已被抑制，不能触达"]
         await page.get_by_role("button", name=re.compile("预览邮件$")).click()
-        await expect(
-            page.get_by_role("button", name="补充确认", exact=True)
-        ).to_be_visible()
-        await expect(
-            page.get_by_text("尚缺职务邮箱说明；缺少公司订户证据", exact=True)
-        ).not_to_be_visible()
+        await expect(page.get_by_text("该客户已停止接收联系，不能发送", exact=True)).to_be_visible()
+        await expect(dialog).not_to_be_visible()
+        await expect(page.get_by_role("button", name="补充确认", exact=True)).to_have_count(0)
+        await expect(page.get_by_role("button", name="AI 补查联系方式", exact=True)).to_have_count(0)
+        assert "confirm" not in actions
         await page.screenshot(path="data/devchecks/simple-send-blocker.png")
-        issues = ["缺少该联系方式属于目标门店的原文证据"]
-        await page.get_by_role("button", name=re.compile("预览邮件$")).click()
-        await expect(
-            page.get_by_role("button", name="AI 补查联系方式", exact=True)
-        ).to_be_visible()
-        await page.get_by_role("button", name="AI 补查联系方式", exact=True).click()
-        await expect(dialog).to_be_visible()
-        assert actions.count("research") == 1
-        await dialog.get_by_role("button", name="Close").click()
         issues = []
-        await expect(
-            page.get_by_role("button", name=re.compile("预览邮件$"))
-        ).to_be_visible()
+        await expect(page.get_by_role("button", name=re.compile("预览邮件$"))).to_be_visible()
         await page.get_by_role("button", name=re.compile("预览邮件$")).click()
         await dialog.get_by_role("checkbox").check()
         await dialog.get_by_role("button", name="确认发送", exact=True).click()
-        await expect(
-            page.get_by_text("已提交发送，请在沟通记录查看结果", exact=True)
-        ).to_be_visible()
+        await expect(page.get_by_text("已提交发送，请在沟通记录查看结果", exact=True)).to_be_visible()
         assert actions.count("confirm") == 1
         mobile = True
         actions.clear()
         await page.reload()
-        await expect(
-            page.get_by_text("手机 Gmail · alice@example.org · My phone", exact=True)
-        ).to_be_visible()
+        await expect(page.get_by_text("手机 Gmail · alice@example.org · My phone", exact=True)).to_be_visible()
         await page.get_by_role("button", name="预览手机 Gmail", exact=True).click()
         mail = page.get_by_role("dialog", name="确认手机 Gmail 邮件", exact=True)
         for label in [
@@ -262,14 +248,12 @@ async def main():
         assert actions == ["preview", "prepare-mobile", "preview"]
         await mail.get_by_role("checkbox").check()
         await submit.click()
-        await expect(
-            page.get_by_text("已交给本人手机 Gmail", exact=True)
-        ).to_be_visible()
+        await expect(page.get_by_text("已交给本人手机 Gmail", exact=True)).to_be_visible()
         assert actions.count("confirm") == 1
         await page.get_by_role("button", name="手机执行／查看结果", exact=True).click()
         await expect(page.get_by_text("发件人：verified@example.org", exact=True)).to_be_visible()
         await expect(page.get_by_text("请核对本人 Gmail 已发送和发件箱", exact=False)).to_be_visible()
-        assert not errors, errors
+        assert not errors and not f.errors, (errors, f.errors)
         await browser.close()
     print(
         "PASS: autosave, explicit legacy API, protocol 4 compatibility, current Gmail account, "

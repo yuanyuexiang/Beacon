@@ -30,12 +30,12 @@ CONTACT_REFS = {
 async def check_conditions(page, channel):
     card = page.get_by_role("article").filter(has_text=CONTACT_REFS[channel])
     await card.get_by_role("button", name="核验与设置", exact=True).click()
-    await page.get_by_role("button", name="联系条件", exact=True).filter(visible=True).click()
-    modal = page.get_by_role("dialog", name="核对本次业务联系条件")
+    await page.get_by_role("button", name="联系记录与禁联设置", exact=True).filter(visible=True).click()
+    modal = page.get_by_role("dialog", name="联系记录与禁联设置")
     await expect(modal).to_contain_text(CONTACT_REFS[channel])
     for item in REQUIREMENTS[channel]:
         await expect(modal.get_by_text(item["label"], exact=True)).to_be_visible()
-    await modal.get_by_text("待补充依据", exact=True).click()
+    await modal.get_by_text("未核对", exact=True).click()
     await page.locator(".ant-select-item-option:visible").get_by_text("依据已核对", exact=True).click()
     checkbox = modal.get_by_role("checkbox", name="我已核对上述真实依据及适用范围")
     await expect(checkbox).not_to_be_checked()
@@ -52,7 +52,7 @@ async def check_conditions(page, channel):
         await modal.get_by_role("radio", name="主动营销电话").check()
         await expect(source.first).to_have_value("TPS-MOCK")
         await expect(source.last).to_be_empty()
-        await expect(modal.get_by_text("待补充依据", exact=True)).to_be_visible()
+        await expect(modal.get_by_text("未核对", exact=True)).to_be_visible()
         await modal.get_by_role("button", name="Close", exact=True).click()
         await page.get_by_role("button", name="继续填写", exact=True).click()
         await expect(source.first).to_have_value("TPS-MOCK")
@@ -129,6 +129,7 @@ async def main():
         page = await browser.new_page(viewport={"width": 1500, "height": 1100})
         page.on("pageerror", lambda e: errors.append(str(e)))
         page.set_default_timeout(7000)
+        page.set_default_navigation_timeout(90000)
         await page.route("**/*", handle)
         await page.goto(f"{BASE}/leads/{fixture.ID}")
         await expect(page.get_by_role("textbox", name="文案内容")).to_be_empty()
@@ -149,7 +150,7 @@ async def main():
         assert changes == [True, False] and not queued
         assert not errors and not fixture.errors, (errors, fixture.errors)
         await browser.close()
-    print(f"PASS: {len(REQUIREMENTS)} channel forms, unconfirmed approval blocked, todo add/resume/remove, no sending")
+    print(f"通过 {len(REQUIREMENTS)} 渠道的可选核对表单和待办加入、继续、移除回归，未实际发送。")
 
 
 asyncio.run(main())

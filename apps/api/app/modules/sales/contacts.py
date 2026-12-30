@@ -1,5 +1,5 @@
 """联系方式查找与记录：官网页面 + 已存的 Overture 数据 → 候选；人工勾选后记为渠道准入行。
-记录只表示“找到了这个联系方式及其来源”：可用性与准入都保持 unknown，不放行任何渠道，也不覆盖已有的审核结果。"""
+记录只表示“找到了这个联系方式及其来源”：新记录的可用性与准入保持 unknown，可逐条预览确认。原审核结果保留。"""
 
 import threading
 import uuid
@@ -415,18 +415,18 @@ def collect(db: Session, lead: Lead, website_scan: dict[str, Any] | None = None)
 
 
 def recheck_number(db: Session, lead: Lead, contact_id: uuid.UUID) -> dict:
-    """显式预览发现旧自动证据到期后，只更新指定号码的归属。筛查、同意仍由人工记录。"""
+    """按需更新指定号码的归属，不修改同意或筛查记录。"""
     from app.integrations import ai_runtime
     from app.modules.leads import policy, website_review
     from app.modules.leads.google_places import _lead
-    from app.modules.sales import admission, channel_conditions
+    from app.modules.sales import admission
 
     def pending(reason: str) -> dict:
         return {"ai": {"status": "needs_review", "reason": reason}, "admission": None}
 
     def eligible(row: ChannelEligibility) -> bool:
         return (
-            row.channel in channel_conditions.STRICT_CHANNELS
+            row.channel in {Channel.phone, Channel.whatsapp}
             and bool(row.contact_ref)
             and row.eligibility == Eligibility.unknown
             and row.contact_usable != ContactUsable.invalid

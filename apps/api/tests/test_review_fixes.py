@@ -130,7 +130,9 @@ def test_refetched_menu_invalidates_existing_content(client, db):
 
 @pytest.mark.parametrize("channel", ["whatsapp", "phone"])
 @pytest.mark.parametrize("conditions", [None, {}])
-def test_legacy_allowed_contact_requires_channel_evidence(client, db, monkeypatch, channel, conditions):
+def test_legacy_number_without_channel_evidence_uses_recipient_confirmation(
+    client, db, monkeypatch, channel, conditions
+):
     draft, _ = setup(client, db, monkeypatch, mode="manual")
     contact = db.get(ChannelEligibility, draft["eligibility_id"])
     contact.channel = Channel(channel)
@@ -141,28 +143,47 @@ def test_legacy_allowed_contact_requires_channel_evidence(client, db, monkeypatc
     db.commit()
     base = f"/api/communication/drafts/{draft['id']}"
     preview = client.post(base + "/preview").json()
-    assert "尚未记录本渠道的联系依据" in str(preview["issues"])
+    assert preview["issues"] == []
+    assert client.get(base).json()["blockers"] == []
     result = client.post(base + "/confirm", json={"preview_hash": preview["preview_hash"], "confirmed": True})
-    assert result.status_code == 409
-    lead = draft["lead_id"]
-    task = client.post(
-        f"/api/leads/{lead}/tasks",
-        json={
-            "eligibility_id": draft["eligibility_id"],
-            "content_id": draft["content_id"],
-        },
-    )
-    assert task.status_code == 409 and "尚未记录本渠道的联系依据" in task.json()["detail"]
-    client.patch(f"/api/leads/{lead}", json={"screening_class": "candidate"})
-    assert client.get("/api/batches/b1/summary").json()["counts"]["E"] == 0
-    assert not db.scalar(select(ManualTask.id))
+    assert result.status_code == 200, result.text
+    task_id = result.json()["task_id"]
+    client.patch(f"/api/leads/{draft['lead_id']}", json={"screening_class": "candidate"})
+    assert client.get("/api/batches/b1/summary").json()["counts"]["E"] == 1
+    db.refresh(contact)
+    assert contact.conditions == conditions
+    # 即使旧审核是 allowed，最终确认也不能被拿来联系另一个号码。
+    contact.contact_ref = "+447700900321"
+    db.commit()
+    opened = client.post(f"/api/communication/tasks/{task_id}/manual-open")
+    assert opened.status_code == 409 and "收件人" in opened.text
 
 
-def test_expired_review_is_not_counted_contactable(client, db):
+@pytest.mark.parametrize(
+    "status,usable,address,expected",
+    [
+        ("unknown", "unknown", "info@example.org", 1),
+        ("allowed", "valid", "info@example.org", 1),
+        ("blocked", "valid", "info@example.org", 0),
+        ("allowed", "invalid", "info@example.org", 0),
+        ("unknown", "unknown", "broken", 0),
+    ],
+)
+def test_batch_contactability_uses_current_target_even_after_review_expires(
+    client, db, status, usable, address, expected
+):
     lead, _, _ = _ready(client, db)
     client.patch(f"/api/leads/{lead}", json={"screening_class": "candidate"})
-    _elig(client, lead, review_due_at=(datetime.now(UTC) - timedelta(days=1)).isoformat())
-    assert client.get("/api/batches/b1/summary").json()["counts"]["E"] == 0
+    response = _elig(
+        client,
+        lead,
+        contact_ref=address,
+        eligibility=status,
+        contact_usable=usable,
+        review_due_at=(datetime.now(UTC) - timedelta(days=1)).isoformat(),
+    )
+    assert response.status_code == 200
+    assert client.get("/api/batches/b1/summary").json()["counts"]["E"] == expected
 
 
 def test_new_batch_does_not_inherit_previous_outreach(client, db):

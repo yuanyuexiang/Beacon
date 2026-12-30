@@ -16,7 +16,6 @@ type Props = {
   contactId: string;
   contact?: string | null;
   busy?: boolean;
-  buttonLabel?: string;
   onChanged: () => Promise<void>;
 };
 
@@ -76,7 +75,7 @@ function EvidenceFields({ requirement, required }: { requirement: Requirement; r
 export default function ChannelConditions(props: Props) {
   const [open, setOpen] = useState(false);
   return <>
-    <Button size="small" type="link" disabled={props.busy} onClick={() => setOpen(true)}>{props.buttonLabel || "联系条件"}</Button>
+    <Button size="small" type="link" disabled={props.busy} onClick={() => setOpen(true)}>联系记录与禁联设置</Button>
     {open && <ReviewModal key={props.leadId + ":" + props.contactId} {...props} close={() => setOpen(false)} />}
   </>;
 }
@@ -117,11 +116,11 @@ function ReviewModal({ leadId, contactId, contact, onChanged, close }: Props & {
       if (signal.aborted) return;
       setData(conditions);
       setContext(lead);
-      form.setFieldsValue(restoreReview(conditions.record));
+      form.setFieldsValue(restoreReview(conditions.record, lead.contacts.find(c => c.id === contactId)?.eligibility));
     }).catch(e => { if (!signal.aborted) setError(e.message); })
       .finally(() => { if (!signal.aborted) setLoading(false); });
     return () => controller.abort();
-  }, [endpoint, leadId, form]);
+  }, [endpoint, leadId, contactId, form]);
 
   useEffect(() => {
     if (!dirty) return;
@@ -166,7 +165,7 @@ function ReviewModal({ leadId, contactId, contact, onChanged, close }: Props & {
     finally { setSaving(false); }
   };
 
-  return <Modal title="核对本次业务联系条件" open onCancel={cancel} onOk={() => form.submit()}
+  return <Modal title="联系记录与禁联设置" open onCancel={cancel} onOk={() => form.submit()}
     okText="保存核对结果" confirmLoading={saving} okButtonProps={{ disabled: locked || !data || (allowed && !confirmed) }}
     width={680} style={{ top: 24 }} styles={{ body: { maxHeight: "calc(100vh - 180px)", overflowY: "auto", paddingRight: 8 } }}>
     {modalContext}
@@ -177,17 +176,17 @@ function ReviewModal({ leadId, contactId, contact, onChanged, close }: Props & {
         setDirty(true);
         setConfirmed(false);
         setError(undefined);
-        if ("purpose" in changed) form.setFieldValue("decision", "unknown");
+        if ("purpose" in changed && decision !== "blocked") form.setFieldValue("decision", "unknown");
       }}>
       {phone ? <>
-        <Typography.Paragraph strong>核对电话联系依据 · {contact}</Typography.Paragraph>
+        <Typography.Paragraph strong>电话联系记录 · {contact}</Typography.Paragraph>
         <Alert type={expired ? "warning" : "info"} showIcon style={gap}
-          message={due ? `${expired ? "上次复核已到期" : "下次复核时间"} · ${due.format(dateFormat)}` : "请根据本次拨打目的填写实际依据"}
-          description="工作台不会代查 TPS 或 CTPS，也不会拨号。依据不全时可保存为「待补充依据」。" />
+          message={due ? `${expired ? "上次记录已到期" : "下次复核时间"} · ${due.format(dateFormat)}` : "可选填电话核对记录"}
+          description="核对记录仅供参考，缺失或到期不影响拨打准备。标为「不应联系」后会停止触达。" />
       </> : <>
         <Typography.Paragraph strong>{contact}</Typography.Paragraph>
-        <Alert type="info" showIcon message="这里只记录实际依据，不发送消息，也不会授予平台 API 权限。" description={data?.execution} style={gap} />
-        {data?.legacy && <Typography.Paragraph type="secondary">旧审核记录保留。本表保存后按本渠道依据及到期时间复核。没有依据可保存为待补充。</Typography.Paragraph>}
+        <Alert type="info" showIcon message="核对记录可选，缺失或到期不影响逐条触达。标为「不应联系」后会停止触达。" description={data?.execution} style={gap} />
+        {data?.legacy && <Typography.Paragraph type="secondary">旧审核记录已保留。仅在确有依据时选择「依据已核对」。</Typography.Paragraph>}
         <Button loading={researching} disabled={dirty || locked} onClick={research} style={gap}>AI 补查归属与依据</Button>
         <Typography.Paragraph type="secondary">{dirty ? "有未保存的修改，请先保存再补查。" : "AI 查找官网事实，不会推断客户同意、TPS 筛查结果或平台权限。"}</Typography.Paragraph>
       </>}
@@ -201,8 +200,8 @@ function ReviewModal({ leadId, contactId, contact, onChanged, close }: Props & {
         ]} />}
       </Form.Item>
       {phone && <Typography.Paragraph type="secondary">{reply
-        ? "仅在客户明确要求回电时使用。请引用客户原话、时间和来源，并选择这次回复的具体话术。内容修改后需重新核对。"
-        : "分别填写 TPS 和 CTPS 的核对记录。查询未登记的结果最长有效 28 天。若号码已登记，需有客户针对本方的有效来电同意。"
+        ? "如要记录客户的回电请求，请引用原话、时间和来源，并选择对应话术。"
+        : "如要标记为「依据已核对」，请分别记录 TPS 和 CTPS 的实际核对结果。未登记结果的有效期最长为 28 天。"
       }</Typography.Paragraph>}
       {reply && <Form.Item name="content_id" label="仅适用于这份回复" rules={allowed ? [
         { required: true, message: "请选择本次回复的内容" },
@@ -212,13 +211,15 @@ function ReviewModal({ leadId, contactId, contact, onChanged, close }: Props & {
       ] : []} extra={selected?.body_text || (!messages.length ? "暂无回复内容，请先起草并保存。" : undefined)}>
         <Select placeholder="请选择本次回复" options={messages.map(m => ({ value: m.id, label: `v${m.version} · ${m.subject || m.body_text?.slice(0, 64) || "回复消息"}` }))} />
       </Form.Item>}
-      <Form.Item name="decision" label="本次联系条件" rules={[{ required: true }]}>
+      <Form.Item name="decision" label="核对结果" rules={[{ required: true }]}>
         <Select options={[
-          { value: "unknown", label: "待补充依据" },
+          { value: "unknown", label: "未核对" },
           { value: "allowed", label: "依据已核对" },
           { value: "blocked", label: "不应联系" },
         ]} />
       </Form.Item>
+      {current?.eligibility === "blocked" && decision && decision !== "blocked" &&
+        <Alert type="warning" showIcon style={gap} message="保存后将解除这条联系方式的禁联标记。客户拒收记录仍会生效。" />}
       {requirements.map(r => <EvidenceFields key={r.key} requirement={r} required={allowed} />)}
       <Form.Item name={["notes", purpose]} label="本次联系目的与审核说明"
         rules={[{ required: true, min: 5, transform: v => v?.trim(), message: "请填写至少 5 个字符的审核说明" }]}>

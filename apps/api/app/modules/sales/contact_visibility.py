@@ -2,11 +2,13 @@
 
 from collections.abc import Iterable
 from datetime import datetime
+from urllib.parse import quote, urlsplit
 from uuid import UUID
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.integrations.fetcher import FetchBlocked, check_url
 from app.integrations.social_profiles import classify_profile, identity, is_platform_link, is_social_url
 from app.modules.sales.models import Channel, ChannelEligibility, ContactUsable, Eligibility
 
@@ -21,6 +23,58 @@ def invalid_profile(channel: str, value: str | None) -> bool:
         return False
     profile = classify_profile(value)
     return not profile or channel not in {profile[0], Channel.other_social}
+
+
+def manual_target(channel: str, value: str | None) -> str | None:
+    import re
+
+    value = (value or "").strip()
+    if channel == "post":
+        return (
+            "#postal-address"
+            if len(value) >= 8 and not value.lower().startswith(("http:", "https:", "javascript:"))
+            else None
+        )
+    if channel == "email":
+        return (
+            "mailto:" + quote(value, safe="@.+") if re.fullmatch(r"[^\s@?&#]+@[^\s@?&#]+\.[^\s@?&#]+", value) else None
+        )
+    if channel in {"phone", "whatsapp"}:
+        number = re.sub(r"[\s()-]", "", value)
+        if not re.fullmatch(r"\+?[0-9]{8,16}", number):
+            return None
+        return "tel:" + number if channel == "phone" else "https://wa.me/" + number.lstrip("+")
+    try:
+        u = urlsplit(value)
+        if u.scheme != "https" or not u.hostname or u.username or u.password or u.port not in (None, 443):
+            return None
+        domains = {
+            "facebook": ("facebook.com", "fb.com", "fb.me"),
+            "instagram": ("instagram.com",),
+            "tiktok": ("tiktok.com",),
+            "linkedin": ("linkedin.com",),
+        }
+        if channel in domains and not any(
+            u.hostname.lower() == d or u.hostname.lower().endswith("." + d) for d in domains[channel]
+        ):
+            return None
+        if invalid_profile(channel, value):
+            return None
+        check_url(value, resolve=False)
+        return value
+    except (ValueError, FetchBlocked):
+        return None
+
+
+def contact_issue(row: ChannelEligibility) -> str | None:
+    """当前目标能否供逐条确认。门店、同账号历史别名和拒收另按上下文检查。"""
+    if row.contact_usable == ContactUsable.invalid:
+        return "联系方式已标记无效"
+    if row.eligibility == Eligibility.blocked:
+        return "该联系方式已禁止联系"
+    if not manual_target(row.channel.value, row.contact_ref):
+        return "缺少有效邮箱、电话、地址或该平台的 HTTPS 主页链接"
+    return None
 
 
 def _priority(row: ChannelEligibility) -> tuple[bool, bool, bool, datetime, UUID]:

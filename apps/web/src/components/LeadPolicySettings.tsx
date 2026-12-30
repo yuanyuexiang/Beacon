@@ -17,7 +17,7 @@ export default function LeadPolicySettings({ section = "screen" }: { section?: "
   const [error, setError] = useState<string>();
   const load = useCallback(async () => { try { const value = await api<Policy>("/api/lead-policy"); setSaved(value); form.setFieldsValue(value); setDirty(false); setError(undefined); } catch (e) { setError((e as Error).message); } }, [form]);
   useEffect(() => afterCommit(() => { void load(); }), [load]);
-  return <Card title={section === "screen" ? "客户筛选与准入" : "数据补充"} style={{ marginBottom: 24 }}>
+  return <Card title={section === "screen" ? "客户筛选与核验" : "数据补充"} style={{ marginBottom: 24 }}>
     {success && <Alert type="success" showIcon message="策略已保存，新任务生效" style={{ marginBottom: 16 }} />}
     {error && <Alert type="error" showIcon message={error} action={<Button onClick={() => { if (!dirty || window.confirm("刷新会放弃未保存的策略，是否继续？")) void load(); }}>刷新策略</Button>} />}
     <Alert type="info" showIcon message="筛选与数据补充共用一份策略，保存时会一并保存两处修改。新任务使用保存时的策略快照；已有名单可点击「重新预筛」。人工确认结果保留。待复核仍会查找联系方式，不等于排除。" style={{ marginBottom: 16 }} />
@@ -32,8 +32,8 @@ export default function LeadPolicySettings({ section = "screen" }: { section?: "
         <Form.Item name="stale_days" label="来源数据复用天数" rules={[{ required: true }]}><InputNumber min={1} max={365} /></Form.Item>
       </Space>
       <Alert type="info" message="同步 Overture 和 Google 网站资料后直接使用，不再单独核验网站身份。Google 来源优先，人工及导入网站保留；近期结果复用，失败保留已有成果。" style={{ marginBottom: 16 }} />
-      </div><div hidden={section !== "screen"}><Space align="start" wrap><Form.Item name="auto_admission_enabled" label="AI 自动准入" valuePropName="checked"><Switch /></Form.Item><Form.Item name="corporate_email_auto" label="英国公司通用业务邮箱自动准入" valuePropName="checked"><Switch /></Form.Item><Form.Item name="admission_valid_days" label="自动准入复核天数"><InputNumber min={1} max={90} /></Form.Item></Space>
-      <Alert type="info" message="AI 核实公司运营主体与联系方式，规则引擎决定是否允许；电话缺 TPS／CTPS、个人邮箱缺适用依据及平台缺会话授权时列出缺项，不推测放行。人工审核结果保留，自动允许仍需文案审批、发送身份与退出说明，发送前再次复查。" style={{ marginBottom: 16 }} />
+      </div><div hidden={section !== "screen"}><Space align="start" wrap><Form.Item name="auto_admission_enabled" label="AI 自动核验" valuePropName="checked"><Switch /></Form.Item><Form.Item name="corporate_email_auto" label="英国公司通用业务邮箱自动核验" valuePropName="checked"><Switch /></Form.Item><Form.Item name="admission_valid_days" label="核验记录有效天数"><InputNumber min={1} max={90} /></Form.Item></Space>
+      <Alert type="info" message="AI 可辅助核实运营主体和联系方式，保留人工核验记录。资料未核验或记录到期都不影响逐条触达。已拒收、标为不应联系或无效的联系方式不可用。" style={{ marginBottom: 16 }} />
       </div><Button type="primary" htmlType="submit" loading={busy}>保存策略</Button>
     </Form>
   </Card>;

@@ -1,6 +1,6 @@
 """D8/D9：准入、人工任务、事件与抑制。核心规则：
-- eligibility=allowed 必须有证据与规则版本，且由操作者写入；unknown/blocked 不生成可执行任务。
-- 任务创建、打开、记录发送三个时点都重新检查：准入、联系可用、审批有效、抑制、复核到期。
+- 逐条确认绑定当前联系方式与消息，不写入长期准入或代填联系依据。
+- 任务创建、打开、记录发送均复核目标、禁联、抑制与审批。旧版未逐条确认的任务另查原审核。
 - 打开只记录打开；记录发送需操作者与实际发生时间；系统不调用任何发送 API。
 - 事件按 event_key 幂等；回复→暂停；拒绝/退订→抑制并取消；退信→该渠道联系失效。"""
 
@@ -14,7 +14,13 @@ from app.integrations.social_profiles import classify_profile, identity
 from app.modules.content import service as content_service
 from app.modules.content.models import ContentPiece
 from app.modules.leads.models import Lead
-from app.modules.sales.contact_visibility import PROFILE_REQUIRED, existing_contact, invalid_profile, target_issue
+from app.modules.sales.contact_visibility import (
+    PROFILE_REQUIRED,
+    contact_issue,
+    existing_contact,
+    invalid_profile,
+    target_issue,
+)
 from app.modules.sales.models import (
     Channel,
     ChannelEligibility,
@@ -105,12 +111,18 @@ def recipient_confirmed(db: Session, elig: ChannelEligibility, piece: ContentPie
     approval = db.scalar(
         select(Approval).where(Approval.content_id == piece.id).order_by(Approval.decided_at.desc()).limit(1)
     )
-    return bool(
-        approval
-        and approval.decision == ApprovalDecision.approved
-        and approval.content_hash == piece.content_hash
-        and approval.note == f"{RECIPIENT_CONFIRMED}{elig.id}:{elig.contact_ref}"
-    )
+    if (
+        not approval
+        or approval.decision != ApprovalDecision.approved
+        or not (approval.note or "").startswith(RECIPIENT_CONFIRMED)
+    ):
+        return False
+    if (
+        approval.content_hash != piece.content_hash
+        or approval.note != f"{RECIPIENT_CONFIRMED}{elig.id}:{elig.contact_ref}"
+    ):
+        raise SalesError("收件人或消息已变化，请重新预览确认")
+    return True
 
 
 def check_can_contact(
@@ -124,7 +136,7 @@ def check_can_contact(
         db.refresh(elig)
     if elig.lead_id != content.lead_id:
         raise SalesError("准入记录与内容不属于同一线索")
-    if issue := target_issue(db, elig):
+    if issue := target_issue(db, elig) or contact_issue(elig):
         raise SalesError(issue)
     if (content.spec or {}).get("channel") and (content.spec or {})["channel"] != elig.channel.value:
         raise SalesError("消息生成渠道与所选联系方式不一致，请为当前渠道重新起草")
@@ -132,17 +144,15 @@ def check_can_contact(
         raise SalesError("消息面向的联系人已变化，请为当前联系人重新起草")
     from app.modules.sales import channel_conditions
 
-    # WhatsApp／电话仍须人工记录的同意或 TPS/CTPS 依据，最终确认不能代替。
-    confirmed_recipient = elig.channel.value not in channel_conditions.STRICT_CHANNELS and recipient_confirmed(
-        db, elig, content
-    )
-    if not confirmed_recipient and channel_conditions.requires_record(elig.channel.value, elig.conditions):
+    # 所有渠道共用逐条确认。未经过收件人预览的旧接口仍需检查原审批的适用范围。
+    confirmed_recipient = recipient_confirmed(db, elig, content)
+    if not confirmed_recipient and elig.conditions:
         gaps = channel_conditions.missing(elig.channel.value, elig.conditions)
         gaps += channel_conditions.content_missing(elig.conditions, str(content.id), content.content_hash)
         if gaps:
             raise SalesError("；".join(gaps))
-    if elig.eligibility != Eligibility.allowed and (not confirmed_recipient or elig.eligibility == Eligibility.blocked):
-        raise SalesError(f"渠道准入为 {elig.eligibility}，不能生成或执行任务")
+    if not confirmed_recipient and elig.eligibility != Eligibility.allowed:
+        raise SalesError("请先在消息预览中确认收件人和内容")
     if not confirmed_recipient and (elig.rule_version or "").startswith("ai-admission:"):
         from app.modules.sales import admission
 
@@ -157,10 +167,8 @@ def check_can_contact(
             for key in ("sender_identity", "opt_out_text")
         ):
             raise SalesError("自动准入邮件仍需明确的发送身份与退出说明")
-    if elig.contact_usable == ContactUsable.invalid:
-        raise SalesError("联系方式已标记无效")
     if not confirmed_recipient and elig.review_due_at and elig.review_due_at < now():
-        raise SalesError("准入复核已到期，需重新审核")
+        raise SalesError("旧审核已到期，请在消息预览中确认收件人和内容")
     ok, why = (
         content_service.approval_valid(db, content)
         if require_approval

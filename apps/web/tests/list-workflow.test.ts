@@ -77,6 +77,14 @@ it("失败可以重试但不会阻止名单操作", () => {
 
 
 describe("官网读取统计", () => {
+  it("已找到的联系方式不因缺少核验资料显示成待处理", () => {
+    const summary = workflowSummary("contacts", {totals: {
+      read_complete: 4, with_contacts: 4, auto_admitted: 1, admission_pending: 3, pending: 0,
+    }});
+    expect(summary).toContain("找到联系方式 4 家");
+    expect(summary).toContain("待处理 0");
+    expect(summary).not.toMatch(/准入|待补/);
+  });
   it("部分读取和完全失败分开，不把无官网或旧记录当作成功", () => {
     expect(workflowSummary("contacts", { totals: { read_complete: 36, read_partial: 18, read_failed: 61, with_contacts: 77, no_website: 2, read_unknown: 3, pending: 1, running: 1 } })).toBe("读取完成 36，部分读取 18，读取失败 61，无官网 2，读取情况待确认 3；找到联系方式 77 家；待处理 2");
   });

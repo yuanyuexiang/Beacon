@@ -56,7 +56,7 @@ export default function GmailOutreach({ tasks, name, onChanged, focusTaskId }: {
       </Space> },
     ]} />
     <Modal title={`确认最终邮件（${previews.length} 封）`} open={!!previews.length} width={850} onCancel={() => setPreviews([])} footer={<Button type="primary" loading={action === "send"} disabled={busy || !confirmed} onClick={() => act(async () => { await api("/api/gmail/approve", json({ delivery_ids: previews.map((d) => d.id), preview_keys: Object.fromEntries(previews.map((d) => [d.id, d.preview_key])), confirmed: true, queued: previews.length > 1 })); setPreviews([]); setSelected([]); message.success("已确认并提交；实际结果以发送记录为准"); }, "send")}>{previews.length > 1 ? "确认整批邮件并入队" : "确认发送此邮件"}</Button>}>
-      <Alert type="info" message="每封邮件分别发送，不抄送其他客户。确认后执行前仍复核准入、审批、抑制及预览有效期。" />
+      <Alert type="info" message="每封邮件分别发送，不抄送其他客户。发送前会复核收件人、消息确认、拒收状态及预览有效期。" />
       {previews.map((d, index) => <div key={d.id} style={{ margin: "16px 0" }}>
         <Typography.Text strong>{index + 1}. 收件人：{d.payload.to.join(", ")}</Typography.Text>
         <Typography.Paragraph>主题：{d.payload.subject}</Typography.Paragraph>

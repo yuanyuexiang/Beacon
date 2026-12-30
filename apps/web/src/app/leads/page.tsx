@@ -52,7 +52,7 @@ function EmailBackfillPanel({ total, selected, matching, stale, clearStale, disa
         ? `当前筛选结果有 ${matching.length} 家。整批补查包含筛选范围外的门店，如需缩小范围，请先勾选门店。`
         : outside ? `其中 ${outside} 家不在当前筛选结果中，本次仍会检查。` : "未勾选的门店不参与本次补查。"} />
     <Typography.Paragraph>只扫描未排除、未拒收、尚未保存邮箱且有可读取的独立官网来源的门店。已有邮箱的门店会自动跳过，可再次运行。</Typography.Paragraph>
-    <Typography.Paragraph type="secondary">新邮箱标为待核对，保留原有资料和渠道准入。不调用 AI 或 Google，也不发送邮件。</Typography.Paragraph>
+    <Typography.Paragraph type="secondary">只新增找到的邮箱，保留原有资料。不调用 AI 或 Google，也不发送邮件。</Typography.Paragraph>
     {wholeBatch && <Checkbox checked={confirmedBatch} disabled={disabled} onChange={e => setConfirmedBatch(e.target.checked)}>
       我确认按整批 {total} 家补查
     </Checkbox>}
@@ -442,7 +442,7 @@ function LeadsInner() {
               { key: "e", label: "菜单文件", children: delPreview.menu_assets },
               { key: "f", label: "分析版本", children: delPreview.analyses },
               { key: "g", label: "样稿 / 文案", children: delPreview.content_pieces },
-              { key: "h", label: "联系方式与准入", children: delPreview.contacts },
+              { key: "h", label: "联系方式与核验记录", children: delPreview.contacts },
               { key: "i", label: "任务（其中已发送）", children: `${delPreview.tasks}（${delPreview.tasks_sent}）` },
               { key: "j", label: "回复 / 事件", children: delPreview.events },
               { key: "k", label: "导入与运行记录", children: delPreview.import_runs + delPreview.batch_runs },
@@ -482,8 +482,8 @@ function LeadsInner() {
           {workflow.status === "completed" ? <Alert type={backfillGaps ? "warning" : "success"} showIcon
             message={isBackfill ? backfillGaps ? "邮箱补查结束，部分门店未读完" : "邮箱补查完成" : "处理完成"}
             description={isBackfill
-              ? "新邮箱需逐条核对，原有联系条件保留。可再次补查仍未保存邮箱的门店。"
-              : workflow.params.phase === "sync" ? "名单可以使用。未完成的来源查询可再次同步；筛选和联系方式查找可在完善名单中启动。" : "请核对门店类型与联系方式，渠道准入仍需逐条确认。"}
+              ? "可选择新邮箱准备邮件，也可再次补查仍未保存邮箱的门店。"
+              : workflow.params.phase === "sync" ? "名单可以使用。未完成的来源查询可再次同步；筛选和联系方式查找可在完善名单中启动。" : "选择联系方式即可准备触达。发送前请预览并确认收件人和消息内容。"}
             style={{ marginTop: 16 }} /> : workflow.status === "cancelled" ? <Alert type="info" message="任务已结束，已有结果保留" /> : <>
             <p style={{ color: "#6b7280" }}>{workflow.status === "failed" ? "本次补充已停止。关闭面板即可继续操作名单；重试只处理未完成项。" : "任务由后台执行，关闭页面不影响处理。服务重启后从检查点恢复；已完成步骤不重做。"}</p>
             <Space>

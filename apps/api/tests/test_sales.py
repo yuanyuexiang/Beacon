@@ -1,4 +1,4 @@
-"""D8/D9：unknown/blocked 不生成任务；allowed 需证据；未审批内容不生成任务；抑制阻断；打开只记打开；
+"""D8/D9：普通文案审批不代替收件人确认；allowed 需证据；未审批内容不生成任务；抑制阻断；打开只记打开；
 记录发送需操作者与时间且再次复核；事件幂等；回复暂停；拒绝抑制并取消；退信使联系失效。"""
 
 from datetime import UTC, datetime, timedelta
@@ -38,7 +38,7 @@ def _elig(client, lead_id, **kw):
     return client.post(f"/api/leads/{lead_id}/eligibility", json=body)
 
 
-def test_allowed_requires_evidence_and_unknown_blocks_task(client, db):
+def test_legacy_task_without_recipient_confirmation_still_requires_review(client, db):
     lead_id, a, c = _ready(client, db)
     r = _elig(client, lead_id, evidence="")
     assert r.status_code == 400
@@ -46,7 +46,7 @@ def test_allowed_requires_evidence_and_unknown_blocks_task(client, db):
     assert r.status_code == 200 and r.json()["reviewed_by"] == "tester"
     e = r.json()
     r = client.post(f"/api/leads/{lead_id}/tasks", json={"eligibility_id": e["id"], "content_id": c["id"]})
-    assert r.status_code == 409 and "unknown" in r.json()["detail"]
+    assert r.status_code == 409 and "确认收件人" in r.json()["detail"]
     e = _elig(client, lead_id, eligibility="blocked", evidence="TPS 命中").json()
     assert (
         client.post(f"/api/leads/{lead_id}/tasks", json={"eligibility_id": e["id"], "content_id": c["id"]}).status_code
