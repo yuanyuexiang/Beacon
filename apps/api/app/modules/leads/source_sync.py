@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session
 
 from app.core.models import Operator
 from app.integrations import google_places as google
-from app.modules.leads import google_places, places_credentials, policy, service, website_review
+from app.modules.leads import google_places, places_credentials, policy, service, source_import, website_review
 from app.modules.leads.models import Batch, Lead
 
 if TYPE_CHECKING:
@@ -72,7 +72,7 @@ def apply_saved(lead: Lead) -> bool:
     return True
 
 
-def sync_one(db: Session, lead: Lead, op: Operator, workflow_id: str) -> None:
+def sync_one(db: Session, lead: Lead, op: Operator, workflow_id: str) -> dict[str, int]:
     fingerprint = google_places._fingerprint(lead)
     client = google_places._client(db, op, lead.id, workflow_id=workflow_id)
     linked = google_places._link(lead)
@@ -109,7 +109,9 @@ def sync_one(db: Session, lead: Lead, op: Operator, workflow_id: str) -> None:
         },
     }
     apply_saved(current)
+    imported = source_import.save(db, current)
     db.commit()
+    return imported
 
 
 def advance(db: Session, batch: Batch, task: "Workflow") -> dict:
@@ -124,6 +126,7 @@ def advance(db: Session, batch: Batch, task: "Workflow") -> dict:
     op = db.scalar(select(Operator).where(Operator.username == task.started_by))
     if op is None:
         raise ValueError("任务操作者不存在")
+    enabled = selected.google_mode != "off" and places_credentials.configured()
     # 首次检查整个选定范围。后续检查点只读下一小组，避免每处理两家就反复加载整批来源原文。
     pending = state.pop("pending_ids", None)
     if pending is None:
@@ -134,16 +137,33 @@ def advance(db: Session, batch: Batch, task: "Workflow") -> dict:
         processed = set(state["processed"])
         leads = [x for x in members if str(x.id) not in processed and not fresh(x, selected.stale_days)]
         pending = [str(x.id) for x in leads]
+        # 首次取得的 Overture 联系方式可先入库，不必等数百家 Google 查询结束。
+        # 将更新的旧 Google 候选等查询返回后统一处理，避免先采用过期号码。
+        refreshing = set(pending) if enabled else set()
+        reusable, awaiting_google = [], []
+        for member in members:
+            if str(member.id) in processed:
+                continue
+            raw = member.raw or {}
+            if str(member.id) in refreshing:
+                if raw.get("overture"):
+                    awaiting_google.append(member)
+            elif raw.get("overture") or raw.get("source_sync"):
+                reusable.append(member)
+        source_import.count(state, source_import.saved_sources(db, reusable))
+        source_import.count(state, source_import.saved_sources(db, awaiting_google, overture_only=True))
     else:
         members = service.list_leads(db, batch.id, None, None, 0, lead_ids=pending[:2])
         leads = [x for x in members if not fresh(x, selected.stale_days)]
-    if selected.google_mode == "off" or not places_credentials.configured():
+    if not enabled:
         return {**state, "done": True, "note": "Google 补充未启用或未配置；名单可以使用"}
     for index, lead in enumerate(leads[:2]):
         if cancelled(db, task.id):
             break
         try:
-            sync_one(db, lead, op, str(task.id))
+            imported = sync_one(db, lead, op, str(task.id))
+            if imported:
+                source_import.count(state, imported)
             state["synced"] += 1
         except google.PlacesError as exc:
             db.rollback()

@@ -6,8 +6,9 @@ export type ListSummary = {
   contacts?: ContactPreview[];
   contact_state?: string;
   needs_lookup?: boolean;
-  scan_kind?: "contacts" | "email_backfill" | null;
+  scan_kind?: "source" | "contacts" | "email_backfill" | null;
   unconfirmed_sources?: number;
+  unconfirmed_phones?: string[];
   updated_at?: string; activity_times?: Partial<Record<"website" | "contacts" | "menus" | "analysis", string | null>>; menu_status: string; channels: string[]; completeness?: Partial<Record<"website" | "contacts" | "menus" | "analysis", string>> };
 export function leadNextAction(lead: { contact_count: number; communication_progress?: Progress; list_summary?: ListSummary | null }) {
   const p = lead.communication_progress;
@@ -21,7 +22,7 @@ export function leadNextAction(lead: { contact_count: number; communication_prog
   if (["phone_action","send_failed"].includes(status)) return {text:"处理执行异常",target:"tasks"};
   if (["awaiting_send","queued","sending","waiting_acceptance","completed"].includes(status)) return {text:"查看执行进展",target:"tasks"};
   if (status === "recorded") return { text: "查看沟通记录", target: "tasks" };
-  if (!lead.contact_count) return { text: "补充联系方式", target: "contacts" };
+  if (!lead.contact_count) return { text: lead.list_summary?.unconfirmed_phones?.length ? "核对来源号码" : "补充联系方式", target: "contacts" };
   if (status === "preparing" && p?.contact_selected === false) return { text: "选择联系方式", target: "prepare" };
   if (status === "preparing" && p?.content_selected === false) return { text: "填写消息并预览", target: "prepare" };
   if (status === "preparing") return { text: "继续准备消息", target: "prepare" };

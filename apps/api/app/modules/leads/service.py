@@ -302,7 +302,7 @@ def enrich_overture(
     places=None,
     lead_ids: list[str] | None = None,
 ) -> dict:
-    """用 Overture Places 为批次内门店补官网/电话/社交。
+    """用 Overture Places 为批次内门店补官网/电话/邮箱/社交。
     只填空缺（overwrite=False）；来源写入 website_source 与 raw.overture。"""
     from datetime import UTC, datetime
 
@@ -316,7 +316,7 @@ def enrich_overture(
         path = overture.ensure_places(bbox, get_settings().data_dir)
         places = overture.load_places(path)
     leads = list_leads(db, batch.id, None, None, 0, lead_ids=lead_ids)
-    matched = website_set = phone_set = 0
+    matched = website_set = phone_set = email_set = 0
     now = datetime.now(UTC).isoformat(timespec="seconds")
     for lead in leads:
         if lead.lat is None or lead.lng is None:
@@ -328,6 +328,16 @@ def enrich_overture(
             lead.raw = raw
             continue
         matched += 1
+        previous = raw.get("overture")
+        if (
+            not m.get("emails")
+            and m["place_id"]
+            and isinstance(previous, dict)
+            and previous.get("matched") is True
+            and previous.get("place_id") == m["place_id"]
+        ):
+            # 同一地点的旧缓存可能缺少邮箱列；更换匹配地点时绝不沿用。
+            m["emails"] = overture.normalized_emails(previous.get("emails"))
         raw["overture"] = {**m, "matched": True, "checked_at": now, "licence": "CDLA-Permissive-2.0"}
         lead.raw = raw
         from app.modules.leads import website_review
@@ -342,12 +352,15 @@ def enrich_overture(
             website_set += 1
         if m["phones"]:
             phone_set += 1
+        if m.get("emails"):
+            email_set += 1
     db.commit()
     return {
         "leads": len(leads),
         "matched": matched,
         "website_set": website_set,
         "phone_found": phone_set,
+        "email_found": email_set,
         "bbox": bbox,
         "places": len(places),
     }

@@ -148,8 +148,8 @@ export default function JoinDrawer({ region, userId, scope, count, target, onClo
         <Form.Item>
           <Checkbox checked={lookup} onChange={(e) => setLookup(e.target.checked)}>同时查找联系方式</Checkbox>
           <div className={css.muted}>{lookup
-            ? "仅处理本次新加入的门店。先复用已有资料，再按配置补充来源、预筛和读取官网。Google 与 AI 查询可能产生费用。"
-            : "本次只加入门店，保留已有资料。之后可在名单中查找联系方式。"}</div>
+            ? "仅处理新加入的门店，优先复用已有资料。自动记录 Overture 和 Google Places 提供的联系方式，再按策略预筛并查找官网联系方式。Google 和 AI 查询可能产生费用。"
+            : "只加入门店，保留已有资料，不发起查询。之后可在名单中同步来源资料或查找官网联系方式。"}</div>
         </Form.Item>
       </Form>
       <section aria-label="加入预览" aria-live="polite" className={css.review}>

@@ -71,11 +71,17 @@ def tick(db: Session) -> bool:
 
 
 def run(stop: threading.Event) -> None:
+    from app.modules.leads.source_import import backfill_next
+
+    history_pending = True
     while not stop.is_set():
         worked = False
         try:
             with get_sessionmaker()() as db:
                 worked = tick(db)
+                if not worked and history_pending:
+                    history_pending = backfill_next(db)
+                    worked = history_pending
         except Exception:
             # 不打印可能包含网页/凭据的异常内容；检查点在下一轮恢复。
             logging.warning("名单后台调度失败，稍后从检查点恢复")

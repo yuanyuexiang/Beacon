@@ -21,6 +21,7 @@ state = "not_started"
 fail_menus = False
 revision = 0
 empty_contacts = False
+held_phones = []
 fail_ai = False
 CONTACT = {
     "id": "email1",
@@ -51,9 +52,14 @@ def lead():
         "source_key": "fsa:123",
         "screening_class": "candidate",
         "screening_reason": None,
-        "contact_count": 1,
+        "contact_count": 0 if empty_contacts else 1 + len(extra_contacts),
         "communication_progress": {"status": state, "task_id": "task1" if state in {"pending", "replied"} else None},
-        "list_summary": {"menu_status": "needs_review" if analyses else "missing", "channels": ["email"]},
+        "list_summary": {
+            "menu_status": "needs_review" if analyses else "missing",
+            "channels": [] if empty_contacts else ["email"],
+            "unconfirmed_phones": held_phones,
+            "unconfirmed_sources": len(held_phones),
+        },
     }
 
 
@@ -319,6 +325,19 @@ async def main():
         left = await page.locator("#customer-contacts").bounding_box()
         right = await page.locator("#sales-composer").bounding_box()
         assert left and right and right["x"] > left["x"] + left["width"]
+        held_phones.append("+441632960111")
+        await page.reload()
+        card = page.locator("#customer-contacts")
+        await expect(card).to_contain_text("来源号码待核对")
+        await expect(card.locator('a[href^="tel:"]')).to_have_count(0)
+        await expect(card.get_by_role("button", name="准备触达")).to_have_count(0)
+        await card.get_by_role("button", name="核对并添加").click()
+        manual = page.get_by_role("dialog", name="手动添加联系方式")
+        await expect(manual.locator("#manual-contact_contact_ref")).to_have_value(held_phones[0])
+        await expect(manual.locator("#manual-contact_contact_source")).to_have_value("Google Places 来源候选")
+        await manual.locator(".ant-modal-close").click()
+        assert not writes, writes
+        held_phones.clear()
         empty_contacts = False
         fail_menus = True
         await page.reload()

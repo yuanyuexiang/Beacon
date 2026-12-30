@@ -26,7 +26,20 @@ export type ListWorkflow = {
 };
 export const workflowBlocksActions = (task: ListWorkflow | null) => !!task && ["pending", "running"].includes(task.status);
 export const workflowUnfinished = (task: ListWorkflow | null) => !!task && !["completed", "cancelled"].includes(task.status);
-export const WORKFLOW_TITLES: Record<string, string> = { pool: "从门店池选入商户", fsa: "获取商户", overture: "补充网站与电话", google_sync: "Google 来源资料同步", google: "网站资料同步", screen: "客户筛选策略", contacts: "查找联系方式", email_backfill: "补查缺失邮箱" };
+export const WORKFLOW_TITLES: Record<string, string> = { pool: "从门店池选入商户", fsa: "获取商户", overture: "匹配 Overture 资料", google_sync: "Google 来源资料同步", google: "网站资料同步", screen: "客户筛选策略", contacts: "查找联系方式", email_backfill: "补查缺失邮箱" };
+
+export const SOURCE_SYNC_DESCRIPTION = "从 Overture 和 Google Places 同步资料，自动记录可识别的电话、邮箱和社媒账号。归属不明的号码留待核对。Google 查询可能产生费用。";
+export const WEBSITE_LOOKUP_HINT = "如需继续从官网补充邮箱、电话或社媒账号，请点「查找联系方式」。";
+
+// 旧任务没有联系方式统计。同步新增数按联系方式计，不能替代名单当前的门店数。
+export function sourceContactSummary(result?: Record<string, unknown>) {
+  const created = result?.source_contacts_created;
+  const held = result?.source_phones_held;
+  return [
+    typeof created === "number" ? `新增联系方式 ${created} 项` : "",
+    typeof held === "number" && held > 0 ? `${held} 个号码待核对` : "",
+  ].filter(Boolean).join("，");
+}
 
 export function backfillSummary(scopeCount: unknown, totals: Record<string, number>) {
   const scope = typeof scopeCount === "number" ? `范围 ${scopeCount} 家，` : "";
@@ -46,9 +59,15 @@ export function backfillSummary(scopeCount: unknown, totals: Record<string, numb
 export function workflowSummary(stage: string, result?: Record<string, unknown>): string | undefined {
   if (!result) return undefined;
   if (stage === "fsa" || stage === "pool") return `名录 ${result.fetched} 家，已有 ${result.already_in_list ?? 0} 家，剩余可选 ${result.pool} 家，本次选入 ${result.selected} 家（新增 ${result.created}，关联已有 ${result.linked}）`;
-  if (stage === "overture") return result.note ? String(result.note) : `匹配 ${result.matched}/${result.leads}，补官网 ${result.website_set}，有电话 ${result.phone_found}`;
-  if (stage === "google_sync") return `本轮补充 ${result.synced ?? 0} 家，待重试 ${result.retry ?? 0} 家，剩余 ${result.remaining ?? 0} 家${result.note ? `；${result.note}` : ""}；来源网站可直接使用`;
-  if (stage === "google") return `网站来源同步 ${result.synced ?? 0} 家${result.note ? `；${result.note}` : ""}`;
+  if (stage === "overture") return result.note ? String(result.note) : [
+    `匹配 ${result.matched}/${result.leads} 家`, `补官网 ${result.website_set} 家`, `有电话 ${result.phone_found} 家`,
+    typeof result.email_found === "number" ? `有邮箱 ${result.email_found} 家` : "",
+  ].filter(Boolean).join("，");
+  if (stage === "google_sync") return [
+    `本轮补充 ${result.synced ?? 0} 家，待重试 ${result.retry ?? 0} 家，剩余 ${result.remaining ?? 0} 家`,
+    result.note, sourceContactSummary(result), "来源网站可直接使用",
+  ].filter(Boolean).join("；");
+  if (stage === "google") return [`网站来源同步 ${result.synced ?? 0} 家`, result.note, sourceContactSummary(result)].filter(Boolean).join("；");
   if (stage === "screen") return "按保存的策略预筛，人工确认保留；待复核继续查找联系方式";
   const t = result.totals as Record<string, number> | undefined;
   if (t && stage === "email_backfill") return backfillSummary(result.scope_count, t);

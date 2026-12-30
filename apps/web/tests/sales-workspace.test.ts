@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { initiallyPicked } from "../src/lib/contact-ranking";
+import { leadNextAction, type ListSummary } from "../src/lib/lead-list";
 import { fixedRange, makeScope, parseSubset, previewContacts, scanText, shortAddress, viewParams } from "../src/lib/sales-workspace";
 
 const contact = (channel: string, value: string, selectable = true) => ({
@@ -12,6 +13,31 @@ const values = [
 ];
 
 describe("跨名单联系方式", () => {
+  const source = (summary: Partial<ListSummary> = {}) => ({
+    name: "Cafe", id: "source", contact_count: 0, website: "https://cafe.example",
+    list_summary: { menu_status: "missing", channels: [], scan_kind: "source" as const,
+      needs_lookup: true, contact_state: "unsearched", ...summary },
+  });
+  it("来源已记录电话，官网仍可补查，不显示尚未查找", () => {
+    const row = { ...source({ contact_state: "found", contacts: [values[1]] }), contact_count: 1 };
+    expect(scanText(row)).toBe("来源已同步 · 官网待查");
+    expect(scanText({ ...row, website: null })).toBe("来源已同步");
+    expect(scanText({ ...row, list_summary: { ...row.list_summary, scan_kind: null, contact_state: "unsearched" } })).toBe("");
+    expect(leadNextAction(row).target).toBe("prepare");
+  });
+  it("区分未同步、来源无直接联系方式和暂无官网", () => {
+    expect(scanText(source({ scan_kind: null }))).toBe("尚未查找");
+    expect(scanText(source())).toBe("来源未提供联系方式，可查官网");
+    expect(scanText({ ...source({ contact_state: "no_source" }), website: null })).toBe("来源未提供联系方式");
+    expect(scanText(source({ contact_state: "skipped" }))).toBe("已跳过");
+  });
+  it("待核对号码不冒充已记录的联系人，兼容旧版只返回数量", () => {
+    const row = source({ unconfirmed_phones: ["+441632960000"] });
+    expect(scanText(row)).toBe("官网待查");
+    expect(leadNextAction(row)).toEqual({ text: "核对来源号码", target: "contacts" });
+    expect(scanText(source({ scan_kind: undefined, unconfirmed_sources: 1 }))).toBe("");
+    expect(scanText(source({ scan_kind: "contacts", contact_state: "failed", unconfirmed_sources: 1 }))).toBe("读取失败");
+  });
   it("首屏显示不同渠道，搜索命中和渠道切换优先，不改变原记录", () => {
     expect(previewContacts(values)).toEqual([values[2],values[1],values[4]]);
     expect(previewContacts(values,"facebook")[0]).toBe(values[4]);

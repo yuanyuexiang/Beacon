@@ -1,5 +1,7 @@
 """Overture 补全：名称相似度 + 距离匹配；只填空缺官网；来源与置信度写入线索；不下载网络数据。"""
 
+from dataclasses import replace
+
 from app.integrations import overture
 from app.integrations.overture import Place
 from tests.test_imports import create_batch, login, upload
@@ -57,8 +59,10 @@ def test_enrich_sets_only_missing_websites_with_provenance(client, db):
     from app.modules.leads.models import Batch
 
     b = db.scalar(select(Batch).where(Batch.batch_key == "b1"))
-    r = service.enrich_overture(db, b, places=PLACES)
+    emails = ["hello@fishcentral.co.uk"]
+    r = service.enrich_overture(db, b, places=[replace(PLACES[0], emails=emails), *PLACES[1:]])
     assert r["leads"] == 3 and r["matched"] == 2 and r["website_set"] == 1
+    assert r["email_found"] == 1
     leads = {x["source_key"]: x for x in client.get("/api/leads?batch_key=b1").json()}
     assert leads["fsa:416314"]["website"] == "http://fishcentral.co.uk/"
     assert leads["fsa:1408999"]["website"] == "https://vesper.restaurant/"  # 已有官网不覆盖
@@ -68,6 +72,11 @@ def test_enrich_sets_only_missing_websites_with_provenance(client, db):
     fc = db.scalar(select(Lead).where(Lead.source_key == "fsa:416314"))
     assert fc.website_source.startswith("overture:p1") and fc.raw["overture"]["licence"] == "CDLA-Permissive-2.0"
     assert fc.raw["overture"]["phones"] == ["+442072534970"]
+    assert fc.raw["overture"]["emails"] == emails
+    service.enrich_overture(db, b, places=PLACES)
+    assert fc.raw["overture"]["emails"] == emails
+    service.enrich_overture(db, b, places=[replace(PLACES[0], id="new-place")])
+    assert fc.raw["overture"]["emails"] == []
     nc = db.scalar(select(Lead).where(Lead.source_key == "fsa:3"))
     assert nc.raw is None or "overture" not in (nc.raw or {})  # 无坐标不匹配
     assert full is not None
@@ -81,6 +90,10 @@ def test_enrich_endpoint_uses_bbox_and_cache(client, db, monkeypatch):
     monkeypatch.setattr(overture, "load_places", lambda path: PLACES)
     r = client.post("/api/batches/b1/enrich/overture", json={})
     assert r.status_code == 200 and r.json()["website_set"] == 1 and len(r.json()["bbox"]) == 4
+    assert r.json()["source_contacts_created"] == 1
+    page = client.get("/api/leads?paged=true&batch_key=b1").json()
+    assert page["items"][0]["list_summary"]["contacts"][0]["contact_ref"] == "+442072534970"
+    assert client.post("/api/batches/b1/enrich/overture", json={}).json()["source_contacts_created"] == 0
     assert client.post("/api/batches/nope/enrich/overture", json={}).status_code == 404
 
 

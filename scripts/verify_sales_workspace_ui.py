@@ -10,7 +10,7 @@ from playwright.async_api import async_playwright, expect
 
 ROOT = os.environ.get("BEACON_UI_BASE", "http://localhost:3000")
 OUT = Path("data/devchecks")
-NAMES = ["North Pier Kitchen", "Birch & Bay", "Firth Oven", "Lime & Rye", "Kettle House", "Cove Supper"]
+NAMES = ["North Pier Kitchen", "Birch & Bay", "Firth Oven", "Lime & Rye", "Kettle House", "Cove Supper", "Blue", "Hill"]
 
 
 def record(key, channel, address, enabled=True):
@@ -67,7 +67,27 @@ async def main():
         store(3, [], "empty"),
         store(4, [], "failed"),
         store(5, [record("stop", "email", "hi@cove.example", False)], "found", "suppressed"),
+        store(6, [], "unsearched"),
+        store(7, [], "unsearched"),
     ]
+    rows[0]["list_summary"]["scan_kind"] = "source"
+    rows[0]["list_summary"]["contacts"][0]["contact_source"] = "Overture"
+    rows[0]["list_summary"]["contacts"][1]["contact_source"] = "Google Places"
+    for i in [6, 7]:
+        rows[i]["website"] = f"https://store{i}.example"
+        rows[i]["list_summary"]["scan_kind"] = "source"
+    rows[6]["list_summary"].update(unconfirmed_phones=["+441632960111", "+441632960112"], unconfirmed_sources=2)
+    history = dict(
+        id="sync",
+        phase="sync",
+        status="completed",
+        scope="batch",
+        scope_count=len(rows),
+        step=2,
+        steps=["overture", "google_sync"],
+        finished_at="2026-12-30T07:12:34Z",
+        results=[{}, {"source_contacts_created": 4, "source_phones_held": 2}],
+    )
     role = "admin"
     member_rows = rows[:2]
     errors, writes, queries = [], [], []
@@ -104,7 +124,9 @@ async def main():
             ]
         elif path.endswith("/workflow"):
             result = None
-        elif path.endswith("/enrichment-history") or path in ["/api/communication/assignees", "/api/mobile/devices"]:
+        elif path.endswith("/enrichment-history"):
+            result = [history]
+        elif path in ["/api/communication/assignees", "/api/mobile/devices"]:
             result = []
         elif path == "/api/outreach-identity":
             result = dict(sender_identity="Demo", opt_out_text="Opt out")
@@ -185,6 +207,13 @@ async def main():
         await page.goto(ROOT + "/leads?batch=Aberdeen")
         await expect(row(0)).to_contain_text("hello@pier.example")
         await expect(row(0)).to_contain_text("01632 960 102")
+        await expect(row(0)).to_contain_text("来源已同步")
+        await expect(page.locator(".enrichment-summary")).to_contain_text("本轮新增联系方式 4 项，2 个号码待核对")
+        await expect(row(6)).to_contain_text("待核对电话")
+        await expect(row(6)).to_contain_text("+441632960111")
+        await expect(row(6)).not_to_contain_text("尚未查找")
+        await expect(row(6)).not_to_contain_text("选择联系方式")
+        await expect(row(7)).to_contain_text("来源未提供联系方式，可查官网")
         await expect(row(1)).to_contain_text("部分页面失败")
         await expect(row(2)).to_contain_text("尚未查找")
         await expect(row(3)).to_contain_text("已查未找到")
@@ -212,8 +241,14 @@ async def main():
                 await button("收起筛选").click()
             await page.screenshot(path=OUT / f"sales-workspace-{w}.png", animations="disabled")
         await page.set_viewport_size({"width": 1470, "height": 970})
-        await button("全部 4 项").click()
         dialog = page.get_by_role("dialog")
+        await button("查看候选号码").click()
+        await expect(dialog).to_contain_text("+441632960112")
+        await expect(dialog.locator('a[href^="tel:"]')).to_have_count(0)
+        await expect(dialog.get_by_role("button", name="准备消息")).to_have_count(0)
+        await dialog.locator(".ant-drawer-close").click()
+        await button("全部 4 项").click()
+        await expect(dialog).to_contain_text("Google Places")
         await expect(dialog).to_contain_text("team@pier.example")
         await button("下一家").click()
         await expect(dialog).to_contain_text("Birch & Bay")
@@ -237,7 +272,7 @@ async def main():
         await expect(dialog.get_by_text("准备消息", exact=True)).to_have_count(0)
         await dialog.locator(".ant-drawer-close").click()
         await button("查找联系方式").click()
-        await expect(dialog.get_by_text("当前筛选结果 6 家", exact=True)).to_be_visible()
+        await expect(dialog.get_by_text("当前筛选结果 8 家", exact=True)).to_be_visible()
         await expect(dialog.get_by_role("button", name="开始筛选与联系方式")).to_be_disabled()
         await dialog.locator(".ant-drawer-close").click()
         await page.locator(".sales-counters button").filter(has_text="待补查").click()
@@ -245,8 +280,8 @@ async def main():
         await expect(row(2)).to_be_visible()
         await expect(page.locator(".sales-counters button[aria-pressed=true]")).to_contain_text("待补查")
         await button("查找联系方式").click()
-        await dialog.get_by_role("radio", name="当前筛选结果 3 家").check()
-        await expect(dialog.get_by_role("button", name="开始筛选与联系方式 · 3 家")).to_be_enabled()
+        await dialog.get_by_role("radio", name="当前筛选结果 5 家").check()
+        await expect(dialog.get_by_role("button", name="开始筛选与联系方式 · 5 家")).to_be_enabled()
         await dialog.locator(".ant-drawer-close").click()
         await button("重置筛选").click()
         search = page.get_by_label("搜索门店或联系方式")
@@ -272,7 +307,9 @@ async def main():
         await page.evaluate(
             """sessionStorage.setItem("beacon-pool:admin:demo",JSON.stringify({batch:"Aberdeen",ids:["1","2"]}))"""
         )
+        history["results"] = [{}, {"synced": 2}]
         await page.goto(ROOT + "/leads?batch=Aberdeen&subset=demo")
+        await expect(page.locator(".enrichment-summary")).to_contain_text("本轮未记录新增联系方式数量")
         await expect(row(1)).to_be_visible()
         await expect(row(0)).to_have_count(0)
         assert writes[-1] == ("/api/leads/selection", {"lead_ids": ["1", "2"]})

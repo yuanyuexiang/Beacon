@@ -12,16 +12,10 @@ from sqlalchemy import ARRAY, Uuid, any_, literal, select
 from sqlalchemy.dialects.postgresql import distinct_on
 from sqlalchemy.orm import Session
 
-from app.integrations.social_profiles import identity
 from app.modules.leads.models import Lead
 from app.modules.sales import contact_ranking, contacts
 from app.modules.sales.contact_visibility import SOCIAL, contact_issue, visible_contacts
 from app.modules.sales.models import Channel, ChannelEligibility, Suppression, SuppressionScope
-
-
-def _suppression_key(value: str) -> str:
-    value = value.strip()
-    return value.lower() if "@" in value and "://" not in value else identity("other_social", value)
 
 
 def current_contacts(db: Session, identities: list[UUID]) -> list[ChannelEligibility]:
@@ -47,7 +41,7 @@ class ContactInfo:
     scan_kind: str | None = None
     checked_at: str | None = None
     pending: bool = False
-    unconfirmed: int = 0
+    unconfirmed_phones: list[str] = field(default_factory=list)
 
     def matches(self, state: str | None) -> bool:
         if state == "recorded":
@@ -98,7 +92,8 @@ class ContactInfo:
             "contact_state": self.state,
             "scan_kind": self.scan_kind,
             "needs_lookup": self.pending,
-            "unconfirmed_sources": self.unconfirmed,
+            "unconfirmed_sources": len(self.unconfirmed_phones),
+            "unconfirmed_phones": self.unconfirmed_phones,
         }
 
 
@@ -130,13 +125,14 @@ def _latest_runs(db: Session, ids: list[UUID]) -> dict:
     return {job.lead_id: job for job in jobs}
 
 
-def _lookup(info: ContactInfo, lead: Lead, stopped: bool, latest) -> None:
-    full = (lead.raw or {}).get("contacts_scan") or {}
+def _lookup(info: ContactInfo, lead: Lead, stopped: bool, latest, blocked: set[str]) -> None:
+    raw = lead.raw or {}
+    full = raw.get("contacts_scan") or {}
+    source = raw.get("source_contacts") or {}
     scan = full
     signature = contacts.source_signature(lead)
     info.checked_at = full.get("at")
     info.scan_kind = "contacts" if full else None
-    info.unconfirmed = len(set(full.get("unconfirmed_phones") or []) - {c.contact_ref for c in info.rows})
     previous = _timestamp(info.checked_at)
     if latest and (not previous or latest.finished_at > previous):
         result = latest.contact_result or {}
@@ -148,9 +144,29 @@ def _lookup(info: ContactInfo, lead: Lead, stopped: bool, latest) -> None:
     if stopped or lead.screening_class.value.startswith("excluded"):
         info.state = "skipped"
         return
+    # 来源同步不代表查过官网。已人工记录、拒收或来自旧匹配的号码不再列为候选。
+    held = source if source and source.get("signature") == signature else full
+    if held.get("source_signature", signature) == signature and held.get("unconfirmed_phones"):
+        recorded = {contacts.contact_key(row.channel, row.contact_ref or "") for row in info.rows}
+        info.unconfirmed_phones = sorted(
+            {
+                phone
+                for phone in held["unconfirmed_phones"]
+                if isinstance(phone, str)
+                and phone
+                and contacts.suppression_key(phone) not in blocked
+                and contacts.contact_key("phone", phone) not in recorded
+            }
+        )
+    if source and not info.scan_kind and source.get("signature") == signature:
+        info.scan_kind = "source"
+        info.checked_at = source.get("at")
+        info.state = "found" if info.rows else "unsearched" if signature else "no_source"
+        info.pending = bool(info.unconfirmed_phones or source.get("has_website"))
+        return
     if scan.get("pages_failed") or scan.get("execution_error"):
         info.state = "partial" if scan.get("pages_ok") else "failed"
-    elif scan.get("found"):
+    elif scan.get("found") or (source and info.rows):
         info.state = "found"
     elif scan.get("pages_ok"):
         info.state = "empty"
@@ -177,8 +193,9 @@ def _snapshots(db: Session, ids: list[UUID]) -> Iterable[Lead]:
         Lead.raw["overture"],
         Lead.raw["source_sync"]["candidates"],
         Lead.raw["google_places_link"]["place_id"],
+        Lead.raw["source_contacts"],
     ).where(Lead.id == any_(literal(ids, type_=ARRAY(Uuid))))
-    for key, screening, website, scan, overture, candidates, place_id in db.execute(query):
+    for key, screening, website, scan, overture, candidates, place_id, source in db.execute(query):
         yield Lead(
             id=key,
             screening_class=screening,
@@ -187,6 +204,7 @@ def _snapshots(db: Session, ids: list[UUID]) -> Iterable[Lead]:
                 "contacts_scan": scan,
                 "overture": overture,
                 "source_sync": {"candidates": candidates or []},
+                "source_contacts": source,
                 "google_places_link": {"place_id": place_id},
             },
         )
@@ -207,7 +225,7 @@ def index(
     )
     # 联系值拒收跨负责人、跨门店有效。仅输出该值是否拒收，不输出其他门店的信息。
     blocked = {
-        _suppression_key(value)
+        contacts.suppression_key(value)
         for value in db.scalars(select(Suppression.contact_ref).where(Suppression.scope == SuppressionScope.contact))
         if value
     }
@@ -216,14 +234,14 @@ def index(
         info.rows.append(row)
         if row.lead_id in stopped:
             info.issues[row.id] = "整店已停止联系"
-        elif _suppression_key(row.contact_ref or "") in blocked:
+        elif contacts.suppression_key(row.contact_ref or "") in blocked:
             info.issues[row.id] = "该联系方式已拒收或退订"
         elif reason := contact_issue(row):
             info.issues[row.id] = reason
     if scan_status:
         latest = _latest_runs(db, ids)
         for lead in leads if leads is not None else _snapshots(db, ids):
-            _lookup(output[lead.id], lead, lead.id in stopped, latest.get(lead.id))
+            _lookup(output[lead.id], lead, lead.id in stopped, latest.get(lead.id), blocked)
     return output
 
 

@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { ListWorkflow, workflowSummary, workflowUnfinished, getAllBatchLeads, workflowBlocksActions, contactFailureLabel, enrichmentRequest, WORKFLOW_TITLES } from "../src/lib/list-workflow";
+import { ListWorkflow, sourceContactSummary, workflowSummary, workflowUnfinished, getAllBatchLeads, workflowBlocksActions, contactFailureLabel, enrichmentRequest, WORKFLOW_TITLES } from "../src/lib/list-workflow";
 
 import { api } from "../src/lib/api";
 vi.mock("../src/lib/api", () => ({ api: vi.fn() }));
@@ -39,6 +39,18 @@ describe("补查缺失邮箱", () => {
 });
 
 describe("名单进度展示", () => {
+  it("同步区分来源联系方式新增项数和待核对号码，历史缺少指标时不显示零", () => {
+    const match = { matched: 3, leads: 4, website_set: 2, phone_found: 3 };
+    expect(workflowSummary("overture", { ...match, email_found: 2 })).toContain("有邮箱 2 家");
+    expect(workflowSummary("overture", match)).not.toContain("有邮箱");
+    const stats = { synced: 1, source_contacts_created: 3, source_phones_held: 2 };
+    expect(workflowSummary("google_sync", stats)).toContain("新增联系方式 3 项，2 个号码待核对");
+    expect(sourceContactSummary({ source_contacts_created: 0, source_phones_held: 0 })).toBe("新增联系方式 0 项");
+    expect(sourceContactSummary({ source_phones_held: 1 })).toBe("1 个号码待核对");
+    expect(sourceContactSummary({ synced: 100 })).toBe("");
+    expect(sourceContactSummary()).toBe("");
+    expect(workflowSummary("google_sync", { synced: 1 })).not.toContain("新增联系方式");
+  });
   it("失败与崩溃中的任务保持未完成状态", () => {
     for (const status of ["pending", "running", "failed"] as const) expect(workflowUnfinished({ status } as ListWorkflow)).toBe(true);
     for (const status of ["completed", "cancelled"] as const) expect(workflowUnfinished({ status } as ListWorkflow)).toBe(false);

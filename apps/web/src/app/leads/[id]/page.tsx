@@ -4,6 +4,7 @@ import PhoneWhatsApp from "@/components/PhoneWhatsApp";
 import LeadTimes, { displayTime } from "@/components/LeadTimes";
 import LeadEnrichment from "@/components/LeadEnrichment";
 import SalesAssistance from "@/components/SalesAssistance";
+import { SourcePhones } from "@/components/SalesContacts";
 import { UserIdentity } from "@/components/UserAvatar";
 import LeadAssignment, { AssignmentHistory, ReturnAssignment, AssignmentReturn } from "@/components/LeadAssignment";
 import { issueLabel, menuJourney } from "@/lib/menu-journey";
@@ -192,6 +193,12 @@ export default function LeadDetail() {
   const openPrepare = () => { setTab("sales"); setTimeout(() => scrollTo("sales-composer"), 50); };
   const nextStep = () => { if (action.target === "tasks") router.push(taskLink({ lead: id, task: lead.communication_progress?.task_id, returnTo: back })); else if (action.target === "contacts") { setTab("sales"); setTimeout(() => scrollTo("customer-contacts"), 50); } else if (action.target === "detail") { setTab("menus"); setSelectedMenu(journey.assetId); } else openPrepare(); };
   const progress = lead.communication_progress?.status || "not_started";
+  const heldPhones = lead.list_summary?.unconfirmed_phones;
+  const reviewSourcePhone = (phone: string) => {
+    manualContactForm.resetFields();
+    manualContactForm.setFieldsValue({ channel: "phone", contact_ref: phone, contact_source: "Google Places 来源候选" });
+    setManualContactOpen(true);
+  };
   const selectedAsset = assets.find((a) => a.id === selectedMenu) || assets.find((a) => a.id === journey.assetId) || assets[0];
   const selectedReviewed = reviewedAnalyses.find((an) => an.id === (selectedAsset && latest(selectedAsset.id)?.id));
 
@@ -208,7 +215,13 @@ export default function LeadDetail() {
       {actionError && <Alert type="error" showIcon message={actionError} style={{ marginBottom: 16 }} />}
       <Tabs className="lead-workspace-tabs" activeKey={tab} onChange={setTab} items={[
         { key: "sales", label: "销售准备", forceRender: true, children: <div className="lead-sales-grid"><SalesAssistance key={id} leadId={id} onChanged={() => void reload()} /><Card id="customer-contacts" size="small" title={`联系方式${eligs.length ? ` · ${eligs.length}` : ""}`} extra={<Button size="small" onClick={() => { manualContactForm.resetFields(); setManualContactOpen(true); }}>手动添加</Button>}>
-        {!eligs.length ? <div className="lead-contact-empty"><div className="lead-empty-icon">＠</div><Typography.Title level={5}>先找到合适的联系人</Typography.Title><Typography.Paragraph type="secondary">从官网查找邮箱、电话和社媒，也可以添加你已知的联系方式。</Typography.Paragraph><Button type="primary" loading={contactLoading} onClick={() => searchContacts()}>查找联系方式</Button>{!lead.website && <Button type="link" onClick={() => setTab("sources")}>补充官网</Button>}</div> : <>
+        <SourcePhones phones={heldPhones} onReview={progress !== "suppressed" && me?.role !== "viewer" ? reviewSourcePhone : undefined} />
+        {!eligs.length ? <div className="lead-contact-empty">
+          {!heldPhones?.length && <><div className="lead-empty-icon">＠</div><Typography.Title level={5}>先找到合适的联系人</Typography.Title></>}
+          <Typography.Paragraph type="secondary">从官网查找邮箱、电话和社媒，也可以添加你已知的联系方式。</Typography.Paragraph>
+          <Button type="primary" loading={contactLoading} onClick={() => searchContacts()}>查找联系方式</Button>
+          {!lead.website && <Button type="link" onClick={() => setTab("sources")}>补充官网</Button>}
+        </div> : <>
           <div className="lead-contact-toolbar"><Button size="small" loading={contactLoading} onClick={() => searchContacts()}>查找联系方式</Button><Popover trigger="click" content={<Button loading={contactLoading} onClick={runAutoAdmission}>重新核验联系资料</Button>}><Button size="small" readOnlySafe>更多 ···</Button></Popover></div>
           <div className="lead-contact-toolbar" style={{ marginTop: 8 }}>
             <Typography.Text type="secondary">
@@ -395,7 +408,7 @@ export default function LeadDetail() {
 
 </> },
       ]} />
-      <Modal title="手动添加联系方式" open={manualContactOpen} onCancel={() => { if (!manualContactBusy) setManualContactOpen(false); }} onOk={() => manualContactForm.submit()} okText="保存联系方式" confirmLoading={manualContactBusy}>
+      <Modal forceRender title="手动添加联系方式" open={manualContactOpen} onCancel={() => { if (!manualContactBusy) setManualContactOpen(false); }} onOk={() => manualContactForm.submit()} okText="保存联系方式" confirmLoading={manualContactBusy}>
         <Form name="manual-contact" form={manualContactForm} layout="vertical" initialValues={{ channel: "email" }} disabled={manualContactBusy} onFinish={async (values) => {
           setManualContactBusy(true);
           try {
@@ -439,7 +452,7 @@ export default function LeadDetail() {
           rowSelection={{ selectedRowKeys: contactPicked, preserveSelectedRowKeys: true, onChange: (keys) => setContactPicked(keys as string[]), getCheckboxProps: (c) => ({ disabled: !canRecord(c) }) }}
           columns={[
             { title: "类型", width: 100, render: (_, c) => CONTACT_KIND[c.kind] ?? c.kind },
-            { title: "联系值", render: (_, c) => !contactRestriction(c, progress === "suppressed") && contactHref(c.channel, c.value) ? <a href={contactHref(c.channel, c.value)} target="_blank" rel="noreferrer">{c.value}</a> : c.value },
+            { title: "联系值", render: (_, c) => !c.requires_source_review && !contactRestriction(c, progress === "suppressed") && contactHref(c.channel, c.value) ? <a href={contactHref(c.channel, c.value)} target="_blank" rel="noreferrer">{c.value}</a> : c.value },
             { title: "AI 归属与用途", width: 300, render: (_, c) => <ContactAssessmentView value={c.assessment} /> },
             { title: "来源", width: 150, render: (_, c) => <Space size={[0, 4]} wrap>{c.sources.map((s) => s.type === "website" ? <Tag key={`${s.type}-${s.ref}`} color="green"><a href={s.ref} target="_blank" rel="noreferrer">官网页面</a></Tag> : <Tag key={s.type} color="blue" title={s.ref}>{s.type === "google_places" ? "Google Places" : "Overture"}</Tag>)}</Space> },
             { title: "提示", width: 220, render: (_, c) => {

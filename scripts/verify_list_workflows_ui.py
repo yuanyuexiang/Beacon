@@ -211,6 +211,8 @@ async def background(key):
                     "remaining": 1,
                     "done": True,
                     "note": "Google quota; list available",
+                    "source_contacts_created": 2,
+                    "source_phones_held": 1,
                 }
             elif stage == "screen":
                 r = {"counts": {"unchecked": len(leads[key])}}
@@ -448,6 +450,9 @@ async def main():
         await page.locator(".ant-select-item-option").filter(has_text="外卖店、三明治店").click()
         await page.locator(".ant-select-item-option").filter(has_text="酒吧、Pub、夜店").click()
         await page.get_by_label("名单名称", exact=True).fill("ui-workflow")
+        await expect(page.get_by_role("dialog", name="建立名单")).to_contain_text(
+            "自动记录可识别的电话、邮箱和社媒账号"
+        )
         await page.get_by_role("button", name="创建并开始获取", exact=True).click()
         await page.get_by_role("button", name="重试未完成步骤", exact=True).wait_for()
         await expect(
@@ -477,6 +482,7 @@ async def main():
         before = len(advances)
         hold = True
         await expect(page.get_by_role("button", name="开始同步资料")).to_be_disabled()
+        await expect(page.get_by_text("本次不读取官网页面")).to_be_visible()
         await page.get_by_role("radio", name="当前筛选结果 3 家").check()
         await page.get_by_role("button", name="开始同步资料 · 3 家", exact=True).click()
         await expect(page.get_by_role("dialog").get_by_role("button", name=re.compile("继续任务"))).to_be_disabled()
@@ -492,6 +498,7 @@ async def main():
             "google_sync",
         ]
         assert tasks["ui-workflow"]["params"]["phase"] == "sync"
+        await expect(page.get_by_role("dialog")).to_contain_text("新增联系方式 2 项，1 个号码待核对")
         assert tasks["ui-workflow"]["params"]["lead_ids"] == ["0", "1", "2"]
         await page.locator(".ant-drawer-close").click()
         await page.get_by_role("button", name="查找联系方式", exact=True).click()

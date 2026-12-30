@@ -638,6 +638,10 @@ def enrich_overture(
         result = service.enrich_overture(db, batch, body.max_distance_m, body.min_similarity, body.overwrite)
     except Exception as e:
         raise HTTPException(status.HTTP_502_BAD_GATEWAY, f"Overture 补全失败：{e.__class__.__name__}: {e}") from e
+    from app.modules.leads import source_import
+
+    members = db.scalars(service.batch_members(batch.id).where(Lead.raw.has_key("overture"))).all()
+    result.update(source_import.saved_sources(db, members))
     audit.record(db, op, "enrich_overture", "batch", batch.id, after={k: v for k, v in result.items() if k != "bbox"})
     db.commit()
     return result

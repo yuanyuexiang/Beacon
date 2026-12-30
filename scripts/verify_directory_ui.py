@@ -245,6 +245,7 @@ async def exercise_join(page):
     await page.get_by_role("checkbox", name="选择 Alpha revised").check()
     await page.get_by_role("button", name="加入销售名单 · 1 家").click()
     await expect(page.get_by_text("保留原分配 · ian 1 家")).to_be_visible()
+    await expect(page.get_by_text("自动记录 Overture 和 Google Places 提供的联系方式")).to_be_visible()
     selected = next(r[2] for r in reversed(requests) if r[1].endswith("/join/preview"))
     assert selected["scope"] == "selected" and selected["fhrsids"] == [1]
     assert selected["mode"] == "create" and selected["lookup"]
@@ -258,6 +259,7 @@ async def exercise_join(page):
     await page.get_by_role("button", name="加入销售名单 · 1 家").click()
     await page.get_by_label("名单名称", exact=True).fill("Adur Cafe & Kitchen")
     await page.get_by_role("checkbox", name="同时查找联系方式").uncheck()
+    await expect(page.get_by_text("保留已有资料，不发起查询")).to_be_visible()
     await page.locator(".ant-drawer .ant-select-selector").click()
     await page.locator(".ant-select-item-option:visible").filter(has_text="李晓").click()
     await expect(page.get_by_text("分配给 lee · 1 家")).to_be_visible()

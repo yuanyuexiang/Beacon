@@ -91,7 +91,7 @@ def items(db: Session, lead: Lead) -> list[dict]:
             scan.get("at"),
             f"已记录 {contact_count} 项，页面读取失败 {scan.get('pages_failed', 0)} 页"
             if scan
-            else f"已记录 {contact_count} 项，尚未查找联系方式",
+            else f"已记录 {contact_count} 项，尚未查找官网联系方式",
         ),
         (
             "menus",
@@ -233,7 +233,7 @@ def cancel(
 
 
 def execute_item(db: Session, batch: Batch, task: workflows.Workflow, lead: Lead, op: Operator, key: str) -> str:
-    from app.modules.leads import auto_research, source_sync
+    from app.modules.leads import auto_research, source_import, source_sync
     from app.modules.sales import contacts
 
     refresh = task.params.get("mode") == "refresh"
@@ -246,11 +246,16 @@ def execute_item(db: Session, batch: Batch, task: workflows.Workflow, lead: Lead
             db.refresh(lead)
         selected = policy.Policy.model_validate(task.params["policy"])
         source_sync.apply_saved(lead)
-        if (
+        query_google = (
             selected.google_mode != "off"
             and places_credentials.configured()
             and (refresh or not source_sync.fresh(lead, selected.stale_days))
-        ):
+        )
+        # 先保存已获得的来源，Google 超时或额度用尽时也不丢失本次 Overture 结果。
+        raw = lead.raw or {}
+        if raw.get("overture") or (not query_google and raw.get("source_sync")):
+            source_import.saved_sources(db, [lead], overture_only=query_google)
+        if query_google:
             source_sync.sync_one(db, lead, op, str(task.id))
         db.commit()
         return "已更新门店与网站；人工及导入资料保留" if lead.website else "来源未提供网站，可手动补充"

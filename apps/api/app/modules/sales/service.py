@@ -4,6 +4,7 @@
 - 打开只记录打开；记录发送需操作者与实际发生时间；系统不调用任何发送 API。
 - 事件按 event_key 幂等；回复→暂停；拒绝/退订→抑制并取消；退信→该渠道联系失效。"""
 
+import re
 import uuid
 from datetime import UTC, datetime
 
@@ -11,6 +12,7 @@ from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
 from app.integrations.social_profiles import classify_profile, identity
+from app.integrations.website_contacts import normalize_uk_phone
 from app.modules.content import service as content_service
 from app.modules.content.models import ContentPiece
 from app.modules.leads.models import Lead
@@ -79,6 +81,11 @@ def upsert_eligibility(db: Session, lead_id: uuid.UUID, data: dict, by: str) -> 
     return row
 
 
+def uk_phone_ref(value: str) -> str | None:
+    """仅处理纯号码写法，不抽取社媒主页、邮箱等联系值里的数字。"""
+    return normalize_uk_phone(value) if re.fullmatch(r"\+?[0-9\s().-]+", value.strip()) else None
+
+
 def is_suppressed(db: Session, lead_id: uuid.UUID, contact_ref: str | None) -> Suppression | None:
     conds = [(Suppression.scope == SuppressionScope.lead) & (Suppression.lead_id == lead_id)]
     if contact_ref:
@@ -86,6 +93,11 @@ def is_suppressed(db: Session, lead_id: uuid.UUID, contact_ref: str | None) -> S
         match = Suppression.contact_ref == value
         if "@" in value and "://" not in value:
             match = func.lower(func.trim(Suppression.contact_ref)) == value.lower()
+        elif phone := uk_phone_ref(value):
+            # 历史拒收可能保留本地格式。只去电话排版符，既不混入数字主页 ID，也不额外逐条查询。
+            compact = func.translate(Suppression.contact_ref, " ().-\t\n\r\u00a0\u202f", "")
+            aliases = [prefix + phone[3:] for prefix in ("0", "+44", "0044", "44", "+440", "00440", "440")]
+            match = or_(match, compact.in_(aliases))
         conds.append((Suppression.scope == SuppressionScope.contact) & match)
     direct = db.scalar(select(Suppression).where(or_(*conds)).limit(1))
     if direct or not contact_ref or not classify_profile(contact_ref):

@@ -1,16 +1,18 @@
 """Overture Maps Places：按边界框下载 GeoParquet（overturemaps-py，CDLA-Permissive-2.0 数据），本地缓存；
-按距离 + 名称相似度匹配 FSA 门店，补官网/电话/社交。只保存许可允许的字段，并记录来源与置信度。"""
+按距离 + 名称相似度匹配 FSA 门店，补官网/电话/邮箱/社交。只保存许可允许的字段，并记录来源与置信度。"""
 
 import hashlib
 import json
 import math
 import re
 import struct
-from dataclasses import dataclass
+from collections.abc import Iterator
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 STOP = {"the", "ltd", "limited", "restaurant", "cafe", "bar", "london", "kitchen", "and", "amp", "co", "uk"}
+BBox = tuple[float, float, float, float]
 
 
 @dataclass
@@ -26,15 +28,29 @@ class Place:
     category: str | None
     postcode: str | None
     brand: str | None = None
+    emails: list[str] = field(default_factory=list)
 
 
-def bbox_key(bbox: tuple[float, float, float, float]) -> str:
+def normalized_emails(values: object) -> list[str]:
+    """沿用官网的完整邮箱校验，过滤占位地址、平台邮箱和文件名。"""
+    from app.integrations.website_contacts import _email
+
+    if not isinstance(values, list):
+        return []
+    return sorted({email for value in values if isinstance(value, str) and (email := _email(value))})
+
+
+def bbox_key(bbox: BBox) -> str:
     return hashlib.sha256(json.dumps([round(x, 4) for x in bbox]).encode()).hexdigest()[:12]
 
 
-def ensure_places(bbox: tuple[float, float, float, float], data_dir: Path, release: str | None = None) -> Path:
+def cache_path(bbox: BBox, data_dir: Path) -> Path:
+    return data_dir / "overture" / f"place_{bbox_key(bbox)}.parquet"
+
+
+def ensure_places(bbox: BBox, data_dir: Path, release: str | None = None) -> Path:
     """下载（或复用缓存）边界框内的 place 数据。返回 parquet 路径。"""
-    out = data_dir / "overture" / f"place_{bbox_key(bbox)}.parquet"
+    out = cache_path(bbox, data_dir)
     if out.exists():
         return out
     import pyarrow as pa
@@ -54,14 +70,61 @@ def ensure_places(bbox: tuple[float, float, float, float], data_dir: Path, relea
     return out
 
 
-def load_places(path: Path) -> list[Place]:
+def read_cached_emails(path: Path, place_ids: set[str]) -> dict[str, list[str]]:
+    """只读现有文件的两列。旧版无邮箱、缺失或损坏的缓存都按未命中处理。"""
+    if not place_ids:
+        return {}
+    import pyarrow as pa
+    import pyarrow.compute as pc
     import pyarrow.parquet as pq
 
-    tbl = pq.read_table(path)
-    if "geometry" not in tbl.column_names:
-        return []
+    found: dict[str, list[str]] = {}
+    try:
+        if not path.is_file():
+            return {}
+        with pq.ParquetFile(path) as source:
+            if not {"id", "emails"} <= set(source.schema_arrow.names):
+                return {}
+            wanted = pa.array(sorted(place_ids))
+            for batch in source.iter_batches(batch_size=4096, columns=["id", "emails"], use_threads=False):
+                keys = batch.column("id").cast(pa.string())
+                matches = pc.is_in(keys, value_set=wanted)
+                for i in pc.indices_nonzero(matches).to_pylist():
+                    if emails := normalized_emails(batch.column("emails")[i].as_py()):
+                        found[keys[i].as_py()] = emails
+                if len(found) == len(place_ids):
+                    break
+    except (OSError, pa.ArrowException, ValueError, TypeError):
+        return {}
+    return found
+
+
+def _place_rows(path: Path) -> Iterator[dict]:
+    import pyarrow.parquet as pq
+
+    columns = [
+        "id",
+        "geometry",
+        "names",
+        "confidence",
+        "websites",
+        "phones",
+        "emails",
+        "socials",
+        "basic_category",
+        "addresses",
+        "brand",
+    ]
+    with pq.ParquetFile(path) as source:
+        if "geometry" not in source.schema_arrow.names:
+            return
+        for batch in source.iter_batches(batch_size=4096, columns=columns):
+            yield from batch.to_pylist()
+
+
+def load_places(path: Path) -> list[Place]:
     out: list[Place] = []
-    for r in tbl.to_pylist():
+    for r in _place_rows(path):
         try:
             lon, lat = struct.unpack_from("<dd", r["geometry"], 5)  # WKB Point (little-endian)
         except Exception:
@@ -76,12 +139,11 @@ def load_places(path: Path) -> list[Place]:
                 confidence=r.get("confidence"),
                 websites=list(r.get("websites") or []),
                 phones=list(r.get("phones") or []),
+                emails=normalized_emails(r.get("emails")),
                 socials=list(r.get("socials") or []),
                 category=r.get("basic_category"),
                 postcode=addr.get("postcode") if isinstance(addr, dict) else None,
-                brand=(((r.get("brand") or {}).get("names") or {}).get("primary"))
-                if isinstance(r.get("brand"), dict)
-                else None,
+                brand=_brand(r.get("brand")),
             )
         )
     return out
@@ -132,6 +194,7 @@ def match(
         "confidence": p.confidence,
         "websites": p.websites,
         "phones": p.phones,
+        "emails": p.emails,
         "socials": p.socials,
         "category": p.category,
         "postcode": p.postcode,

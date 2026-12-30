@@ -11,7 +11,7 @@ export type ContactPreview = {
   reason?: string | null;
   recommended?: boolean;
 };
-export type SalesRow = { id: string; name: string; contact_count: number; list_summary?: ListSummary | null };
+export type SalesRow = { id: string; name: string; contact_count: number; website?: string | null; list_summary?: ListSummary | null };
 export type ContactStats = { total: number; recorded: number; selectable: number; pending: number };
 export const SCAN_STATES: Record<string, string> = {
   unsearched: "尚未查找", empty: "已查未找到", no_source: "暂无可查来源", skipped: "已跳过",
@@ -28,7 +28,19 @@ export const CONTACT_FILTERS = ["email", "phone", "whatsapp", "social", ...SOCIA
 export function scanText(row: SalesRow) {
   const summary = row.list_summary;
   const state = summary?.contact_state;
-  if (!state) return row.contact_count ? "" : SCAN_STATES.unknown;
+  const recorded = !!(row.contact_count || summary?.contacts?.length);
+  const held = !!(summary?.unconfirmed_sources || summary?.unconfirmed_phones?.length);
+  // 同步与官网查找是两种操作。旧版摘要可能只有候选数量，不能推断官网读取成功。
+  if (summary?.scan_kind === "source" && state !== "skipped") {
+    const lookup = row.website && summary.needs_lookup;
+    if (recorded) return lookup ? "来源已同步 · 官网待查" : "来源已同步";
+    if (held) return lookup ? "官网待查" : "";
+    return lookup ? "来源未提供联系方式，可查官网" : "来源未提供联系方式";
+  }
+  if (!state || state === "unsearched") {
+    if (recorded || held) return "";
+    return state ? SCAN_STATES.unsearched : SCAN_STATES.unknown;
+  }
   const text = SCAN_STATES[state] || SCAN_STATES.unknown;
   return summary?.scan_kind === "email_backfill" ? "邮箱补查 · " + text : text;
 }

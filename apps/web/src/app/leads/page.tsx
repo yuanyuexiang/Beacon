@@ -15,7 +15,7 @@ import PrepareOutreach from "@/components/PrepareOutreach";
 import { ListSummary, leadNextAction, leadPriority } from "@/lib/lead-list";
 import { PROGRESS, Progress, taskLink } from "@/lib/communication";
 import { useOperator } from "@/lib/auth";
-import { type EnrichPhase, enrichmentRequest, usageLabel, etaLabel } from "@/lib/list-workflow";
+import { type EnrichPhase, enrichmentRequest, usageLabel, etaLabel, SOURCE_SYNC_DESCRIPTION, WEBSITE_LOOKUP_HINT } from "@/lib/list-workflow";
 import { api, json } from "@/lib/api";
 import { CheckCircleOutlined, ContactsOutlined, DownOutlined, FileSearchOutlined, PlusOutlined, ReloadOutlined, SettingOutlined, ShopOutlined } from "@ant-design/icons";
 import { BRAND, HeroBand, SCREEN_ZH, ScreenTag, StatCard } from "@/components/ui";
@@ -451,7 +451,7 @@ function LeadsInner() {
       {action.target==="tasks" ? <Link href={taskLink({lead:r.id,task:r.communication_progress?.task_id,batch:batchKey,returnTo})}>{action.text}</Link> :
         r.list_summary?.contacts?.length ? <Button type="link" size="small" onClick={()=>setContactId(r.id)}>
           {canWrite && r.list_summary.contacts.some(c=>c.selectable) ? "选择联系方式":"查看记录"}</Button>
-        : <Link href={goToLead(r,"contacts")}>{r.contact_count ? "查看联系方式":"补充联系方式"}</Link>}
+        : <Link href={goToLead(r,"contacts")}>{r.contact_count ? "查看联系方式" : action.text}</Link>}
       <Link href={goToLead(r)} title={"最近更新 "+displayTime(r.list_summary?.updated_at || r.updated_at)}>查看详情</Link>
     </div>;
   };
@@ -613,7 +613,7 @@ function LeadsInner() {
             <Form.Item name="region" label="地区" extra={createMethod === "auto" ? "从已经同步的门店池选入所选类型全部商户，不会在这里请求 FSA。" : undefined} rules={[{ required: createMethod === "auto", message: "请选择地区" }]}>
               {authFailed && createMethod !== "auto" ? <Input placeholder="可选，例如 Camden" /> : <Select showSearch allowClear placeholder={createMethod === "auto" ? "搜索英国地区，例如 Camden" : "可选，选择名单所属地区"} optionFilterProp="label" loading={authoritiesLoading} options={authorities.map((a) => ({ value: a.name, label: `${a.name}${a.region ? `（${a.region}）` : ""} · 门店池 ${a.pool_count} 家 · ${a.last_success_at ? new Date(a.last_success_at).toLocaleDateString("zh-CN") : "未同步"}` }))} />}
             </Form.Item>
-            {createMethod === "auto" && <Alert type="info" showIcon message="从门店池选入所选类型的全部商户" description="名单成员固定，来源同步不会自动改变已有名单。" style={{ marginBottom: 16 }} />}
+            {createMethod === "auto" && <Alert type="info" showIcon message="从门店池选入所选类型的全部商户" description={`名单成员固定。${SOURCE_SYNC_DESCRIPTION}可在建好名单后进一步查找官网联系方式。`} style={{ marginBottom: 16 }} />}
             {createMethod === "auto" && <Form.Item name="business_type_ids" label="商户类型" rules={[{ required: true, type: "array", min: 1, message: "请至少选择一种商户类型" }]} extra="默认餐厅类；其他类型按需选入。Pub 类包含夜店，是否有菜单需进一步核实。"><Select mode="multiple" options={BUSINESS_TYPES} /></Form.Item>}
             <Form.Item name="batch_key" label="名单名称" rules={[{ max: 64, message: "最多 64 个字符" }, { validator: (_, value) => value && !value.trim() ? Promise.reject(new Error("名称不能只有空格")) : Promise.resolve() }]} extra="根据地区自动生成，可修改；留空也会自动生成。"><Input maxLength={64} placeholder="选择地区后自动生成" /></Form.Item>
             {createMethod === "csv" && <Form.Item label="CSV 文件" required extra="至少包含 name，以及 source_key、source_id 或 fhrsid 中的一项。">
@@ -681,7 +681,7 @@ function LeadsInner() {
             message={isBackfill ? backfillGaps ? "邮箱补查结束，部分门店未读完" : "邮箱补查完成" : "处理完成"}
             description={isBackfill
               ? "可选择新邮箱准备邮件，也可再次补查仍未保存邮箱的门店。"
-              : workflow.params.phase === "sync" ? "名单可以使用。未完成的来源查询可再次同步；筛选和联系方式查找可在完善名单中启动。" : "选择联系方式即可准备触达。发送前请预览并确认收件人和消息内容。"}
+              : workflow.params.phase === "sync" ? `已记录的联系方式可直接在门店列表查看。${WEBSITE_LOOKUP_HINT}` : "选择联系方式即可准备触达。发送前请预览并确认收件人和消息内容。"}
             style={{ marginTop: 16 }} /> : workflow.status === "cancelled" ? <Alert type="info" message="任务已结束，已有结果保留" /> : <>
             <p style={{ color: "#6b7280" }}>{workflow.status === "failed" ? "本次补充已停止。关闭面板即可继续操作名单；重试只处理未完成项。" : "任务由后台执行，关闭页面不影响处理。服务重启后从检查点恢复；已完成步骤不重做。"}</p>
             <Space>
@@ -694,14 +694,14 @@ function LeadsInner() {
           {rangePicker}
           {enrichPhase === "email_backfill" ? <Alert type="info" showIcon message="只查缺失邮箱"
             description="只扫描未排除、未拒收、缺邮箱且有独立官网来源的门店。已有资料保留，不调用 Google 或 AI，不发送邮件。" /> :
-            <Alert type="info" showIcon message={enrichPhase==="sync" ? "仅同步来源，本次不查找联系方式" : "查找联系方式，保留已记录的值"}
-              description={enrichPhase==="sync" ? "通过 Overture 和 Google 补充来源资料，可能消耗查询额度。" : "先复用已同步的来源，按策略预筛，再从可用来源查找联系方式。可能调用 Google 和 AI，不发送消息。"} />}
+            <Alert type="info" showIcon message={enrichPhase==="sync" ? "同步并记录来源提供的联系方式" : "进一步查找官网联系方式"}
+              description={enrichPhase==="sync" ? SOURCE_SYNC_DESCRIPTION + "本次不读取官网页面。" : "保留已记录的联系方式，复用已同步的资料，按策略预筛后读取官网。可能调用 Google 和 AI，不发送消息。"} />}
           <Button type="primary" block disabled={locked || !actionIds.length} loading={creating} style={{marginTop:16}} onClick={()=>startWorkflow("enrich")}>
             {enrichPhase==="sync" ? "开始同步资料" : enrichPhase==="review" ? "开始筛选与联系方式" : "补查缺失邮箱"}
             {actionIds.length ? " · "+actionIds.length+" 家" : ""}
           </Button>
         </> : <>
-          <Alert showIcon type="info" message={`追加到 ${currentBatch?.region || "未设置地区"}`} description="从门店池选入所选类型的全部剩余商户，自动排除已有成员。追加后同步来源资料；筛选和联系方式查找可稍后进行。" style={{ marginBottom: 16 }} />
+          <Alert showIcon type="info" message={`追加到 ${currentBatch?.region || "未设置地区"}`} description={`选入所选类型的全部剩余商户，自动排除已有成员。${SOURCE_SYNC_DESCRIPTION}可在追加后进一步查找官网联系方式。`} style={{ marginBottom: 16 }} />
           {authFailed && <Alert type="warning" message="门店池暂不可用" action={<Button size="small" onClick={loadAuthorities}>重试加载</Button>} style={{ marginBottom: 16 }} />}
           {!authFailed && authorities.length > 0 && !appendAuthority && <Alert type="warning" message="该地区尚未同步到门店池，请先前往门店池同步，或追加 CSV" style={{ marginBottom: 16 }} />}
           <Form name="append-list" form={fsaForm} layout="vertical" initialValues={{ business_type_ids: [1], exclude_awaiting: false }} onFinish={(v) => startWorkflow("append", v)}>
