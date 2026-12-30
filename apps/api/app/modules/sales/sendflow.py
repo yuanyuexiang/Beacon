@@ -132,8 +132,8 @@ def snapshot(db: Session, d: Preparation, choice: MobileChoice | None = None, op
     if d.channel == "email" and piece and not (piece.spec or {}).get("subject", "").strip():
         gaps.append("请填写邮件主题")
     personal = mail.binding(db, op.username) if d.channel == "email" and op else None
-    if d.channel == "email" and d.execution_mode == "mobile" and not (choice and choice.device_id and d.assigned_to):
-        gaps.append("请选择本人的手机并核对门店负责人")
+    if d.channel == "email" and d.execution_mode == "mobile" and not (choice and choice.device_id):
+        gaps.append(mail.OWN_DEVICE_REQUIRED)
     if (
         d.channel == "email"
         and contact
@@ -170,7 +170,8 @@ def snapshot(db: Session, d: Preparation, choice: MobileChoice | None = None, op
                     contact.contact_ref,
                     piece,
                     device,
-                    d.assigned_to or d.created_by,
+                    # 未指定任务负责人时，确认人将成为新任务的创建人。
+                    d.assigned_to or op.username,
                     op.username,
                     choice.action,
                 ),

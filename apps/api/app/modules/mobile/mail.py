@@ -12,12 +12,13 @@ from app.core.models import Operator
 from app.modules.gmail.models import EmailDelivery
 from app.modules.leads.models import Lead
 from app.modules.mobile.models import Device, Execution, GmailBinding
-from app.modules.sales.models import Channel, ChannelEligibility, ManualTask
+from app.modules.sales.models import ManualTask
 
 MAIL_ACTION = "send_email"
 ENGINE = "gmail-compose-v1"
 CURRENT_ENGINE = "gmail-compose-v2"
 CURRENT_SENDER = "Gmail 当前登录账号"
+OWN_DEVICE_REQUIRED = "请为手机 Gmail 选择本人绑定的设备"
 # Single, plain address only. No mailto parameters, display names or recipient lists.
 ADDR = re.compile(
     r"[a-zA-Z0-9_+.-]{1,64}@[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(?:\.[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)+"
@@ -162,15 +163,14 @@ def payload(
     lead: Lead,
     device: Device,
     actor: str,
-    assigned_to: str | None,
     recipient: str | None,
     subject: str,
     body: str,
     action: str,
     task_id: uuid.UUID | None,
 ) -> dict:
-    if not (lead.assigned_to == actor == device.owner == assigned_to):
-        raise HTTPException(409, "仅门店负责人可用本人绑定的手机 Gmail 发信，请先核对分配")
+    if device.owner != actor:
+        raise HTTPException(409, OWN_DEVICE_REQUIRED)
     b = binding(db, actor)
     use_current = current_app(device)
     if action != MAIL_ACTION:
@@ -188,16 +188,6 @@ def payload(
     ):
         raise HTTPException(409, "请核对邮件主题和纯文本正文")
     target = address(recipient)
-    # Deliberately use table columns: a scoped ORM query would hide conflicts assigned to another rep.
-    e, leads = ChannelEligibility.__table__.c, Lead.__table__.c
-    conflict = select(e.id).where(
-        e.lead_id == leads.id,
-        e.channel == Channel.email,
-        func.lower(func.btrim(e.contact_ref)) == target,
-        leads.assigned_to != actor,
-    )
-    if db.scalar(select(conflict.exists())):
-        raise HTTPException(409, "联系方式归属需核对，请联系销售总监")
     if duplicate(db, target, body, task_id):
         raise HTTPException(409, "该邮箱有相同的在途或待核对邮件，请先核实原邮件")
     return {

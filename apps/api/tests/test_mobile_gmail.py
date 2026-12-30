@@ -11,7 +11,9 @@ from app.modules.leads.models import Lead
 from app.modules.mobile.mail import address
 from app.modules.mobile.models import Execution, GmailBinding
 from app.modules.sales.models import ManualTask
+from tests.test_assignment import assign, person
 from tests.test_sendflow import setup
+from tests.test_users import session
 
 HEARTBEAT = dict(protocol=4, installed=["gmail"], ready=True, accessibility=True, unlocked=True, app_version="1.0.6")
 SENDER = "sales1@example.org"
@@ -80,18 +82,21 @@ def test_send_mail_on_own_phone(client, db, monkeypatch):
     execution = db.scalar(select(Execution))
     execution.lease_until = datetime.now(UTC) - timedelta(seconds=1)
     db.commit()
-    resolution = client.post(
-        f"/api/mobile/tasks/{result['task_id']}/resolve", json={"sent": True, "reason": "本人已核对发件记录"}
+    reviewer = session(person(db, "reviewer", "director"))
+    resolution = reviewer.post(
+        f"/api/mobile/tasks/{result['task_id']}/resolve", json={"sent": True, "reason": "已与发件人核对记录"}
     )
     assert resolution.status_code == 200, resolution.text
     db.expire_all()
     assert db.scalar(select(ManualTask)).sent_by == "tester"
     assert db.scalar(select(Execution)).status == "sent"
+    assert db.scalar(select(Execution)).result["resolution"]["by"] == "reviewer"
 
 
 def test_mail_requires_specific_phone_and_revalidation(client, db, monkeypatch):
     path, h, choice, calls = ready(client, db, monkeypatch)
-    for wrong in ({}, {**choice, "action": "direct_message"}, {**choice, "device_id": phone(client)[1]}):
+    assert client.post(path + "/preview").json()["issues"] == ["请为手机 Gmail 选择本人绑定的设备"]
+    for wrong in ({**choice, "action": "direct_message"}, {**choice, "device_id": phone(client)[1]}):
         assert client.post(path + "/preview", json=wrong).json()["issues"]
     p = client.post(path + "/preview", json=choice).json()
     assert bind(client, h, "other@example.org").status_code == 200
@@ -109,16 +114,48 @@ def test_mail_requires_specific_phone_and_revalidation(client, db, monkeypatch):
     assert not calls
 
 
-def test_mobile_mail_sender_and_ownership(client, db, monkeypatch):
+def test_mobile_mail_sender_mismatch_preserves_binding(client, db, monkeypatch):
     path, h, choice, calls = ready(client, db, monkeypatch)
     mismatch = client.post(
         "/api/mobile/device/gmail", headers=h, json={"address": SENDER, "verified_from": "wrong@example.org"}
     )
     assert mismatch.status_code == 409
     assert db.scalar(select(GmailBinding)).address == SENDER
-    db.scalar(select(Lead)).assigned_to = None
-    db.commit()
-    assert client.post(path + "/preview", json=choice).json()["issues"]
+    assert not client.post(path + "/preview", json=choice).json()["issues"]
+    assert not calls
+
+
+@pytest.mark.parametrize("actor", ["tester", "director"])
+@pytest.mark.parametrize("owner", [None, "sales"])
+def test_mobile_gmail_uses_existing_store_access(client, db, monkeypatch, actor, owner):
+    draft, calls = setup(client, db, monkeypatch, "mobile")
+    path = f"/api/communication/drafts/{draft['id']}"
+    identity = str(db.scalar(select(Lead.id)))
+    sales = session(person(db, "sales", "member"))
+    assert assign(client, identity, "sales").json()["items"][0]["changed"]
+    if owner is None:
+        # Returning a store also clears the existing draft's assignee.
+        assert assign(client, identity, None, "sales").json()["items"][0]["changed"]
+        assert sales.post(path + "/preview").status_code in (403, 404)
+    manager = client if actor == "tester" else session(person(db, actor, "director"))
+    h, device = phone(manager)
+    connect_current(manager, h)
+    choice = {"device_id": device, "action": "send_email"}
+    p = manager.post(path + "/preview", json=choice).json()
+    assert not p["issues"], p
+    response = manager.post(path + "/confirm", json={**choice, "preview_hash": p["preview_hash"], "confirmed": True})
+    assert response.status_code == 200, response.text
+    job = manager.post(DEVICE + "/claim", headers=h).json()["job"]
+    assert job and job["id"] == response.json()["job_id"]
+    assert job["snapshot"]["owner"] == actor
+    assert job["snapshot"]["task_owner"] == (owner or actor)
+    url = DEVICE + "/jobs/" + job["id"]
+    attempt = {"attempt": job["attempt"], "lease": job["lease"]}
+    assert verify(manager, h, url, attempt).status_code == 200
+    assert manager.post(url + "/start", headers=h, json=attempt).status_code == 200
+    assert db.scalar(select(Lead.assigned_to)) == owner
+    assert db.scalar(select(ManualTask.assigned_to)) == owner
+    assert db.scalar(select(Execution.confirmed_by)) == actor
     assert not calls
 
 
@@ -131,9 +168,6 @@ def test_reject_multiple_mailboxes_or_header_injection(bad):
 
 
 def test_only_one_owner_can_bind_address_and_see_own_devices(client, db, monkeypatch):
-    from tests.test_assignment import person
-    from tests.test_users import session
-
     path, h, choice, calls = ready(client, db, monkeypatch)
     other = session(person(db, "other-sales", "member"))
     h2, device2 = phone(other)
@@ -164,8 +198,6 @@ def test_personal_mail_never_falls_back_to_shared_api(client, db, monkeypatch):
 
 
 def test_owner_changes_after_claim_block_start(client, db, monkeypatch):
-    from tests.test_assignment import person
-
     path, h, choice, calls = ready(client, db, monkeypatch)
     queue(client, path, choice)
     j = client.post("/api/mobile/device/claim", headers=h).json()["job"]
@@ -179,20 +211,27 @@ def test_owner_changes_after_claim_block_start(client, db, monkeypatch):
     assert not calls
 
 
-def test_recipient_claimed_by_other_rep_blocks_without_leaking_identity(client, db, monkeypatch):
+def test_shared_recipient_does_not_block_member_or_reveal_other_lead(client, db, monkeypatch):
     from app.modules.sales.models import Channel, ChannelEligibility
-    from tests.test_assignment import person
 
-    path, _, choice, calls = ready(client, db, monkeypatch)
+    draft, calls = setup(client, db, monkeypatch, "mobile")
+    path = f"/api/communication/drafts/{draft['id']}"
+    sales = session(person(db, "first-sales", "member"))
+    assert assign(client, str(db.scalar(select(Lead.id))), "first-sales").json()["items"][0]["changed"]
     person(db, "second-sales", "member")
     other = Lead(name="Private branch", source_key="test:second", source_name="test", assigned_to="second-sales")
     db.add(other)
     db.flush()
     db.add(ChannelEligibility(lead_id=other.id, channel=Channel.email, contact_ref="INFO@example.com"))
     db.commit()
-    result = client.post(path + "/preview", json=choice)
-    assert "联系方式归属需核对" in result.text
+    h, device = phone(sales)
+    assert bind(sales, h).status_code == 200
+    choice = {"device_id": device, "action": "send_email"}
+    result = sales.post(path + "/preview", json=choice)
+    assert not result.json()["issues"], result.text
     assert "Private branch" not in result.text and "second-sales" not in result.text
+    queued = queue(sales, path, choice)
+    assert sales.post(DEVICE + "/claim", headers=h).json()["job"]["id"] == queued["job_id"]
     assert not calls
 
 
@@ -305,9 +344,6 @@ def test_current_gmail_without_setup_checks_actual_sender_before_start(client, d
 
 
 def test_current_gmail_rejects_shared_address_without_exposing_owner(client, db, monkeypatch):
-    from tests.test_assignment import person
-    from tests.test_users import session
-
     h, url, attempt, _ = current_job(client, db, monkeypatch)
     other = session(person(db, "another-sales", "member"))
     h2, _ = phone(other)

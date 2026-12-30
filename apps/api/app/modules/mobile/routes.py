@@ -451,7 +451,7 @@ def checks(db: Session, t: ManualTask, d: Device, confirmed_by: str, action: str
     e, p = db.get(ChannelEligibility, t.eligibility_id), db.get(ContentPiece, t.content_id)
     assert e and p
     service.check_can_contact(db, e, p, task=t)
-    if t.channel.value == "email" and (t.execution_mode != "mobile" or not t.assigned_to):
+    if t.channel.value == "email" and t.execution_mode != "mobile":
         raise HTTPException(409, "请在邮件编辑区选择手机 Gmail 并重新预览确认")
     return destination_payload(
         db, t.lead_id, t.channel.value, e.contact_ref, p, d, t.assigned_to or t.created_by, confirmed_by, action, t.id
@@ -489,7 +489,6 @@ def destination_payload(
             lead,
             d,
             confirmed_by,
-            assigned_to,
             contact_ref,
             (p.spec or {}).get("subject", ""),
             p.body_text or "",
@@ -502,6 +501,8 @@ def destination_payload(
             "lead_name": lead.name,
             "owner": d.owner,
             "task_owner": assigned_to,
+            # 仅用于识别确认后的交接。旧快照省略此字段时，门店负责人就是设备绑定人。
+            **({"lead_owner": lead.assigned_to} if lead.assigned_to != d.owner else {}),
         }
     try:
         platform, target = destination(channel, contact_ref)

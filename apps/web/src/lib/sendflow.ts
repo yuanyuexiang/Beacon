@@ -29,7 +29,7 @@ export function nextSendIssue(issues: string[], channel?: string, contact?: Cont
   if (contact?.eligibility === "blocked" || issues.some(x => /禁止联系|不应联系/.test(x))) {
     return {title:phone ? "该号码已标记为不应联系，请勿拨打" : "该联系方式已标记为不应联系",action:"none"};
   }
-  const problem = issues.find(x => /手机 Gmail|手机助手|安装 Gmail|联系方式归属需核对|在途或待核对|负责人|客户或渠道不一致|其他渠道|其他联系人|消息版本|已有更新/.test(x));
+  const problem = issues.find(x => /手机 Gmail|手机助手|安装 Gmail|在途或待核对|负责人|客户或渠道不一致|其他渠道|其他联系人|消息版本|已有更新/.test(x));
   if (problem) return {title:problem,action:"none"};
   const gmail = issues.find(x => /Gmail|发件邮箱/.test(x));
   if (gmail) return {title:gmail,action:"settings"};

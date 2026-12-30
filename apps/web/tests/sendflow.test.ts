@@ -70,7 +70,7 @@ describe("逐条准备触达", () => {
     for (const problem of [
       "负责人已停用或无业务权限，请重新分配", "已有更新的消息，请选择最新版本",
       "联系方式与客户或渠道不一致", "消息面向其他渠道或联系人，请为当前收件人重新起草",
-      "手机助手已断开", "已有相同的在途或待核对邮件，请先核实原邮件",
+      "手机助手已断开", "请为手机 Gmail 选择本人绑定的设备", "已有相同的在途或待核对邮件，请先核实原邮件",
     ]) expect(nextSendIssue(["请先起草消息", problem])).toEqual({title:problem,action:"none"});
     expect(nextSendIssue(["文案缺失", "Gmail 发送已暂停"])?.action).toBe("settings");
     expect(nextSendIssue(["Gmail 发送已暂停", "客户已拒收"])?.action).toBe("none");
