@@ -3,7 +3,7 @@ import { Alert, AppState, BackHandler, Keyboard, Image, Pressable, ScrollView, S
 import { expo } from './app.json';
 import Ionicons from '@expo/vector-icons/Ionicons';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { router, useLocalSearchParams } from 'expo-router';
+import { useLocalSearchParams, useNavigation } from 'expo-router';
 import { gmailReview, needsAttention, recoveryStep, type ExecutionHold, type LocalResult } from './lib/execution-hold';
 import {
   ACTIONS, CHANNELS, GMAIL_UNSUPPORTED, GMAIL_UNSUPPORTED_REASON, PHONE_PROTOCOL, channelLabel, channelRows, gmailDeviceState, gmailHistorySender, isGmailAppSend, isLegacyGmailDraft, isSocialChannel, senderMatches, socialAccounts,
@@ -37,26 +37,31 @@ async function request(url: string, options: RequestInit) {
   } finally { clearTimeout(timer); }
 }
 const outcomeLabels: Record<string, string> = { sent: '已发送', failed: '未发送', unknown: '结果待核对', claimed: '待确认执行', preparing: '正在核对消息', preflight: '正在检查发送条件', click_attempted: '正在核对发送结果', needs_action: '需要手机处理', request_submitted: '请求已提交', unavailable: '已完成 · 不可联系' };
+type PageParams = { tab?: string; panel?: string; from?: string };
 export default function App() {
-  const params = useLocalSearchParams<{ tab?: string; panel?: string; from?: string }>();
+  // Keep navigation scoped to this screen when Android recreates the activity.
+  const navigation = useNavigation<{ setParams(params: PageParams): void }>();
+  const params = useLocalSearchParams<PageParams>();
   const tab = ['任务', '记录', '设备'].includes(params.tab || '') ? params.tab! : '任务';
   const panel = params.panel || '';
-  const setTab = (value: string) => { Keyboard.dismiss(); router.setParams({ tab: value, panel: '', from: '' }); setNotice(''); };
-  const setPanel = (value: string) => { Keyboard.dismiss(); router.setParams({ panel: value, from: '' }); setNotice(''); };
+  function setTab(value: string, nextPanel = '', from = '') {
+    Keyboard.dismiss();
+    navigation.setParams({ tab: value, panel: nextPanel, from });
+    setNotice('');
+  }
+  const setPanel = (value: string) => setTab(tab, value);
   const fromTasks = panel === 'permissions' && (params.from === 'tasks' || params.from === 'help');
   function openPermissions(showHelp = false) {
-    Keyboard.dismiss();
-    setNotice('');
-    router.setParams({ tab: '设备', panel: 'permissions', from: showHelp ? 'help' : 'tasks' });
+    setTab('设备', 'permissions', showHelp ? 'help' : 'tasks');
   }
   useEffect(() => {
     const sub = BackHandler.addEventListener('hardwareBackPress', () => {
-      if (panel) { router.setParams({ tab: fromTasks ? '任务' : tab, panel: '', from: '' }); return true; }
-      if (tab !== '任务') { router.setParams({ tab: '任务', panel: '' }); return true; }
+      if (panel) { navigation.setParams({ tab: fromTasks ? '任务' : tab, panel: '', from: '' }); return true; }
+      if (tab !== '任务') { navigation.setParams({ tab: '任务', panel: '', from: '' }); return true; }
       return false;
     });
     return () => sub.remove();
-  }, [fromTasks, panel, tab]);
+  }, [fromTasks, navigation, panel, tab]);
   const [recordFilter, setRecordFilter] = useState('全部');
   const [expandedRecord, setExpandedRecord] = useState<string>();
   const [ticket, setTicket] = useState<PairingTicket>();
@@ -294,7 +299,7 @@ export default function App() {
   return <SafeAreaView style={styles.root} edges={['top', 'bottom']}><StatusBar barStyle="dark-content" />
     <View style={styles.topBar}>
       <View style={styles.brandRow}>{tab === '任务' && <Image source={require('./assets/brand/logo.png')} style={styles.logo} resizeMode="contain" accessibilityLabel="小当家" />}<Text style={styles.title}>{tab === '任务' ? '手机助手' : tab === '记录' ? '执行记录' : '设备与连接'}</Text></View>
-      <Pressable accessibilityRole="button" accessibilityLabel={`平台${platformLabel}，查看连接详情`} hitSlop={8} onPress={() => { setTab('设备'); router.setParams({ tab: '设备', panel: 'connection' }); }} style={styles.statusChip}><View style={[styles.statusDot, { backgroundColor: connected ? '#429460' : '#b48a43' }]} /><Text style={[styles.statusText, { color: connected ? '#38724d' : '#8c6c32' }]}>{platformLabel}</Text></Pressable>
+      <Pressable accessibilityRole="button" accessibilityLabel={`平台${platformLabel}，查看连接详情`} hitSlop={8} onPress={() => setTab('设备', 'connection')} style={styles.statusChip}><View style={[styles.statusDot, { backgroundColor: connected ? '#429460' : '#b48a43' }]} /><Text style={[styles.statusText, { color: connected ? '#38724d' : '#8c6c32' }]}>{platformLabel}</Text></Pressable>
     </View>
     <ScrollView key={`${tab}:${panel}`} style={{ flex: 1, backgroundColor: '#f6f5f2' }} contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
       {!!autoError && (!recovery || recovery === 'report') && <Text accessibilityRole="alert" style={styles.notice}>
@@ -326,7 +331,7 @@ export default function App() {
         </View> : <View style={styles.workCard}>
           <Text style={styles.sectionLabel}>{savedLabel}</Text>
           <Pressable accessibilityRole="button" accessibilityLabel={status?.running ? '正在执行，暂停领取新任务' : executionReady ? '工作中，点击暂停' : !paired ? '绑定手机' : !connected ? '重新连接' : needsAccess ? '检查权限' : '开始工作'} accessibilityState={{disabled: !!busy, busy: busy === 'work'}} disabled={!!busy} style={[styles.workCircle, executionReady && styles.workGreen, hasWorked && !status?.autoEnabled && connected && styles.workPaused, !!busy && {opacity:.65}]} onPress={() => void action('work', async () => {
-            if (!paired) { setTab('设备'); router.setParams({tab:'设备',panel:'connection'}); return; }
+            if (!paired) { setTab('设备', 'connection'); return; }
             if (!connected) { await reconnect(); return; }
             if (Executor.status().autoEnabled) {
               Executor.pauseReceiving(); setReady(false);
@@ -363,12 +368,12 @@ export default function App() {
             <Text style={styles.heading}>就绪检查</Text><Text style={styles.link}>{checksPassed ? (checksExpanded ? '收起检查' : '检查通过 · 展开') : '请完成下方检查'}</Text>
           </Pressable>
           {(checksExpanded || !checksPassed) && <>
-            {row('平台连接', platformLabel + (connected ? ' · 查看' : ' · 去连接'), () => { if (paired && !connected) void action('check-connect', reconnect); else { setTab('设备'); router.setParams({tab:'设备',panel:'connection'}); } })}
+            {row('平台连接', platformLabel + (connected ? ' · 查看' : ' · 去连接'), () => { if (paired && !connected) void action('check-connect', reconnect); else { setTab('设备', 'connection'); } })}
             {row('无障碍服务 · 必需', accessibilityLabel(status) + ' · 查看', () => openPermissions())}
             {status && !status.accessibility && <Pressable accessibilityRole="button" onPress={() => openPermissions(!status.accessibilityEnabled)} style={styles.back}>
               <Text style={styles.link}>{status.accessibilityEnabled ? '已开启，正在等待系统连接' : '开关是灰色或显示受限？查看处理方法'}</Text>
             </Pressable>}
-            {row('客户回复通知 · 可选', replyPermission ? '已授权 · 渠道设置' : '未开启 · 去开启', () => { setTab('设备'); router.setParams({tab:'设备',panel:'notifications'}); })}
+            {row('客户回复通知 · 可选', replyPermission ? '已授权 · 渠道设置' : '未开启 · 去开启', () => setTab('设备', 'notifications'))}
             {row('后台运行 · 建议', status?.batteryUnrestricted ? '省电无限制 · 查看' : '去设置', () => Executor.backgroundSettings())}
             <Text style={styles.caption}>{status?.unlocked ? '屏幕已解锁' : '请解锁屏幕后执行'} · 已安装：{status?.installed?.map(channelLabel).join('、') || '尚未检测到渠道 App'}。回复通知未开启不影响发送。</Text>
           </>}
