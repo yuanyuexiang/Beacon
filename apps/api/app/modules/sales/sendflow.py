@@ -142,7 +142,7 @@ def snapshot(db: Session, d: Preparation, choice: MobileChoice | None = None, op
     ):
         gaps.append("已有相同的在途或待核对邮件，请先核实原邮件")
     if d.execution_mode == "gmail" and op and mail.binding(db, op.username):
-        gaps.append("已启用个人邮箱，请切换到手机 Gmail 并重新预览")
+        gaps.append("已启用个人邮箱，请切换到手机邮件并重新预览")
     elif d.execution_mode == "gmail":
         try:
             status = gmail_client.call("GET", "/auth/status")
@@ -248,8 +248,9 @@ def confirm(
     ):
         raise HTTPException(409, "该收件人已有沟通任务，请查看记录，避免重复联系")
     check = snapshot(db, d, body, op)
-    if mail.APP_UNSUPPORTED in check["issues"]:
-        raise HTTPException(409, mail.APP_UNSUPPORTED)
+    for issue in (mail.APP_UNSUPPORTED, mail.THUNDERBIRD_UNAVAILABLE):
+        if issue in check["issues"]:
+            raise HTTPException(409, issue)
     if check["preview_hash"] != body.preview_hash:
         raise HTTPException(409, "收件人、消息或发送账号已变化，请重新预览")
     if check["issues"]:
@@ -299,8 +300,8 @@ def confirm(
             )
             db.add(job)
             message = "已交给手机。开启自动执行后，手机会领取并执行；结果将回到本门店，当前尚未确认发送"
-            if actual.get("engine") == mail.APP_ENGINE:
-                message = "已加入手机队列，等待手机 Gmail 自动发送。请在本门店查看执行结果。"
+            if app := mail.BY_ENGINE.get(actual.get("engine", "")):
+                message = f"已加入手机队列，等待 {app.label} 自动发送。请在本门店查看执行结果。"
             elif actual.get("engine") == mail.COMPOSE_ENGINE:
                 message = "已加入手机队列。"
                 if mail.awaiting_review(db, device):

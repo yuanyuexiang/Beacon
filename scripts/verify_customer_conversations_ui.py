@@ -3,6 +3,7 @@
 import asyncio
 import json
 import os
+import re
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -386,7 +387,7 @@ async def main():
             page.get_by_role("textbox", name="文案内容", exact=True).first
         ).to_have_value("Hello, following up on my earlier note.")
         # An empty phone list must not switch a new email to the shared API.
-        await expect(page.get_by_role("radio", name="手机 Gmail").first).to_be_checked()
+        await expect(page.get_by_role("radio", name="手机邮件").first).to_be_checked()
         await expect(page.get_by_text("尚未找到当前账号绑定的手机。", exact=False).first).to_be_visible()
         legacy_api = page.get_by_role("radio", name="Gmail 接口").first
         await legacy_api.click()
@@ -405,7 +406,7 @@ async def main():
         )
         await page.get_by_role("button", name="保存回复", exact=True).click()
         await expect(
-            page.get_by_text("Thanks, our manager will get back to you.", exact=True)
+            page.get_by_label("会话消息记录").get_by_text("Thanks, our manager will get back to you.", exact=True)
         ).to_be_visible()
         await page.locator(".conversation-toolbar .ant-select-selector").click()
         await page.get_by_text(
@@ -525,6 +526,23 @@ async def main():
                     "error": "手机 Gmail 已确认发送" if status == "sent" else "请核对结果",
                 }
             )
+        for status, reason, detail in [
+            ("sent", "thunderbird_sent_confirmed", "手机 Thunderbird 已确认发送"),
+            ("needs_action", "thunderbird_not_clicked", "请核对发件身份"),
+            ("unknown", "send_unconfirmed", "请在原应用核对结果"),
+        ]:
+            task_id = f"thunderbird-{status}"
+            tasks.append({**tasks[-1], "id": task_id, "status": "sent_manual" if status == "sent" else "pending"})
+            messages["email1"].append({
+                **messages["email1"][-1],
+                "id": task_id,
+                "task_id": task_id,
+                "body": f"Thunderbird App {status}",
+                "status": status,
+                "mobile_engine": "thunderbird-app-v1",
+                "mobile_reason_code": reason,
+                "error": detail,
+            })
         await page.goto(
             os.environ.get("BEACON_UI_BASE", "http://localhost:3001") + f"/tasks?lead={f.ID}&contact=email1"
         )
@@ -545,6 +563,19 @@ async def main():
         await expect(unknown).not_to_contain_text("已交给 Gmail")
         await expect(unknown).not_to_contain_text("已发送")
         await expect(unknown.get_by_role("button", name="手机执行／查看结果")).to_be_visible()
+        for status, label in [("sent", "已发送"), ("needs_action", "未点击发送"), ("unknown", "发送结果待核对")]:
+            row = page.locator(".conversation-message").filter(has_text=f"Thunderbird App {status}")
+            await expect(row).to_contain_text(label)
+            await expect(row).to_contain_text("手机 Thunderbird")
+            await expect(row).not_to_contain_text(re.compile("Gmail|截图|预填"))
+            if status != "sent":
+                await expect(row).not_to_contain_text("已发送")
+            else:
+                await expect(row.locator(".ant-typography-warning")).to_have_count(0)
+            if status == "unknown":
+                await expect(row.get_by_role("button", name="手机执行／查看结果")).to_be_visible()
+            else:
+                await expect(row).to_contain_text("Thunderbird 执行详情")
         assert not errors, errors
         assert len([x for x in writes if x[0].endswith("/confirm")]) == 1
         assert [body for path, body in writes if path.endswith("/resolve")] == [{

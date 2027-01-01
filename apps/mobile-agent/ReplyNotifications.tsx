@@ -35,7 +35,7 @@ export default function ReplyNotifications() {
     <Text>{status?.pageStatus}</Text>
     <View style={styles.channels}>{SOCIAL_CHANNELS.map(c => <Pressable accessibilityRole="checkbox" accessibilityState={{ checked: channels.includes(c.id) }} key={c.id} style={[styles.choice, channels.includes(c.id) && styles.selected]} onPress={() => toggle(c.id)}><Text>{channels.includes(c.id) ? '✓ ' : '○ '}{c.label}</Text></Pressable>)}</View>
     {!channels.length && <Text>监听已关闭。请按需选择渠道。</Text>}
-    <Text style={styles.small}>邮件回复请在 Gmail 中查看，手机助手不读取邮件通知。</Text>
+    <Text style={styles.small}>邮件回复请在邮件应用中查看，手机助手不读取邮件通知。</Text>
     <Pressable accessibilityRole="button" style={styles.button} onPress={showNotifications}>
       <Text style={styles.white}>{status?.granted ? '管理通知使用权' : '打开通知使用权设置'}</Text>
     </Pressable>

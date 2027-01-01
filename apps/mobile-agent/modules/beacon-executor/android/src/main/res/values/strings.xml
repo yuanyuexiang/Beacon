@@ -1,4 +1,4 @@
 <resources>
   <string name="beacon_accessibility_label">Beacon 手机执行</string>
-  <string name="beacon_accessibility_description">在你确认任务后，使用手机当前账号，核对收件人和内容，自动发送已确认的社媒消息或 Gmail 邮件，检查应用的发送结果。可随时在 Beacon 手机助手暂停。</string>
+  <string name="beacon_accessibility_description">在你确认任务后，使用手机当前账号，核对收件人和内容，自动发送已确认的社媒消息或 Thunderbird 邮件，检查应用的发送结果。可随时在 Beacon 手机助手暂停。</string>
 </resources>

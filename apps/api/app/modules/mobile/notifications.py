@@ -6,7 +6,7 @@ from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import AwareDatetime, Field
-from sqlalchemy import delete, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session
 
 from app.core.auth import current_operator, may_send
@@ -43,7 +43,7 @@ class LinkIn(Input):
 
 
 def permitted(db: Session, j: Execution, d: Device | None) -> bool:
-    if d is None:
+    if d is None or j.snapshot.get("channel", "whatsapp") not in PLATFORMS:
         return False
     t, lead = db.get(ManualTask, j.task_id), db.get(Lead, j.lead_id)
     owner = db.scalar(select(Operator).where(Operator.username == d.owner))
@@ -229,6 +229,7 @@ def targets(q: str = "", db: Session = Depends(get_db), op: Operator = Depends(c
         .where(
             Device.owner == op.username,
             Execution.status.in_(["sent", "request_submitted", "unknown"]),
+            func.coalesce(Execution.snapshot["channel"].astext, "whatsapp").in_(tuple(PLATFORMS)),
             Execution.snapshot["lead_name"].astext.ilike("%" + q[:200] + "%"),
         )
         .order_by(Execution.created_at.desc())

@@ -34,7 +34,10 @@ async def main():
     mobile = False
     protocol = 4
     gmail_supported = True
+    thunderbird_installed = False
+    removed = False
     mail_engines = {
+        8: {"engine": "thunderbird-app-v1", "sender_mode": "current_app", "protocol": 8, "channel": "thunderbird"},
         6: {"engine": "gmail-compose-v3", "sender_mode": "manual_confirm", "protocol": 6},
         7: {"engine": "gmail-app-v4", "sender_mode": "current_app", "protocol": 7},
     }
@@ -69,7 +72,7 @@ async def main():
                         "capabilities": {
                             "protocol": protocol,
                             **({} if gmail_supported else {"gmail_auto_send": False}),
-                            "installed": ["gmail"],
+                            "installed": ["thunderbird"] if thunderbird_installed else ["gmail"],
                             "accessibility": True,
                         },
                         "gmail": mailbox,
@@ -99,9 +102,12 @@ async def main():
                         "status": "ready",
                         "label": "Other",
                         "online": True,
-                        "capabilities": {"protocol": 3, "installed": ["whatsapp"]},
+                        "capabilities": {"protocol": 7, "installed": ["gmail"]}
+                        if protocol == 8 else {"protocol": 3, "installed": ["whatsapp"]},
                     },
                 )
+            if removed:
+                value = [phone for phone in value if phone["id"] != "mine"]
         elif path == "/api/communication/prepare":
             assert body["execution_mode"] == "mobile" and body["channel"] == "email"
             actions.append("prepare-mobile")
@@ -120,10 +126,10 @@ async def main():
                 **(current_job if protocol >= 6 else {"status": "unknown"}),
                 "verified_sender": None if protocol >= 6 else "verified@example.org",
                 "snapshot": {
-                    **mail_engines.get(protocol, {}),
                     "channel": "gmail",
+                    **mail_engines.get(protocol, {}),
                     "lead_name": "Test Cafe",
-                    "sender": "Gmail 当前登录账号",
+                    "sender": "Thunderbird 当前账号" if protocol == 8 else "Gmail 当前登录账号",
                     "action": "send_email",
                     "target": "hello@cafe.example",
                     "subject": f.piece["subject"],
@@ -156,6 +162,8 @@ async def main():
             if mobile:
                 assert body == {"device_id": "mine", "action": "send_email"}
                 sender = mailbox["address"] if mailbox and protocol < 6 else "Gmail 当前登录账号"
+                if protocol == 8:
+                    sender = "Thunderbird 当前账号"
                 value["payload"].update(
                     mode="mobile",
                     mobile_context={
@@ -186,6 +194,7 @@ async def main():
                     message={
                         6: "请在手机 Gmail 手动发送",
                         7: "已加入手机队列，等待手机 Gmail 自动发送。请在本门店查看执行结果。",
+                        8: "已加入手机队列，等待 Thunderbird 执行。",
                     }.get(protocol, "已交给本人手机 Gmail"),
                 )
             actions.append("confirm")
@@ -387,11 +396,77 @@ async def main():
         assert actions == ["save"]
         await preview_button.scroll_into_view_if_needed()
         await page.screenshot(path="data/devchecks/mobile-gmail-unsupported.png", animations="disabled")
+        # A ready legacy device and an old Gmail binding must not create a fallback.
+        protocol = 8
+        actions.clear()
+        await page.reload()
+        await expect(page.get_by_role("radio", name="手机邮件", exact=True)).to_be_checked()
+        await expect(page.get_by_text("未安装 Thunderbird", exact=False)).to_be_visible()
+        await expect(preview_button).to_be_disabled()
+        await expect(page.get_by_text(warning, exact=True)).to_have_count(0)
+        assert not actions
+        thunderbird_installed = True
+        await page.get_by_role("button", name="刷新手机", exact=True).click()
+        await expect(page.get_by_text("使用 Thunderbird 当前账号", exact=False)).to_be_visible()
+        removed = True
+        await page.get_by_role("button", name="刷新手机", exact=True).click()
+        await expect(page.get_by_text("原手机已不可用，请重新选择执行手机。", exact=True)).to_be_visible()
+        await expect(preview_button).to_be_disabled()
+        assert not actions
+        removed = False
+        await page.get_by_role("button", name="刷新手机", exact=True).click()
+        await expect(preview_button).to_be_enabled()
+        await page.set_viewport_size({"width": 390, "height": 844})
+        picker = page.locator(".ant-select").filter(has=page.get_by_label("执行手机", exact=True))
+        await picker.scroll_into_view_if_needed()
+        bounds = await picker.bounding_box()
+        assert bounds and bounds["x"] + bounds["width"] <= 390, bounds
+        await page.screenshot(path="data/devchecks/mobile-thunderbird-picker.png", animations="disabled")
+        await page.set_viewport_size({"width": 1500, "height": 1050})
+        await preview_button.click()
+        await expect(automatic).to_contain_text("发件账号：Thunderbird 当前账号")
+        await expect(automatic).to_contain_text("执行手机：My phone · Thunderbird · 发送邮件")
+        await expect(automatic).to_contain_text("hello@cafe.example")
+        await expect(automatic).to_contain_text("Draft still editable")
+        await expect(automatic).to_contain_text("Hello, could")
+        await expect(automatic).not_to_contain_text(re.compile("Gmail|手动|预填|旧版|legacy@"))
+        await expect(send).to_be_disabled()
+        await automatic.get_by_role("checkbox").check()
+        await expect(send).to_be_enabled()
+        await page.screenshot(path="data/devchecks/mobile-thunderbird-preview.png", animations="disabled")
+        # Simulate losing the app while the user is examining the preview.
+        thunderbird_installed = False
+        await expect(automatic.get_by_text("未安装 Thunderbird", exact=True)).to_be_visible()
+        await expect(send).to_be_disabled()
+        await automatic.get_by_role("button", name="Close").click()
+        assert actions == ["preview"]
+        thunderbird_installed = True
+        await page.get_by_role("button", name="刷新手机", exact=True).click()
+        await expect(preview_button).to_be_enabled()
+        await preview_button.click()
+        await automatic.get_by_role("checkbox").check()
+        current_job.update(status="unknown", reason_code="send_unconfirmed", hold=None)
+        await send.click()
+        await page.get_by_role("button", name="手机执行／查看结果", exact=True).click()
+        execution = page.get_by_role("dialog", name="Thunderbird 手机执行", exact=True)
+        await expect(execution).to_contain_text("发送结果待核对")
+        await expect(execution).to_contain_text("切勿重发")
+        await expect(execution).to_contain_text("发件人：Thunderbird 当前账号")
+        await expect(execution).to_contain_text("主题：Draft still editable")
+        await expect(execution).not_to_contain_text(re.compile("Gmail|截图|预填|实际聊天"))
+        await expect(execution.get_by_text("已发送", exact=True)).to_have_count(0)
+        await page.screenshot(path="data/devchecks/mobile-thunderbird-review.png", animations="disabled")
+        current_job.update(status="sent", reason_code="thunderbird_sent_confirmed")
+        await expect(execution.get_by_text("已发送", exact=True)).to_be_visible()
+        await expect(execution).to_contain_text("手机已确认 Thunderbird 发送成功")
+        await expect(execution).not_to_contain_text("待核对")
+        assert actions == ["preview", "preview", "confirm"]
         assert not errors and not f.errors, (errors, f.errors)
         await browser.close()
     print(
         "PASS: autosave, explicit legacy API, protocol 4 compatibility, current Gmail account, "
-        "verified sender, protocol 6 prefill, delayed handoff, protocol 7 confirmation, receipt and unsupported device; mocked only"
+        "verified sender, protocol 6 prefill, delayed handoff, protocol 7 confirmation and unsupported device, "
+        "protocol 8 Thunderbird installation, confirmation and receipts; mocked only"
     )
 
 

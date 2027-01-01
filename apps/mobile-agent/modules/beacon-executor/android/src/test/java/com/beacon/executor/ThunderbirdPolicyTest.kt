@@ -3,14 +3,17 @@ package com.beacon.executor
 import org.junit.Assert.*
 import org.junit.Test
 
-class GmailPolicyTest {
+class ThunderbirdPolicyTest {
   private fun draft(
-    protocol: Int = 7, engine: String = "gmail-app-v4", action: String = "send_email",
+    protocol: Int = 8, engine: String = "thunderbird-app-v1", action: String = "send_email",
     mode: String = "current_app", to: String = "one+desk@shop.co.uk",
     subject: String = "Beacon 预填 + & ? # %", body: String = "你好\nLine + & ? # % = https://example.invalid/?a=1&b=2"
-  ) = GmailDraft(protocol, engine, action, mode, to, subject, body)
+  ) = ThunderbirdDraft(protocol, engine, action, mode, to, subject, body)
 
   @Test fun onlyAnExplicitAppSendIsValid() {
+    assertThrows(IllegalArgumentException::class.java) { draft(protocol = 7, engine = "gmail-app-v4") }
+    assertThrows(IllegalArgumentException::class.java) { draft(protocol = 7) }
+    assertThrows(IllegalArgumentException::class.java) { draft(engine = "gmail-app-v4") }
     assertThrows(IllegalArgumentException::class.java) { draft(protocol = 4) }
     assertThrows(IllegalArgumentException::class.java) { draft(protocol = 5) }
     assertThrows(IllegalArgumentException::class.java) { draft(engine = "gmail-compose-v2") }
@@ -42,49 +45,61 @@ class GmailPolicyTest {
   }
 
   @Test fun rejectedStartIsDistinctFromAnInterruptedHandoff() {
-    assertFalse(GmailDraft.needsReview("preflight", DeviceHttpError(409)))
-    assertTrue(GmailDraft.needsReview("preflight", DeviceHttpError(500)))
-    assertTrue(GmailDraft.needsReview("preflight", java.net.SocketTimeoutException()))
-    assertTrue(GmailDraft.needsReview("gmail_handoff", DeviceHttpError(409)))
+    assertFalse(PhoneMail.needsReview("preflight", DeviceHttpError(409)))
+    assertTrue(PhoneMail.needsReview("preflight", DeviceHttpError(500)))
+    assertTrue(PhoneMail.needsReview("preflight", java.net.SocketTimeoutException()))
+    assertTrue(PhoneMail.needsReview("gmail_handoff", DeviceHttpError(409)))
   }
 
   @Test fun recoveryCannotReplayTheHandoffOrMarkAsSent() {
     for (phase in listOf("preflight", "click_attempted", "gmail_handoff")) {
-      assertTrue(GmailDraft.needsReview(phase))
+      assertTrue(PhoneMail.needsReview(phase))
     }
-    assertFalse(GmailDraft.needsReview("claimed"))
-    assertFalse(GmailDraft.needsReview("preparing"))
-    assertEquals("gmail_sent_confirmed", ExecutionResultPolicy.resultReason(GmailDraft.SENT, "sent", "已发送"))
+    assertFalse(PhoneMail.needsReview("claimed"))
+    assertFalse(PhoneMail.needsReview("preparing"))
+    assertEquals("thunderbird_sent_confirmed", ExecutionResultPolicy.resultReason(ThunderbirdDraft.SENT, "sent", "已发送"))
     assertEquals("send_unconfirmed", ExecutionResultPolicy.resultReason(null, "unknown", "交接中断"))
   }
 
   @Test fun rejectAnyRecipientOrContentChangesAndUnreadableFields() {
     val mail = draft()
-    val fields = GmailFields(listOf(mail.to), emptyList(), emptyList(), mail.subject, mail.body, false)
+    val fields = ThunderbirdFields("sender@example.org", mail.to + ", ", "", "", mail.subject, mail.body, false)
     assertTrue(mail.matches(fields))
-    assertTrue(mail.matches(fields.copy(body = mail.body + "\u00a0")))
-    assertFalse(mail.matches(fields.copy(body = mail.body + " ")))
-    assertFalse(mail.matches(fields.copy(body = mail.body + "\u00a0\u00a0")))
+    assertTrue(mail.matches(fields.copy(to = "Cafe <" + mail.to + ">, ")))
     assertTrue(mail.matches(fields.copy(body = mail.body.replace("\n", "\r\n"))))
-    for (bad in listOf(fields.copy(to = listOf("wrong@example.org")), fields.copy(to = listOf(mail.to, mail.to)),
-      fields.copy(cc = null), fields.copy(bcc = null), fields.copy(cc = listOf(mail.to)),
-      fields.copy(bcc = listOf("other@example.org")), fields.copy(subject = "Other"),
-      fields.copy(body = mail.body + " extra"), fields.copy(attachment = true))) {
-      assertFalse(mail.matches(bad))
+    for (bad in listOf(fields.copy(identity = ""), fields.copy(identity = "a@b.com,b@c.com"),
+      fields.copy(to = "wrong@example.org"), fields.copy(to = mail.to + ", " + mail.to),
+      fields.copy(cc = null), fields.copy(bcc = null), fields.copy(cc = mail.to),
+      fields.copy(bcc = "other@example.org"), fields.copy(subject = "Other"),
+      fields.copy(body = mail.body + " "), fields.copy(body = mail.body + "\u00a0"),
+      fields.copy(body = mail.body + " extra"), fields.copy(extras = true))) assertFalse(mail.matches(bad))
+  }
+
+  @Test fun rejectsPartialTokensAndAmbiguousLists() {
+    val to = draft().to
+    for (bad in listOf("", "+1", "Cafe", "Cafe +2 <$to>", "$to, +1", "$to, bad", "$to, $to",
+      "extra@example.org <$to>", "$to; b@test.co.uk", "a <$to> <b@test.co.uk>", "Name <$to> foo", "$to\n")) {
+      assertNull(ThunderbirdDraft.singleRecipient(bad))
     }
-    assertEquals(mail.to, GmailDraft.chip("Cafe", "Cafe，${mail.to}"))
-    assertNull(GmailDraft.chip("Cafe", "Cafe"))
-    assertNull(GmailDraft.chip("wrong@example.org", mail.to))
-    assertNull(GmailDraft.chip("Cafe", "wrong@example.org, ${mail.to}"))
+    assertEquals(to, ThunderbirdDraft.singleRecipient(to))
+    assertEquals(to, ThunderbirdDraft.singleRecipient("$to, "))
+    assertEquals(to, ThunderbirdDraft.singleRecipient("张三 <$to>, "))
+  }
+
+  @Test fun bothMailClientsAreExcludedFromSocialCapture() {
+    assertTrue(PhoneMail.isMail("thunderbird"))
+    assertTrue(PhoneMail.isMail("gmail"))
+    assertFalse(PhoneMail.isMail("whatsapp"))
+    assertFalse(PhoneMail.isMail("instagram"))
   }
 
   @Test fun onlyFreshSuccessAfterUndoIntervalCanBeRecorded() {
-    val receipt = GmailReceipt(500)
-    for (value in listOf("发送中", "已发送邮件", "Sending…", "Sent mail")) {
+    val receipt = ThunderbirdReceipt(500)
+    for (value in listOf("发送中", "已发送邮件", "Sending…", "Sent mail", "Sent", "已发送")) {
       receipt.observe(550, value)
     }
     receipt.observe(499, "Message sent")
-    receipt.observe(500 + GmailReceipt.WAIT_MS + 1, "Sent")
+    receipt.observe(500 + ThunderbirdReceipt.WAIT_MS + 1, "Sent")
     assertFalse(receipt.confirmed(9000, true, false))
     receipt.observe(700, "邮件已发送。")
     assertFalse(receipt.confirmed(750, true, false))
@@ -92,12 +107,12 @@ class GmailPolicyTest {
     assertFalse(receipt.confirmed(9000, true, true))
     assertTrue(receipt.confirmed(9000, true, false))
     for (bad in listOf("已撤销", "发送失败", "Queued", "Queued for sending", "已加入发送队列", "Undone", "已加入发件箱")) {
-      val conflict = GmailReceipt(500)
+      val conflict = ThunderbirdReceipt(500)
       conflict.observe(600, "Message sent")
       conflict.observe(850, bad)
       assertFalse(conflict.confirmed(9000, true, false))
     }
-    assertTrue(GmailDraft.needsReview("mail_checked", SendUncertain("timeout")))
-    assertFalse(GmailDraft.needsReview("mail_checked", UiTimeout(false)))
+    assertTrue(PhoneMail.needsReview("mail_checked", SendUncertain("timeout")))
+    assertFalse(PhoneMail.needsReview("mail_checked", UiTimeout(false)))
   }
 }

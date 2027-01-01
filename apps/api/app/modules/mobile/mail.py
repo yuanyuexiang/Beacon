@@ -1,7 +1,8 @@
-"""Personal Gmail on a paired phone. No Gmail OAuth, shared sender or implicit fallback."""
+"""Mail on a paired phone. Each confirmation and receipt belongs to one app and protocol."""
 
 import re
 import uuid
+from dataclasses import dataclass
 
 from fastapi import HTTPException
 from sqlalchemy import func, select, text
@@ -19,23 +20,51 @@ ENGINE = "gmail-compose-v1"
 CURRENT_ENGINE = "gmail-compose-v2"
 COMPOSE_ENGINE = "gmail-compose-v3"
 COMPOSE_PROTOCOL = 6
-APP_ENGINE = "gmail-app-v4"
-APP_PROTOCOL = 7
-APP_SENT = "gmail_sent_confirmed"
-APP_NOT_CLICKED = "gmail_not_clicked"
 APP_UNSUPPORTED = "这台手机不支持 Gmail 自动发送。系统保护了 Gmail 写信页，助手无法核对收件人和内容。"
+THUNDERBIRD_UNAVAILABLE = "请在绑定手机安装或启用 Thunderbird 正式版，确认可以打开写信页。"
 DRAFT_OPENED = "gmail_draft_opened"
 DRAFT_INSTRUCTIONS = (
     "请在手机 Gmail 核对发件账号、收件人、主题和正文，需要发送时手动点击发送，再回网页核对结果。已发出请勿重发。"
 )
 DRAFT_WAITING = "请先在网页核对上一封 Gmail 邮件，再处理下一封"
 CURRENT_SENDER = "Gmail 当前登录账号"
-OWN_DEVICE_REQUIRED = "请为手机 Gmail 选择本人绑定的设备"
+OWN_DEVICE_REQUIRED = "请为手机邮件选择本人绑定的设备"
 # Single, plain address only. No mailto parameters, display names or recipient lists.
 ADDR = re.compile(
     r"[a-zA-Z0-9_+.-]{1,64}@[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(?:\.[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)+"
 )
 ACTIVE_MAIL = ("ready", "queued", "queued_paused", "sending", "unknown")
+
+
+@dataclass(frozen=True)
+class MailApp:
+    protocol: int
+    channel: str
+    engine: str
+    label: str
+    sender: str
+    sent: str
+    not_clicked: str
+
+
+GMAIL = MailApp(7, "gmail", "gmail-app-v4", "手机 Gmail", CURRENT_SENDER, "gmail_sent_confirmed", "gmail_not_clicked")
+THUNDERBIRD = MailApp(
+    8,
+    "thunderbird",
+    "thunderbird-app-v1",
+    "Thunderbird",
+    "Thunderbird 当前账号",
+    "thunderbird_sent_confirmed",
+    "thunderbird_not_clicked",
+)
+AUTO_APPS = {app.protocol: app for app in (GMAIL, THUNDERBIRD)}
+BY_ENGINE = {app.engine: app for app in AUTO_APPS.values()}
+BY_RECEIPT = {code: app for app in AUTO_APPS.values() for code in (app.sent, app.not_clicked)}
+MAIL_CHANNELS = (GMAIL.channel, THUNDERBIRD.channel)
+
+
+def is_mail(snapshot: dict) -> bool:
+    return snapshot.get("channel") in MAIL_CHANNELS
 
 
 def address(value: str | None) -> str:
@@ -61,7 +90,16 @@ def current_app(d: Device) -> bool:
 
 def auto_send_unsupported(d: Device) -> bool:
     capabilities = d.capabilities or {}
-    return capabilities.get("protocol") == APP_PROTOCOL and capabilities.get("gmail_auto_send") is False
+    return capabilities.get("protocol") == GMAIL.protocol and capabilities.get("gmail_auto_send") is False
+
+
+def unavailable(d: Device) -> str | None:
+    if auto_send_unsupported(d):
+        return APP_UNSUPPORTED
+    caps = d.capabilities or {}
+    if caps.get("protocol") == THUNDERBIRD.protocol and THUNDERBIRD.channel not in caps.get("installed", []):
+        return THUNDERBIRD_UNAVAILABLE
+    return None
 
 
 def pauses_for_review(d: Device | None) -> bool:
@@ -138,7 +176,7 @@ def bind(db: Session, d: Device, sender: str | None) -> dict:
                     Execution.device_id.in_([previous.device_id, d.id] if sender is None else [previous.device_id]),
                     Execution.snapshot["channel"].astext == "gmail",
                     Execution.snapshot["engine"].astext.is_distinct_from(COMPOSE_ENGINE),
-                    Execution.snapshot["engine"].astext.is_distinct_from(APP_ENGINE),
+                    Execution.snapshot["engine"].astext.is_distinct_from(GMAIL.engine),
                     Execution.status.in_(("queued", "claimed", "sending", "unknown")),
                 )
             )
@@ -180,7 +218,7 @@ def duplicate(db: Session, target: str, body: str, task_id: uuid.UUID | None = N
     api = EmailDelivery.__table__.c
     phone = select(jobs.id).where(
         jobs.status.in_(("queued", "claimed", "sending", "unknown")),
-        jobs.snapshot["channel"].astext == "gmail",
+        jobs.snapshot["channel"].astext.in_(MAIL_CHANNELS),
         func.lower(jobs.snapshot["target"].astext) == target.lower(),
         func.btrim(jobs.snapshot["body"].astext) == body.strip(" "),
     )
@@ -208,13 +246,13 @@ def payload(
 ) -> dict:
     if device.owner != actor:
         raise HTTPException(409, OWN_DEVICE_REQUIRED)
-    # 6 为手动发送，7 为手机自动发送。两者均使用 Gmail 当前账号，不读取或套用历史绑定。
+    # 仅旧版 4/5 读取 Gmail 绑定，不能把旧发件地址套到其他应用上。
     protocol = device.capabilities.get("protocol", 1)
-    b = None if protocol in (COMPOSE_PROTOCOL, APP_PROTOCOL) else binding(db, actor)
-    use_current = current_app(device)
+    app = AUTO_APPS.get(protocol)
+    b = binding(db, actor) if protocol in (4, 5) else None
     if action != MAIL_ACTION:
         raise HTTPException(409, "请使用发送邮件动作")
-    if not use_current and (not b or protocol < 4):
+    if protocol < 4 or protocol == 4 and not b:
         raise HTTPException(409, "请更新手机助手，使用 Gmail 当前登录账号")
     if b and not _can_use(db, b, device):
         raise HTTPException(409, "请使用上次发件的手机，或在原手机的 Gmail 渠道清除上次识别")
@@ -230,17 +268,21 @@ def payload(
     if duplicate(db, target, body, task_id):
         raise HTTPException(409, "该邮箱有相同的在途或待核对邮件，请先核实原邮件")
     mode: dict = {"protocol": 4, "engine": ENGINE}
-    if protocol == APP_PROTOCOL:
-        mode = {"protocol": APP_PROTOCOL, "engine": APP_ENGINE, "sender_mode": "current_app"}
+    sender = b.address if b else CURRENT_SENDER
+    if app:
+        sender = app.sender
+        mode = {"protocol": app.protocol, "engine": app.engine, "sender_mode": "current_app"}
     elif protocol == COMPOSE_PROTOCOL:
         mode = {"protocol": COMPOSE_PROTOCOL, "engine": COMPOSE_ENGINE, "sender_mode": "manual_confirm"}
-    elif use_current:
+    elif protocol == 5:
         mode = {"protocol": 5, "engine": CURRENT_ENGINE, "sender_mode": "current_app"}
+    elif protocol != 4:
+        raise HTTPException(409, "手机邮件协议不受支持，请更新手机助手")
     return {
-        "channel": "gmail",
+        "channel": app.channel if app else "gmail",
         "action": MAIL_ACTION,
         **mode,
-        "sender": b.address if b else CURRENT_SENDER,
+        "sender": sender,
         **({"binding_revision": str(b.revision)} if b else {}),
         "target": recipient,
         "subject": subject,

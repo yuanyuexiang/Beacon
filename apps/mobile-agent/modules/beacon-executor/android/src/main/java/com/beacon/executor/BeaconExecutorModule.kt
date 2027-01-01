@@ -33,7 +33,7 @@ class BeaconExecutorModule : Module() {
         "unlocked" to ConnectionService.unlocked(c),
         "running" to (PhoneService.instance?.running ?: false), "journal" to Journal(c).latest(),
         "history" to Journal(c).recent(), "savedAccount" to Vault(c).account(), "savedAccounts" to Vault(c).accounts(),
-        "installed" to PlatformAdapters.installedApps.filterValues { pkgs -> pkgs.any { try { c.packageManager.getPackageInfo(it, 0); true } catch (_: Exception) { false } } }.keys.toList())
+        "installed" to PlatformAdapters.installed(c))
     }
     AsyncFunction("inspectAccount") { channel: String -> (PhoneService.instance ?: error("请先在设备页开启 Beacon 无障碍服务")).inspectAccount(channel) }
     Function("notificationStatus") { NotificationMonitor.status(context()) }

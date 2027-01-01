@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { activeGmailExecution, executionPhoneId, gmailPrefillStatus, mobileQueueMessage, supportsGmailAppSend, supportsGmailPrefill, phoneAccounts, phoneStatusLabel, mobilePlatform, MOBILE_ACTIONS, defaultExecutionMode, phoneUnavailableReason } from '../src/lib/mobile-channels';
+import { activeMobileMailExecution, canChooseMailPhone, confirmedMailApp, executionPhoneId, mailPreviewBlock, phoneMailApp, mobileMailStatus, mobileQueueMessage, supportsGmailAppSend, supportsGmailPrefill, phoneAccounts, phoneStatusLabel, mobilePlatform, MOBILE_ACTIONS, defaultExecutionMode, phoneUnavailableReason } from '../src/lib/mobile-channels';
 it('explains connected but paused phones without requiring a recorded Facebook name', () => {
   const phone = {id:'phone',label:'Xiaomi',online:true,status:'paired',capabilities:{protocol:2,installed:['facebook'],accessibility:true}};
   expect(phoneUnavailableReason(phone,'facebook')).toContain('待开启执行');
@@ -12,7 +12,7 @@ it('shows actual platform names and never treats arbitrary links as phone channe
   expect(mobilePlatform('other_social', 'https://www.youtube.com/@shop')).toBe('youtube');
   expect(mobilePlatform('other_social', 'https://x.com/shop')).toBe('x');
   expect(mobilePlatform('other_social', 'https://youtube.com.evil.test/shop')).toBeUndefined();
-  expect(mobilePlatform('email', 'mail@example.com')).toBe('gmail');
+  expect(mobilePlatform('email', 'mail@example.com')).toBe('thunderbird');
 });
 it('exposes explicit requests without a hidden public-comment fallback', () => {
   expect(MOBILE_ACTIONS.linkedin.map(a => a.value)).toContain('inmail');
@@ -101,15 +101,15 @@ it('lets a protocol 6 phone prefill Gmail even if a legacy mailbox belongs to an
 it('only shows an opened draft for an acknowledged handoff awaiting review', () => {
   const engine = 'gmail-compose-v3';
   const reason = 'gmail_draft_opened';
-  expect(gmailPrefillStatus(engine, 'sending')).toBe('正在打开 Gmail');
-  expect(gmailPrefillStatus(engine, 'unknown', reason)).toBe('已交给 Gmail · 待核对');
-  expect(gmailPrefillStatus(engine, 'unknown', 'execution_error')).toBeUndefined();
-  expect(gmailPrefillStatus(engine, 'unknown', null)).toBeUndefined();
-  expect(gmailPrefillStatus('gmail-compose-v2', 'unknown', reason)).toBeUndefined();
-  expect(gmailPrefillStatus(engine, 'failed', reason)).toBe('已核对 · 未发出');
-  expect(gmailPrefillStatus(engine, 'failed', 'execution_error')).toBeUndefined();
+  expect(mobileMailStatus(engine, 'sending')).toBe('正在打开 Gmail');
+  expect(mobileMailStatus(engine, 'unknown', reason)).toBe('已交给 Gmail · 待核对');
+  expect(mobileMailStatus(engine, 'unknown', 'execution_error')).toBeUndefined();
+  expect(mobileMailStatus(engine, 'unknown', null)).toBeUndefined();
+  expect(mobileMailStatus('gmail-compose-v2', 'unknown', reason)).toBeUndefined();
+  expect(mobileMailStatus(engine, 'failed', reason)).toBe('已核对 · 未发出');
+  expect(mobileMailStatus(engine, 'failed', 'execution_error')).toBeUndefined();
   for (const status of ['sent','needs_action','cancelled']) {
-    expect(gmailPrefillStatus(engine, status, reason)).toBeUndefined();
+    expect(mobileMailStatus(engine, status, reason)).toBeUndefined();
   }
 });
 
@@ -126,9 +126,9 @@ it('uses the current Gmail app account on protocol 7 without applying a former s
     {platform:'facebook',label:'Facebook',account:'使用 App 当前账号'},
   ]);
   expect(phoneUnavailableReason({...phone,capabilities:{...phone.capabilities,accessibility:false}},'gmail')).toContain('无障碍');
-  expect(activeGmailExecution('gmail-app-v4','unknown')).toBe(true);
-  expect(activeGmailExecution('gmail-app-v4','sent')).toBe(false);
-  expect(gmailPrefillStatus('gmail-app-v4','unknown','gmail_draft_opened')).toBeUndefined();
+  expect(activeMobileMailExecution('gmail-app-v4','unknown')).toBe(true);
+  expect(activeMobileMailExecution('gmail-app-v4','sent')).toBe(false);
+  expect(mobileMailStatus('gmail-app-v4','unknown','gmail_draft_opened')).toBeUndefined();
 });
 
 it('describes queued work according to the target device and confirmed task version', () => {
@@ -169,4 +169,49 @@ it('disables only Gmail on an explicitly unsupported phone without silently swit
   expect(phoneUnavailableReason(downgraded,'gmail')).toBeUndefined();
   expect(phoneAccounts(downgraded)[0].account).toBe('在手机核对并发送');
   expect(mobileQueueMessage(downgraded,'gmail','gmail-compose-v3')).toContain('请在 Gmail 核对并手动发送');
+});
+
+const thunderbirdPhone = {
+  id:'current', label:'Phone', online:true, status:'ready',
+  capabilities:{protocol:8, installed:['thunderbird','instagram','gmail'], gmail_auto_send:false, accessibility:true},
+};
+const thunderbirdMail = { protocol:8, channel:'thunderbird', engine:'thunderbird-app-v1' };
+
+it('uses Thunderbird with no separate registration, even with legacy Gmail data on the device', () => {
+  const phone = {...thunderbirdPhone, gmail:{address:'old@example.org',revision:'legacy'}};
+  expect(phoneMailApp(phone)).toBe('thunderbird');
+  expect(canChooseMailPhone(thunderbirdPhone, true)).toBe(true);
+  expect(phoneAccounts(phone)).toEqual([
+    {platform:'thunderbird',label:'Thunderbird',account:'使用 App 当前账号'},
+    {platform:'instagram',label:'Instagram',account:'使用 App 当前账号'},
+  ]);
+  expect(MOBILE_ACTIONS.thunderbird).toEqual([{value:'send_email',label:'发送邮件'}]);
+  expect(phoneUnavailableReason(phone, 'thunderbird')).toBeUndefined();
+  expect(mobileQueueMessage(phone,'thunderbird',thunderbirdMail.engine)).toBe(mobileQueueMessage(phone,'instagram'));
+});
+
+it('never falls back from Thunderbird to a ready legacy Gmail device or accepts a stale preview', () => {
+  const legacy = {...thunderbirdPhone,id:'legacy',capabilities:{protocol:7, installed:['gmail']}};
+  const missing = {...thunderbirdPhone, capabilities:{...thunderbirdPhone.capabilities, installed:['gmail','instagram']}};
+  expect(phoneAccounts(missing)[0].account).toBe('未安装');
+  expect(executionPhoneId([legacy,missing], 'thunderbird')).toBe(missing.id);
+  expect(executionPhoneId([legacy,missing], 'thunderbird',legacy.id)).toBe(legacy.id);
+  expect(phoneUnavailableReason(missing,'thunderbird')).toBe('未安装 Thunderbird');
+  expect(phoneUnavailableReason(missing,'instagram')).toBeUndefined();
+  expect(mailPreviewBlock(thunderbirdPhone,thunderbirdMail)).toBeUndefined();
+  expect(mailPreviewBlock(missing,thunderbirdMail)).toBe('未安装 Thunderbird');
+  expect(mailPreviewBlock(legacy,thunderbirdMail)).toContain('重新预览');
+  expect(mailPreviewBlock(thunderbirdPhone,{engine:'gmail-app-v4'})).toContain('重新预览');
+  expect(mobileQueueMessage(thunderbirdPhone,'gmail','gmail-app-v4')).toContain('不会转交');
+  expect(mobileQueueMessage(legacy,'thunderbird',thunderbirdMail.engine)).toContain('不会转交');
+});
+
+it('separates Thunderbird receipts from Gmail handoffs and preserves the original app in history', () => {
+  expect(confirmedMailApp(thunderbirdMail.engine)).toBe('thunderbird');
+  for (const engine of [undefined, 'gmail-compose-v3', 'gmail-app-v4']) expect(confirmedMailApp(engine)).toBe('gmail');
+  expect(mobileMailStatus(thunderbirdMail.engine,'needs_action','thunderbird_not_clicked')).toBe('未点击发送');
+  expect(mobileMailStatus(thunderbirdMail.engine,'unknown','send_unconfirmed')).toBe('发送结果待核对');
+  expect(mobileMailStatus(thunderbirdMail.engine,'unknown','gmail_draft_opened')).toBe('发送结果待核对');
+  expect(activeMobileMailExecution(thunderbirdMail.engine,'unknown')).toBe(true);
+  expect(activeMobileMailExecution(thunderbirdMail.engine,'sent')).toBe(false);
 });

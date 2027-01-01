@@ -48,7 +48,7 @@ def checked_task(db: Session, task_id: uuid.UUID) -> tuple[ManualTask, ChannelEl
     if not task or task.channel != Channel.email:
         raise sales.SalesError("只支持已有邮箱渠道任务")
     if task.execution_mode == "mobile" or mail.binding(db, task.assigned_to or task.created_by):
-        raise sales.SalesError("该任务使用手机 Gmail，不能通过公共邮箱发送")
+        raise sales.SalesError("该任务使用手机邮件，不能通过公共邮箱发送")
     if task.status not in (TaskStatus.pending, TaskStatus.opened):
         raise sales.SalesError("任务已暂停、取消或发送，不能执行 Gmail")
     elig = db.scalar(
@@ -78,7 +78,7 @@ def checked_task(db: Session, task_id: uuid.UUID) -> tuple[ManualTask, ChannelEl
 def preview(db: Session, task_id: uuid.UUID, subject: str, op: Operator, batch_key: str | None = None) -> EmailDelivery:
     db.execute(text(f"select pg_advisory_xact_lock({LOCK_KEY})"))
     if mail.binding(db, op.username):
-        raise sales.SalesError("已启用个人邮箱，请使用手机 Gmail")
+        raise sales.SalesError("已启用个人邮箱，请使用手机邮件")
     task, elig, content = checked_task(db, task_id)
     delivery = db.scalar(select(EmailDelivery).where(EmailDelivery.task_id == task_id).with_for_update())
     if delivery and delivery.status not in {"preview", "failed", "blocked", "expired", "cancelled"}:
@@ -130,7 +130,7 @@ def recheck(db: Session, delivery: EmailDelivery) -> ManualTask:
 def approve(db: Session, ids: list[uuid.UUID], op: Operator, queued: bool, preview_keys: dict[str, str]) -> list[dict]:
     db.execute(text(f"select pg_advisory_xact_lock({LOCK_KEY})"))
     if mail.binding(db, op.username):
-        raise sales.SalesError("已启用个人邮箱，请使用手机 Gmail")
+        raise sales.SalesError("已启用个人邮箱，请使用手机邮件")
     rows = []
     for did in sorted(ids):
         delivery = db.scalar(select(EmailDelivery).where(EmailDelivery.id == did).with_for_update())

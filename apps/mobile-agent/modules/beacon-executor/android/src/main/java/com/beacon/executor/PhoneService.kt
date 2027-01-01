@@ -47,12 +47,12 @@ class PhoneService : AccessibilityService() {
   private var replyCheckPending = false
   private val replyStable = mutableMapOf<String, Int>()
   // Collected on the main looper only, during the short interval after the single send click.
-  private var mailReceipt: GmailReceipt? = null
+  private var mailReceipt: ThunderbirdReceipt? = null
   override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-    if (event?.packageName?.toString() == GmailCompose.PACKAGE) {
+    if (event?.packageName?.toString() == ThunderbirdCompose.PACKAGE) {
       val receipt = mailReceipt ?: return
       if (event.eventType == AccessibilityEvent.TYPE_VIEW_CLICKED &&
-        event.source?.viewIdResourceName == "${GmailCompose.PACKAGE}:id/snackbar_action") {
+        event.source?.viewIdResourceName == "${ThunderbirdCompose.PACKAGE}:id/snackbar_action") {
         receipt.observe(event.eventTime, "undoing")
       }
       if (event.eventType == AccessibilityEvent.TYPE_NOTIFICATION_STATE_CHANGED &&
@@ -201,16 +201,16 @@ class PhoneService : AccessibilityService() {
   private fun <T> sendStep(fn: () -> T): T = try { ui(fn) } catch (e: UiTimeout) {
     throw ExecutionResultPolicy.sendStepError(e)
   }
-  private fun mailWindow(expected: Int): GmailCompose {
+  private fun mailWindow(expected: Int): ThunderbirdCompose {
     check(!stopRequested && ConnectionService.unlocked(this)) { "工作已暂停或手机已锁屏" }
-    val page = GmailCompose(rootInActiveWindow ?: error("无法读取 Gmail 写信页"))
-    check(page.window == expected) { "Gmail 写信窗口已变化" }
+    val page = ThunderbirdCompose(rootInActiveWindow ?: error("无法读取 Thunderbird 写信页"))
+    check(page.window == expected) { "Thunderbird 写信窗口已变化" }
     return page
   }
 
-  private fun openMail(draft: GmailDraft): Int {
-    val intent = GmailCompose.intent(draft)
-    GmailCompose.checkAvailable(this, intent)
+  private fun openMail(draft: ThunderbirdDraft): Int {
+    val intent = ThunderbirdCompose.intent(draft)
+    check(ThunderbirdCompose.available(this)) { "请安装或启用 Thunderbird" }
     val previous = ui {
       check(!stopRequested && ConnectionService.unlocked(this)) { "工作已暂停或手机已锁屏" }
       val old = rootInActiveWindow?.windowId
@@ -222,57 +222,57 @@ class PhoneService : AccessibilityService() {
       val window = ui {
         check(!stopRequested && ConnectionService.unlocked(this)) { "工作已暂停或手机已锁屏" }
         val root = rootInActiveWindow
-        if (root != null && previous != root.windowId && GmailCompose.composing(root)) root.windowId else null
+        if (root != null && previous != root.windowId && ThunderbirdCompose.composing(root)) root.windowId else null
       }
       if (window != null) return window
     }
-    throw NeedsPhoneAction("未识别到新的 Gmail 写信页，请检查登录和无障碍服务")
+    throw NeedsPhoneAction("未识别到新的 Thunderbird 写信页，请检查登录和无障碍服务")
   }
 
-  private fun prepareMail(window: Int, draft: GmailDraft) {
+  private fun prepareMail(window: Int, draft: ThunderbirdDraft): String {
     var expanded = false
+    var identity: String? = null
     var last = "写信页未就绪"
-    // Wait for the native recipient chip and WebView. Never launch twice or toggle Cc twice.
+    // Wait for recipient loading and account defaults, including automatic Bcc. Never launch twice.
     repeat(12) {
       Thread.sleep(300)
       val ready = ui {
         check(!stopRequested && ConnectionService.unlocked(this)) { "工作已暂停或手机已锁屏" }
-        val root = rootInActiveWindow ?: return@ui false
-        check(root.windowId == window) { "Gmail 写信窗口已变化" }
+        val root = rootInActiveWindow ?: return@ui null
+        check(root.windowId == window) { "Thunderbird 写信窗口已变化" }
         try {
-          val page = GmailCompose(root)
+          val page = ThunderbirdCompose(root)
           if (!page.expanded) {
-            if (!expanded && page.canExpand) {
-              expanded = true
-              page.expand()
-            }
-            false
-          } else {
-            page.verifiedButton(draft)
-            true
-          }
+            if (!expanded) expanded = page.expand()
+            last = "无法核对 Thunderbird 抄送和密送栏"
+            null
+          } else page.verify(draft)
         } catch (e: IllegalStateException) {
           last = e.message ?: last
-          false
+          null
         }
       }
-      if (ready) return
+      if (ready != null) {
+        check(identity == null || identity == ready) { "Thunderbird 发件账号已变化" }
+        if (identity != null) return ready
+        identity = ready
+      }
     }
     throw NeedsPhoneAction(last)
   }
 
-  private fun observeMailResult(receipt: GmailReceipt, window: Int): Boolean {
-    val deadline = SystemClock.uptimeMillis() + GmailReceipt.WAIT_MS
+  private fun observeMailResult(receipt: ThunderbirdReceipt, window: Int): Boolean {
+    val deadline = SystemClock.uptimeMillis() + ThunderbirdReceipt.WAIT_MS
     try {
       while (true) {
         Thread.sleep(250)
         val result = ui {
           val now = SystemClock.uptimeMillis()
           val root = rootInActiveWindow
-          val undo = root != null && GmailCompose.observeStatus(root, receipt, now)
+          val undo = root != null && ThunderbirdCompose.observeStatus(root, receipt, now)
           if (now < deadline) null else receipt.confirmed(now,
-            root != null && root.packageName?.toString() in setOf(GmailCompose.PACKAGE, packageName) &&
-              !GmailCompose.composing(root) && windows.none { it.id == window } && ConnectionService.unlocked(this), undo)
+            root != null && root.packageName?.toString() in setOf(ThunderbirdCompose.PACKAGE, packageName) &&
+              !ThunderbirdCompose.composing(root) && windows.none { it.id == window } && ConnectionService.unlocked(this), undo)
         }
         if (result != null) return result
       }
@@ -282,7 +282,7 @@ class PhoneService : AccessibilityService() {
   // Read-only adb diagnostic for the *actual service* (UiAutomation may expose more).
   // Output only field availability, never text, addresses, account names or screenshots.
   override fun dump(fd: java.io.FileDescriptor, writer: java.io.PrintWriter, args: Array<out String>?) {
-    if (args?.singleOrNull() != "gmail-controls") return super.dump(fd, writer, args)
+    if (args?.singleOrNull() != "thunderbird-controls") return super.dump(fd, writer, args)
     if (running || autoEnabled || !ConnectionService.unlocked(this)) {
       writer.println("busy or locked")
       return
@@ -293,11 +293,11 @@ class PhoneService : AccessibilityService() {
       info.flags = flags or AccessibilityServiceInfo.FLAG_INCLUDE_NOT_IMPORTANT_VIEWS
       serviceInfo = info
       val root = rootInActiveWindow
-      if (root == null || root.packageName?.toString() != GmailCompose.PACKAGE) {
-        writer.println("no Gmail window")
+      if (root == null || root.packageName?.toString() != ThunderbirdCompose.PACKAGE) {
+        writer.println("no Thunderbird window")
         return
       }
-      writer.println(GmailCompose.controls(root))
+      writer.println(ThunderbirdCompose.controls(root))
     } finally {
       info.flags = flags
       serviceInfo = info
@@ -305,7 +305,7 @@ class PhoneService : AccessibilityService() {
   }
 
   private fun executeMail(j: JSONObject, snapshot: JSONObject) {
-    // Gmail's field containers are absent from the compact hierarchy. Keep the
+    // Include the complete compose hierarchy and transient status events. Keep the
     // other channels' accessibility tree and event filters unchanged.
     val original = ui {
       val info = serviceInfo
@@ -329,13 +329,14 @@ class PhoneService : AccessibilityService() {
   }
 
   private fun sendMail(j: JSONObject, snapshot: JSONObject) {
-    val draft = GmailDraft(snapshot.getInt("protocol"), snapshot.getString("engine"),
+    check(snapshot.optString("sender") == "Thunderbird 当前账号") { "手机邮件的发件方式已变化，请重新确认" }
+    val draft = ThunderbirdDraft(snapshot.getInt("protocol"), snapshot.getString("engine"),
       snapshot.getString("action"), snapshot.optString("sender_mode"), snapshot.getString("target"),
       snapshot.getString("subject"), snapshot.getString("body"))
     progress(j, "opening")
     val window = openMail(draft)
     progress(j, "composing")
-    prepareMail(window, draft)
+    val identity = prepareMail(window, draft)
     check(!stopRequested) { "工作已暂停" }
     j.put("phase", "preflight")
     Journal(this).use { it.save(j) }
@@ -344,23 +345,23 @@ class PhoneService : AccessibilityService() {
     val clickDeadline = SystemClock.elapsedRealtime() + 5000L
     val receipt = sendStep {
       val page = mailWindow(window)
-      check(!page.hasStatus) { "Gmail 仍显示上一次操作的提示" }
+      check(!page.hasStatus) { "Thunderbird 仍显示上一次操作的提示" }
       try {
-        page.sendOnce(draft) {
+        page.sendOnce(draft, identity) {
           check(!stopRequested && ConnectionService.unlocked(this)) { "执行已暂停或手机已锁屏" }
           j.put("phase", "click_attempted")
           Journal(this).use { it.save(j) }
           check(!stopRequested && SystemClock.elapsedRealtime() < clickDeadline && ConnectionService.unlocked(this)) {
             "已暂停或核对超时"
           }
-          mailReceipt = GmailReceipt(SystemClock.uptimeMillis())
+          mailReceipt = ThunderbirdReceipt(SystemClock.uptimeMillis())
         }
       } catch (e: Exception) { mailReceipt = null; throw e }
       checkNotNull(mailReceipt)
     }
-    if (!observeMailResult(receipt, window)) throw SendUncertain("未收到 Gmail 明确发送结果，请核对已发送和发件箱，切勿重发")
-    j.put("reason_code", GmailDraft.SENT)
-    settle(j, "sent", "Gmail 已显示发送成功")
+    if (!observeMailResult(receipt, window)) throw SendUncertain("未收到 Thunderbird 明确发送结果，请核对已发送和发件箱，切勿重发")
+    j.put("reason_code", ThunderbirdDraft.SENT)
+    settle(j, "sent", "Thunderbird 已显示发送成功")
   }
 
   fun inspectAccount(channel: String): String {
@@ -458,7 +459,9 @@ class PhoneService : AccessibilityService() {
   private fun settle(j: JSONObject, status: String, detail: String) {
     // Persist the exact result before networking; retries replay this result, never the send action.
     j.put("reason_code", ExecutionResultPolicy.resultReason(j.optString("reason_code"), status, detail))
-    if (j.optJSONObject("snapshot")?.optString("channel") != "gmail" && !j.optBoolean("screenshot_checked")) {
+    if (PhoneMail.isMail(j.optJSONObject("snapshot")?.optString("channel"))) {
+      j.remove("screenshot")
+    } else if (!j.optBoolean("screenshot_checked")) {
       j.put("screenshot_checked", true)
       // Do not capture another app, lock screen or password page after an interruption.
       // A stuck main thread must not keep the result from being saved: skip the screenshot instead.
@@ -485,15 +488,18 @@ class PhoneService : AccessibilityService() {
       try {
         val snapshot = j.getJSONObject("snapshot"); val body = snapshot.getString("body")
         platform = snapshot.optString("channel", "whatsapp")
-        if (platform == "gmail") {
+        if (platform == "gmail" || (snapshot.optString("action") == "send_email" && platform != ThunderbirdDraft.CHANNEL)) {
+          throw NeedsPhoneAction("手机邮件的确认方式已过期，请重新预览并确认")
+        }
+        if (platform == ThunderbirdDraft.CHANNEL) {
           try { executeMail(j, snapshot) } catch (e: Exception) {
             if (j.has("outcome")) throw e
             val phase = j.optString("phase")
-            if (GmailDraft.needsReview(phase, e)) {
-              throw SendUncertain("未确认 Gmail 发送结果，请核对已发送、发件箱和草稿。不会自动重发。")
+            if (PhoneMail.needsReview(phase, e)) {
+              throw SendUncertain("未确认 Thunderbird 发送结果，请核对已发送、发件箱和草稿。不会自动重发。")
             }
-            val detail = (e.message ?: "请检查 Gmail") + "。未点击发送，请核对草稿"
-            if (phase == "mail_checked") throw ExecutionFailure(GmailDraft.NOT_CLICKED, "needs_action", detail)
+            val detail = (e.message ?: "请检查 Thunderbird") + "。未点击发送，请核对草稿"
+            if (phase == "mail_checked") throw ExecutionFailure(ThunderbirdDraft.NOT_CLICKED, "needs_action", detail)
             throw NeedsPhoneAction(detail)
           }
           return@thread
@@ -558,8 +564,8 @@ class PhoneService : AccessibilityService() {
           try { settle(j, outcome, e.message?.take(500) ?: "执行中断") } catch (_: Exception) { }
         }
       } finally {
-        try { if (platform != "gmail") captureImmediateReplies(j) } catch (_: Exception) { /* Reply queue retries independently of sending. */ }
-        try { if (platform != "gmail" || j.optString("outcome") == "sent") returnToBeacon(j) } catch (_: Exception) { /* Saved result remains authoritative. */ }
+        try { if (!PhoneMail.isMail(platform)) captureImmediateReplies(j) } catch (_: Exception) { /* Reply queue retries independently of sending. */ }
+        try { if (!PhoneMail.isMail(platform) || j.optString("outcome") == "sent") returnToBeacon(j) } catch (_: Exception) { /* Saved result remains authoritative. */ }
         running = false
       }
     }
@@ -1018,9 +1024,10 @@ class PhoneService : AccessibilityService() {
       try {
         for (j in Journal(this).use { it.unfinished() }) {
           val phase = j.optString("phase")
-          val gmail = j.optJSONObject("snapshot")?.optString("channel") == "gmail"
-          val review = phase == "click_attempted" || gmail && GmailDraft.needsReview(phase)
-          val fallback = if (gmail && !review) "任务中断，未点击发送，请核对 Gmail 草稿" else "进程中断，请核对实际发送记录及草稿"
+          val channel = j.optJSONObject("snapshot")?.optString("channel")
+          val mail = PhoneMail.isMail(channel)
+          val review = phase == "click_attempted" || mail && PhoneMail.needsReview(phase)
+          val fallback = if (mail && !review) "任务中断，未点击发送，请核对邮件草稿" else "进程中断，请核对实际发送记录及草稿"
           try {
             settle(j, j.optString("outcome", if (review) "unknown" else "failed"), j.optString("detail", fallback))
           } catch (e: Exception) { autoError = e.message ?: "结果尚未回填，请稍后重试" }

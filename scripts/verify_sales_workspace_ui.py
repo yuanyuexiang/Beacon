@@ -337,6 +337,21 @@ async def main():
         await expect(row(1)).to_be_visible()
         await expect(dialog).to_have_count(0)
         assert len(writes) == 3 and not errors, (writes, errors)
+        # 在批量入口只准备手机邮件草稿，不预览、不确认，也不切换至 Gmail 服务。
+        role = "admin"
+        await page.goto(ROOT + "/leads?batch=Aberdeen")
+        await row(0).get_by_role("checkbox").check()
+        await row(1).get_by_role("checkbox").check()
+        await button("准备触达").click()
+        await button("继续准备 2 家").click()
+        preparation = page.get_by_role("dialog", name="准备触达 · 2 家")
+        await expect(preparation.get_by_text("手机邮件", exact=True)).to_be_visible()
+        await preparation.get_by_role("button", name="准备选中客户").click()
+        await expect(preparation.get_by_text("查看任务与会话", exact=True)).to_be_visible()
+        assert len(writes) == 4 and not errors, (writes, errors)
+        path, payload = writes[-1]
+        assert path == "/api/communication/prepare" and set(payload["lead_ids"]) == {"0", "1"}
+        assert payload["execution_mode"] == "mobile" and payload["channel"] == "email"
         await browser.close()
         print("PASS: contacts, explicit recipient, suppression, range, views, export, subset, role and layout")
 

@@ -42,7 +42,7 @@ async def main():
                 hold=device["reviews"][-1],
                 snapshot=dict(
                     target="mock@example.org",
-                    channel="gmail",
+                    channel=device["reviews"][-1]["channel"],
                     lead_name="Mock Mail",
                     body="Mock only",
                     subject="Test",
@@ -212,6 +212,30 @@ async def main():
         await expect(page.get_by_text("Gmail · 使用 App 当前账号", exact=True)).to_have_count(0)
         await expect(page.get_by_text("Instagram · 使用 App 当前账号", exact=True)).to_be_visible()
         await page.screenshot(path=str(out / f"devices-{role}-gmail-unsupported.png"), full_page=True, animations="disabled")
+        device["capabilities"]["protocol"] = 8
+        await page.reload()
+        await expect(page.get_by_text("Thunderbird · 未安装", exact=True)).to_be_visible()
+        await expect(page.get_by_text("这台手机不支持 Gmail 自动发送", exact=True)).to_have_count(0)
+        device["capabilities"]["installed"].append("thunderbird")
+        device["reviews"].append(
+            dict(id="tb", task_id="mail", channel="thunderbird", engine="thunderbird-app-v1",
+                 lead_name="Mailbox Test", status="unknown", reason_code="send_unconfirmed", wait_seconds=0)
+        )
+        await page.get_by_role("button", name="刷新手机", exact=True).click()
+        await expect(page.get_by_text("Thunderbird · 使用 App 当前账号", exact=True)).to_be_visible()
+        await expect(page.get_by_text("Instagram · 使用 App 当前账号", exact=True)).to_be_visible()
+        await expect(page.get_by_text("Mailbox Test · Thunderbird", exact=True)).to_be_visible()
+        await expect(page.get_by_text("legacy@example.org", exact=False)).to_have_count(0)
+        await page.screenshot(path=str(out / f"devices-{role}-thunderbird.png"), full_page=True, animations="disabled")
+        await page.get_by_role("button", name="查看并核对").last.click()
+        tb_drawer = page.get_by_role("dialog", name="Thunderbird 手机执行", exact=True)
+        await expect(tb_drawer).to_contain_text("发送结果待核对")
+        await expect(tb_drawer).to_contain_text("发件人：Thunderbird 当前账号")
+        await expect(tb_drawer).to_contain_text("切勿重发")
+        await expect(tb_drawer).not_to_contain_text(re.compile("Gmail|预填|继续工作|执行截图|实际聊天"))
+        await page.keyboard.press("Escape")
+        await expect(tb_drawer).not_to_be_visible()
+        device["reviews"].pop()
         await page.get_by_role("button", name="解除绑定", exact=True).click()
         await expect(page.get_by_text("已解除", exact=True)).to_be_visible()
         await page.set_viewport_size(dict(width=900, height=1000))

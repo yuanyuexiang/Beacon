@@ -22,7 +22,11 @@ object PlatformAdapters {
     "x" to listOf("com.twitter.android")
   )
   // Mail is installed separately and is never a social adapter or a notification source.
-  val installedApps = packages + ("gmail" to listOf(GmailCompose.PACKAGE))
+  val installedApps = packages + (ThunderbirdDraft.CHANNEL to listOf(ThunderbirdCompose.PACKAGE))
+  fun installed(context: Context): List<String> = installedApps.filter { (channel, apps) ->
+    if (channel == ThunderbirdDraft.CHANNEL) ThunderbirdCompose.available(context)
+    else apps.any { runCatching { context.packageManager.getPackageInfo(it, 0) }.isSuccess }
+  }.keys.toList()
   private val hosts = mapOf("facebook" to setOf("facebook.com", "www.facebook.com", "m.facebook.com"), "instagram" to setOf("instagram.com", "www.instagram.com"), "linkedin" to setOf("linkedin.com", "www.linkedin.com"), "tiktok" to setOf("tiktok.com", "www.tiktok.com"), "youtube" to setOf("youtube.com", "www.youtube.com", "m.youtube.com"), "x" to setOf("x.com", "www.x.com", "twitter.com", "www.twitter.com"))
   fun open(c: Context, snapshot: JSONObject) {
     val channel = snapshot.getString("channel")

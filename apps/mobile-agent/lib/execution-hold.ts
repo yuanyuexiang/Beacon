@@ -1,3 +1,5 @@
+import { isMailChannel } from './channels';
+
 export type ExecutionHold = {
   id: string;
   task_id: string;
@@ -17,8 +19,8 @@ export type LocalResult = {
 };
 
 // 本机只显示最近 20 条记录，较早的待核对邮件仍从平台读取。
-export function gmailReview(reviews?: ExecutionHold[]) {
-  return reviews?.find(item => item.status === 'unknown' && item.channel === 'gmail');
+export function mailReview(reviews?: ExecutionHold[]) {
+  return reviews?.find(item => item.status === 'unknown' && isMailChannel(item.channel));
 }
 
 // undefined means the server hasn't supplied a queue snapshot (including older versions).

@@ -155,7 +155,7 @@ def project(db: Session, lead_id: uuid.UUID, operator: str, *, include_deleted: 
             subject = phone.snapshot.get("subject", subject)
             if phone.snapshot.get("channel") == "gmail" and phone.snapshot.get("engine") not in (
                 mail.COMPOSE_ENGINE,
-                mail.APP_ENGINE,
+                mail.GMAIL.engine,
             ):
                 mobile_sender = (phone.result or {}).get("verified_sender") or phone.snapshot.get("sender")
         rows[contact_key]["messages"].append(

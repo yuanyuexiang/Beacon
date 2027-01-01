@@ -95,7 +95,7 @@ def test_send_mail_on_own_phone(client, db, monkeypatch):
 
 def test_mail_requires_specific_phone_and_revalidation(client, db, monkeypatch):
     path, h, choice, calls = ready(client, db, monkeypatch)
-    assert client.post(path + "/preview").json()["issues"] == ["请为手机 Gmail 选择本人绑定的设备"]
+    assert client.post(path + "/preview").json()["issues"] == ["请为手机邮件选择本人绑定的设备"]
     for wrong in ({**choice, "action": "direct_message"}, {**choice, "device_id": phone(client)[1]}):
         assert client.post(path + "/preview", json=wrong).json()["issues"]
     p = client.post(path + "/preview", json=choice).json()

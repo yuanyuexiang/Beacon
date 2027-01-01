@@ -10,7 +10,7 @@ import { useOutreachIdentity } from "@/lib/useOutreachIdentity";
 import { Assignee, CHANNELS, CommunicationTask, Draft, LeadContext, Prepared, PROGRESS, Progress, safeReturnTo } from "@/lib/communication";
 import { ContactConversation, ConversationMessage } from "@/lib/conversations";
 import { channelLabel } from "@/lib/format";
-import { activeGmailExecution, defaultExecutionMode, mobilePlatform } from "@/lib/mobile-channels";
+import { activeMobileMailExecution, confirmedMailApp, defaultExecutionMode, mobilePlatform } from "@/lib/mobile-channels";
 import { HeroBand } from "@/components/ui";
 import Button from "@/components/AccessButton";
 import { UserIdentity } from "@/components/UserAvatar";
@@ -140,11 +140,12 @@ function TasksInner() {
   const taskActions=(m:ConversationMessage) => {
     const task=context?.tasks.find(t => t.id===m.task_id);if(!task || !context) return null;
     const contact=context.contacts.find(c => c.id===task.eligibility_id);
-    if (activeGmailExecution(m.mobile_engine, m.status)) {
-      return <MobileTask taskId={task.id} platform="gmail" onChanged={refresh} onResolved={setNotice} />;
+    const platform = task.channel === "email" ? confirmedMailApp(m.mobile_engine) : mobilePlatform(task.channel,contact?.contact_ref);
+    if (activeMobileMailExecution(m.mobile_engine, m.status)) {
+      return <MobileTask taskId={task.id} platform={platform} onChanged={refresh} onResolved={setNotice} />;
     }
     return <Space wrap>
-      {task.execution_mode==="mobile" ? <MobileTask taskId={task.id} platform={mobilePlatform(task.channel,contact?.contact_ref)} onChanged={refresh} /> : task.execution_mode!=="manual" ? <Button readOnlySafe size="small" onClick={() => setApiTask(task)}>查看发送进度</Button> : ["pending","opened"].includes(task.status) ? <Button size="small" disabled={busy} onClick={() => act(async () => {setManual(await api<ManualPreview>(`/api/communication/tasks/${task.id}/manual-open`,{method:"POST"}));setConfirmed(false);sentForm.resetFields();})}>{task.channel === "phone" ? "查看话术／记录通话" : "复制消息／记录发送"}</Button> : null}
+      {task.execution_mode==="mobile" ? <MobileTask taskId={task.id} platform={platform} onChanged={refresh} /> : task.execution_mode!=="manual" ? <Button readOnlySafe size="small" onClick={() => setApiTask(task)}>查看发送进度</Button> : ["pending","opened"].includes(task.status) ? <Button size="small" disabled={busy} onClick={() => act(async () => {setManual(await api<ManualPreview>(`/api/communication/tasks/${task.id}/manual-open`,{method:"POST"}));setConfirmed(false);sentForm.resetFields();})}>{task.channel === "phone" ? "查看话术／记录通话" : "复制消息／记录发送"}</Button> : null}
       {task.status==="paused" && <Button size="small" disabled={busy} onClick={() => act(async () => {await api(`/api/tasks/${task.id}/resume`,json({reason:"负责人明确恢复这条消息"}));})}>恢复此消息</Button>}
       {["pending","opened","paused"].includes(task.status) && <Button danger size="small" disabled={busy} onClick={() => act(async () => {await api(`/api/tasks/${task.id}/cancel`,json({reason:"负责人结束此消息"}));})}>结束此消息</Button>}
       {m.deliveries.map(d => <Typography.Text type="secondary" key={d.id}>{d.error}</Typography.Text>)}

@@ -17,33 +17,41 @@ if TYPE_CHECKING:
 def checked_result(j: Execution, body: "ResultIn") -> "ResultIn":
     """按网页确认时的快照核对回执。手机升级、降级均不能改变这次授权。"""
     code = body.reason_code
-    if j.snapshot.get("channel") != "gmail":
-        if code in (mail.APP_SENT, mail.APP_NOT_CLICKED, mail.DRAFT_OPENED):
-            raise HTTPException(422, "此任务不接受 Gmail 回执")
+    app = mail.BY_RECEIPT.get(code or "")
+    if not mail.is_mail(j.snapshot):
+        if app or code == mail.DRAFT_OPENED:
+            raise HTTPException(422, "此任务不接受手机邮件回执")
         return body
     if body.screenshot:
-        raise HTTPException(422, "手机 Gmail 不接受截图")
-    if code in (mail.APP_SENT, mail.APP_NOT_CLICKED):
+        raise HTTPException(422, "手机邮件不接受截图")
+    if app:
         if (
-            j.snapshot.get("engine") != mail.APP_ENGINE
-            or j.snapshot.get("protocol") != mail.APP_PROTOCOL
+            j.snapshot.get("channel") != app.channel
+            or j.snapshot.get("engine") != app.engine
+            or j.snapshot.get("protocol") != app.protocol
             or j.snapshot.get("action") != mail.MAIL_ACTION
             or j.snapshot.get("sender_mode") != "current_app"
         ):
-            raise HTTPException(422, "此邮件没有授权手机 Gmail 自动发送")
+            raise HTTPException(422, f"此邮件没有授权 {app.label} 自动发送")
         if not j.started_at:
-            raise HTTPException(409, "未完成发送前检查，不能记录手机 Gmail 发送结果")
-        if code == mail.APP_SENT and body.status == "sent":
-            return body.model_copy(update={"detail": "手机 Gmail 已确认发送"})
-        if code == mail.APP_NOT_CLICKED and body.status == "needs_action":
+            raise HTTPException(409, "未完成发送前检查，不能记录手机邮件发送结果")
+        if code == app.sent and body.status == "sent":
+            return body.model_copy(update={"detail": f"{app.label} 已确认发送"})
+        if code == app.not_clicked and body.status == "needs_action":
             return body
-        raise HTTPException(422, "Gmail 发送结果与回执不一致")
+        raise HTTPException(422, f"{app.label} 发送结果与回执不一致")
     if code == mail.DRAFT_OPENED:
-        if j.snapshot.get("engine") != mail.COMPOSE_ENGINE or body.status != "unknown" or not j.started_at:
+        if (
+            j.snapshot.get("channel") != "gmail"
+            or j.snapshot.get("protocol") != mail.COMPOSE_PROTOCOL
+            or j.snapshot.get("engine") != mail.COMPOSE_ENGINE
+            or body.status != "unknown"
+            or not j.started_at
+        ):
             raise HTTPException(422, "仅允许通过开始检查的手机 Gmail 预填任务报告已打开写信页")
         return body.model_copy(update={"detail": "已请求打开 Gmail 写信页。" + mail.DRAFT_INSTRUCTIONS})
     if body.status not in {"unknown", "failed", "needs_action"} or code in {"sent", "request_submitted"}:
-        raise HTTPException(422, "缺少有效的手机 Gmail 发送回执，不能记录已发送")
+        raise HTTPException(422, "缺少有效的手机邮件发送回执，不能记录已发送")
     if j.started_at and body.status != "unknown":
         raise HTTPException(409, "已进入发件阶段，需核对原邮件")
     return body
@@ -130,8 +138,8 @@ def reconcile(j: Execution, t: ManualTask, body: "Resolution", username: str) ->
     if t.execution_mode != "mobile" and t.status == TaskStatus.sent_manual:
         return
     if body.sent:
-        # 手机 Gmail 由确认人本人的设备执行，代为核对的人单独记在 resolution.by。
-        sender = j.confirmed_by if j.snapshot.get("channel") == "gmail" else username
+        # 手机邮件由确认人本人的设备执行，代为核对的人单独记在 resolution.by。
+        sender = j.confirmed_by if mail.is_mail(j.snapshot) else username
         t.status, t.sent_recorded_at, t.sent_by = TaskStatus.sent_manual, service.now(), sender
         # 写信页打开的时间不能作为发件时间。人工发送没有服务商时间戳，按核对时间登记。
         t.sent_at = (

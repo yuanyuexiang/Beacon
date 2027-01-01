@@ -1,4 +1,5 @@
 export const MOBILE_ACTIONS: Record<string, { value: string; label: string }[]> = {
+  thunderbird: [{ value: 'send_email', label: '发送邮件' }],
   gmail: [{ value: 'send_email', label: '发送邮件' }],
   whatsapp: [{ value: 'direct_message', label: '发送消息' }],
   facebook: [{ value: 'direct_message', label: '发送私信' }, { value: 'message_request', label: '提交消息请求' }],
@@ -12,7 +13,7 @@ export const MOBILE_ACTIONS: Record<string, { value: string; label: string }[]> 
 for (const channel of ['facebook', 'instagram', 'linkedin', 'tiktok', 'youtube', 'x']) {
   MOBILE_ACTIONS[channel].push({value:'public_comment',label:'作品公开留言'});
 }
-export const MOBILE_LABELS: Record<string, string> = { gmail: 'Gmail', whatsapp: 'WhatsApp', facebook: 'Facebook', instagram: 'Instagram', linkedin: 'LinkedIn', tiktok: 'TikTok', youtube: 'YouTube', x: 'X' };
+export const MOBILE_LABELS: Record<string, string> = { thunderbird: 'Thunderbird', gmail: 'Gmail', whatsapp: 'WhatsApp', facebook: 'Facebook', instagram: 'Instagram', linkedin: 'LinkedIn', tiktok: 'TikTok', youtube: 'YouTube', x: 'X' };
 export function pairingAddress(current: string, saved: string | null, origin: string, configured?: string): string {
   if (current.trim()) return current;
   const local = ['localhost', '127.0.0.1', '[::1]'].includes(new URL(origin).hostname);
@@ -21,6 +22,20 @@ export function pairingAddress(current: string, saved: string | null, origin: st
 export type ExecutionPhone = { gmail?: {address: string; revision: string} | null; id: string; label: string; status: string; online?: boolean; capabilities?: { protocol?: number; gmail_auto_send?: boolean; installed?: string[]; accounts?: Record<string,string>; accessibility?: boolean; unlocked?: boolean | null } };
 export const GMAIL_PREFILL_ENGINE = 'gmail-compose-v3';
 export const GMAIL_APP_ENGINE = 'gmail-app-v4';
+export const THUNDERBIRD_ENGINE = 'thunderbird-app-v1';
+
+export function isMobileMail(platform?: string) {
+  return platform === 'thunderbird' || platform === 'gmail';
+}
+
+// 新草稿按所选手机的协议决定应用。已确认邮件只按原始快照展示，旧记录无引擎时沿用 Gmail。
+export function phoneMailApp(phone: ExecutionPhone) {
+  return phone.capabilities?.protocol === 8 ? 'thunderbird' : 'gmail';
+}
+
+export function confirmedMailApp(engine?: string | null) {
+  return engine === THUNDERBIRD_ENGINE ? 'thunderbird' : 'gmail';
+}
 
 export const GMAIL_UNSUPPORTED = '这台手机不支持 Gmail 自动发送';
 export const GMAIL_UNSUPPORTED_DETAIL = '系统保护了 Gmail 写信页，助手无法核对收件人和内容。';
@@ -43,23 +58,27 @@ export function gmailDraftOpened(engine: string | undefined | null, status: stri
   return engine === GMAIL_PREFILL_ENGINE && status === 'unknown' && reason === 'gmail_draft_opened';
 }
 
-export function usesGmailAppAccount(engine: string | undefined | null) {
-  return engine === GMAIL_PREFILL_ENGINE || engine === GMAIL_APP_ENGINE;
+export function usesMailAppAccount(engine: string | undefined | null) {
+  return engine === THUNDERBIRD_ENGINE || engine === GMAIL_PREFILL_ENGINE || engine === GMAIL_APP_ENGINE;
 }
 
-export function activeGmailExecution(engine: string | undefined | null, status: string) {
-  return usesGmailAppAccount(engine) && ['queued', 'claimed', 'sending', 'unknown'].includes(status);
+export function activeMobileMailExecution(engine: string | undefined | null, status: string) {
+  return usesMailAppAccount(engine) && ['queued', 'claimed', 'sending', 'unknown'].includes(status);
 }
 
-export function gmailPrefillStatus(engine: string | undefined | null, status: string, reason?: string | null) {
+export function mobileMailStatus(engine: string | undefined | null, status: string, reason?: string | null) {
+  if (engine === THUNDERBIRD_ENGINE) {
+    if (status === 'unknown') return '发送结果待核对';
+    if (status === 'needs_action' && reason === 'thunderbird_not_clicked') return '未点击发送';
+  }
   if (engine !== GMAIL_PREFILL_ENGINE) return;
   if (status === 'sending') return '正在打开 Gmail';
   if (status === 'failed' && reason === 'gmail_draft_opened') return '已核对 · 未发出';
   if (gmailDraftOpened(engine, status, reason)) return '已交给 Gmail · 待核对';
 }
 
-export function canChooseGmailPhone(phone: ExecutionPhone, hasBinding: boolean) {
-  return !hasBinding || !!phone.gmail?.address || supportsGmailPrefill(phone) || phone.capabilities?.protocol === 7;
+export function canChooseMailPhone(phone: ExecutionPhone, hasBinding: boolean) {
+  return phoneMailApp(phone) === 'thunderbird' || !hasBinding || !!phone.gmail?.address || supportsGmailPrefill(phone) || phone.capabilities?.protocol === 7;
 }
 function needsGmailUpgrade(phone: ExecutionPhone): boolean {
   const protocol = phone.capabilities?.protocol ?? 1;
@@ -72,6 +91,11 @@ export function phoneAccounts(phone: ExecutionPhone & { account?: string | null 
   const installed = phone.capabilities?.installed || [];
   const names: Record<string,string | null | undefined> = { whatsapp: phone.account, ...phone.capabilities?.accounts };
   return Object.entries(MOBILE_LABELS).flatMap(([platform, label]) => {
+    if (isMobileMail(platform) && platform !== phoneMailApp(phone)) return [];
+    if (platform === 'thunderbird') {
+      const account = installed.includes(platform) ? '使用 App 当前账号' : '未安装';
+      return [{ platform, label, account }];
+    }
     if (platform === 'gmail' && gmailAutoSendUnsupported(phone)) return [{ platform, label, account: GMAIL_UNSUPPORTED }];
     // 新协议使用 App 当前账号，旧设备识别的发件地址不代表现在的 Gmail 账号。
     const name = platform === 'gmail' ? phone.gmail?.address : names[platform];
@@ -88,6 +112,7 @@ export function phoneAccounts(phone: ExecutionPhone & { account?: string | null 
 
 export function phoneUnavailableReason(phone: ExecutionPhone, platform?: string): string | undefined {
   if (phone.status === 'revoked') return '已解除绑定';
+  if (isMobileMail(platform) && platform !== phoneMailApp(phone)) return '手机邮件应用已变更，请重新预览';
   if (platform === 'gmail' && gmailAutoSendUnsupported(phone)) return GMAIL_UNSUPPORTED;
   if (platform === 'gmail' && needsGmailUpgrade(phone)) return '请升级手机助手以使用 Gmail 当前登录账号';
   if (!phone.online) return '离线，请打开手机助手连接平台';
@@ -98,13 +123,27 @@ export function phoneUnavailableReason(phone: ExecutionPhone, platform?: string)
   return undefined;
 }
 
+export function mailPreviewBlock(phone: ExecutionPhone | undefined, snapshot?: {engine?: string; channel?: string; protocol?: number}) {
+  if (!phone || !snapshot) return '无法确认执行手机，请重新选择并预览';
+  const platform = confirmedMailApp(snapshot.engine);
+  if ((snapshot.channel && snapshot.channel !== platform) ||
+      (snapshot.protocol && snapshot.protocol !== phone.capabilities?.protocol)) {
+    return '手机邮件应用已变更，请重新预览';
+  }
+  return phoneUnavailableReason(phone, platform);
+}
+
 export function mobileQueueMessage(phone: ExecutionPhone | undefined, platform: string, engine?: string) {
+  if (phone && isMobileMail(platform) && platform !== phoneMailApp(phone)) {
+    return '手机邮件应用已变更，原确认不会转交另一应用。请先核对原任务。';
+  }
   if (platform === 'gmail' && gmailAutoSendUnsupported(phone)) return GMAIL_UNSUPPORTED + '。' + GMAIL_UNSUPPORTED_DETAIL;
   const prefill = engine === GMAIL_PREFILL_ENGINE;
   if (phone && platform === 'gmail' && engine && supportsGmailAppSend(phone) && engine !== GMAIL_APP_ENGINE) {
     return '这封邮件由旧版手机助手确认，升级后不会自动发送。请核对原任务，重新预览后再确认。';
   }
   const unavailable = phone && phoneUnavailableReason(phone, platform);
+  if (unavailable && platform === 'thunderbird') return unavailable;
   const status = unavailable || (phone?.capabilities?.unlocked === false ? '等待手机解锁' : '等待手机领取');
   if (prefill) return `${status}。本条为旧版预填任务，请在 Gmail 核对并手动发送。`;
   return `${status}。手机将自动执行并回填结果。`;
@@ -113,15 +152,19 @@ export function mobileQueueMessage(phone: ExecutionPhone | undefined, platform: 
 export function executionPhoneId(phones: ExecutionPhone[], platform?: string, previous?: string): string | undefined {
   const visible = phones.filter(phone => phone.status !== 'revoked');
   const hasBinding = visible.some(phone => phone.gmail?.address);
-  const eligible = platform === 'gmail' ? visible.filter(phone => canChooseGmailPhone(phone, hasBinding)) : visible;
+  const mail = isMobileMail(platform);
+  const eligible = mail ? visible.filter(phone => canChooseMailPhone(phone, hasBinding)) : visible;
   if (previous && eligible.some(phone => phone.id === previous)) return previous;
-  const ready = eligible.filter(phone => !phoneUnavailableReason(phone, platform));
+  // 有新助手时，即使暂时离线或未装 Thunderbird，也不自动换用旧版 Gmail。
+  const current = mail ? eligible.filter(phone => phoneMailApp(phone) === 'thunderbird') : [];
+  const choices = current.length ? current : eligible;
+  const ready = choices.filter(phone => !phoneUnavailableReason(phone, mail ? phoneMailApp(phone) : platform));
   if (ready.length === 1) return ready[0].id;
-  return eligible.length === 1 ? eligible[0].id : undefined;
+  return choices.length === 1 ? choices[0].id : undefined;
 }
 
 export function mobilePlatform(channel: string, contact?: string | null): string | undefined {
-  if (channel === 'email') return 'gmail';
+  if (channel === 'email') return 'thunderbird';
   if (channel !== 'other_social') return MOBILE_ACTIONS[channel] ? channel : undefined;
   try { const host = new URL(contact || '').hostname.toLowerCase().replace(/^(www|m)\./, ''); return host === 'youtube.com' ? 'youtube' : ['x.com', 'twitter.com'].includes(host) ? 'x' : undefined; } catch { return undefined; }
 }
