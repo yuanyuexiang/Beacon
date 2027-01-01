@@ -18,6 +18,14 @@ export function socialAccounts(accounts: Record<string, string>) {
 }
 
 export type GmailIdentity = { address: string; revision: string };
+export const GMAIL_UNSUPPORTED = '这台手机不支持 Gmail 自动发送';
+export const GMAIL_UNSUPPORTED_REASON = '系统保护写信页，助手无法核对收件人和内容。';
+
+// 仅当前配对设备明确报告不支持时显示提示，不依赖机型、安装状态或旧邮箱记录。
+export function gmailDeviceState(profile?: { gmail?: GmailIdentity | null; gmail_auto_send?: boolean }) {
+  return { identity: profile?.gmail ?? undefined, autoSend: profile?.gmail_auto_send !== false };
+}
+
 export type SenderSnapshot = { channel?: string; protocol?: number; sender: string; sender_mode?: string; engine?: string; action?: string };
 export const PHONE_PROTOCOL = 7;
 
@@ -32,13 +40,14 @@ export function isLegacyGmailDraft(snapshot?: SenderSnapshot) {
     snapshot.engine === 'gmail-compose-v3' && snapshot.action === 'send_email' && snapshot.sender_mode === 'manual_confirm';
 }
 
-export function channelRows(installed: string[], whatsapp: string, accounts: Record<string, string>, gmail?: GmailIdentity) {
+export function channelRows(installed: string[], whatsapp: string, accounts: Record<string, string>, gmail?: GmailIdentity, gmailAutoSend = true) {
   return CHANNELS.flatMap(({ id, label }) => {
     const present = installed.includes(id);
     const name = id === 'whatsapp' ? whatsapp : id === 'gmail' ? undefined : accounts[id];
     // 让暂时卸载 Gmail 的用户仍能进入账号页清除旧记录。设备概览不展示发件邮箱。
-    if (!present && !name && !(id === 'gmail' && gmail)) return [];
-    return [{ id, label, installed: present, caption: name || '使用 App 当前账号' }];
+    const unsupported = id === 'gmail' && !gmailAutoSend;
+    if (!present && !name && !unsupported && !(id === 'gmail' && gmail)) return [];
+    return [{ id, label, installed: present, caption: unsupported ? GMAIL_UNSUPPORTED : name || '使用 App 当前账号' }];
   });
 }
 

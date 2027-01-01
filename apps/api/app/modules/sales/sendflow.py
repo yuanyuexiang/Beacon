@@ -248,6 +248,8 @@ def confirm(
     ):
         raise HTTPException(409, "该收件人已有沟通任务，请查看记录，避免重复联系")
     check = snapshot(db, d, body, op)
+    if mail.APP_UNSUPPORTED in check["issues"]:
+        raise HTTPException(409, mail.APP_UNSUPPORTED)
     if check["preview_hash"] != body.preview_hash:
         raise HTTPException(409, "收件人、消息或发送账号已变化，请重新预览")
     if check["issues"]:

@@ -18,16 +18,24 @@ export function pairingAddress(current: string, saved: string | null, origin: st
   const local = ['localhost', '127.0.0.1', '[::1]'].includes(new URL(origin).hostname);
   return local ? saved || configured || '' : origin;
 }
-export type ExecutionPhone = { gmail?: {address: string; revision: string} | null; id: string; label: string; status: string; online?: boolean; capabilities?: { protocol?: number; installed?: string[]; accounts?: Record<string,string>; accessibility?: boolean; unlocked?: boolean | null } };
+export type ExecutionPhone = { gmail?: {address: string; revision: string} | null; id: string; label: string; status: string; online?: boolean; capabilities?: { protocol?: number; gmail_auto_send?: boolean; installed?: string[]; accounts?: Record<string,string>; accessibility?: boolean; unlocked?: boolean | null } };
 export const GMAIL_PREFILL_ENGINE = 'gmail-compose-v3';
 export const GMAIL_APP_ENGINE = 'gmail-app-v4';
+
+export const GMAIL_UNSUPPORTED = '这台手机不支持 Gmail 自动发送';
+export const GMAIL_UNSUPPORTED_DETAIL = '系统保护了 Gmail 写信页，助手无法核对收件人和内容。';
+
+export function gmailAutoSendUnsupported(phone?: ExecutionPhone) {
+  // 降级后服务端仍保留设备标记，旧协议继续使用自身的交接逻辑。
+  return phone?.capabilities?.protocol === 7 && phone.capabilities.gmail_auto_send === false;
+}
 
 export function supportsGmailPrefill(phone: ExecutionPhone): boolean {
   return phone.capabilities?.protocol === 6;
 }
 
 export function supportsGmailAppSend(phone: ExecutionPhone): boolean {
-  return phone.capabilities?.protocol === 7;
+  return phone.capabilities?.protocol === 7 && !gmailAutoSendUnsupported(phone);
 }
 
 // 历史任务按当次快照展示，不能根据手机当前版本判断是否已经打开了写信页。
@@ -51,7 +59,7 @@ export function gmailPrefillStatus(engine: string | undefined | null, status: st
 }
 
 export function canChooseGmailPhone(phone: ExecutionPhone, hasBinding: boolean) {
-  return !hasBinding || !!phone.gmail?.address || supportsGmailPrefill(phone) || supportsGmailAppSend(phone);
+  return !hasBinding || !!phone.gmail?.address || supportsGmailPrefill(phone) || phone.capabilities?.protocol === 7;
 }
 function needsGmailUpgrade(phone: ExecutionPhone): boolean {
   const protocol = phone.capabilities?.protocol ?? 1;
@@ -64,6 +72,7 @@ export function phoneAccounts(phone: ExecutionPhone & { account?: string | null 
   const installed = phone.capabilities?.installed || [];
   const names: Record<string,string | null | undefined> = { whatsapp: phone.account, ...phone.capabilities?.accounts };
   return Object.entries(MOBILE_LABELS).flatMap(([platform, label]) => {
+    if (platform === 'gmail' && gmailAutoSendUnsupported(phone)) return [{ platform, label, account: GMAIL_UNSUPPORTED }];
     // 新协议使用 App 当前账号，旧设备识别的发件地址不代表现在的 Gmail 账号。
     const name = platform === 'gmail' ? phone.gmail?.address : names[platform];
     if (!name && !installed.includes(platform)) return [];
@@ -79,6 +88,7 @@ export function phoneAccounts(phone: ExecutionPhone & { account?: string | null 
 
 export function phoneUnavailableReason(phone: ExecutionPhone, platform?: string): string | undefined {
   if (phone.status === 'revoked') return '已解除绑定';
+  if (platform === 'gmail' && gmailAutoSendUnsupported(phone)) return GMAIL_UNSUPPORTED;
   if (platform === 'gmail' && needsGmailUpgrade(phone)) return '请升级手机助手以使用 Gmail 当前登录账号';
   if (!phone.online) return '离线，请打开手机助手连接平台';
   if ((phone.capabilities?.protocol || 1) < 2 && platform !== 'whatsapp') return '请更新手机助手';
@@ -89,6 +99,7 @@ export function phoneUnavailableReason(phone: ExecutionPhone, platform?: string)
 }
 
 export function mobileQueueMessage(phone: ExecutionPhone | undefined, platform: string, engine?: string) {
+  if (platform === 'gmail' && gmailAutoSendUnsupported(phone)) return GMAIL_UNSUPPORTED + '。' + GMAIL_UNSUPPORTED_DETAIL;
   const prefill = engine === GMAIL_PREFILL_ENGINE;
   if (phone && platform === 'gmail' && engine && supportsGmailAppSend(phone) && engine !== GMAIL_APP_ENGINE) {
     return '这封邮件由旧版手机助手确认，升级后不会自动发送。请核对原任务，重新预览后再确认。';

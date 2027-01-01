@@ -4,7 +4,7 @@ import Link from "next/link";
 import dayjs from "dayjs";
 import { type ComponentRef, useEffect, useRef, useState } from "react";
 import Button from "@/components/AccessButton";
-import { canChooseGmailPhone, executionPhoneId, GMAIL_APP_ENGINE, GMAIL_PREFILL_ENGINE, supportsGmailAppSend, supportsGmailPrefill, phoneStatusLabel, MOBILE_ACTIONS, MOBILE_LABELS, mobilePlatform, phoneUnavailableReason, ExecutionPhone } from "@/lib/mobile-channels";
+import { canChooseGmailPhone, executionPhoneId, GMAIL_APP_ENGINE, GMAIL_PREFILL_ENGINE, gmailAutoSendUnsupported, GMAIL_UNSUPPORTED, GMAIL_UNSUPPORTED_DETAIL, supportsGmailPrefill, phoneStatusLabel, MOBILE_ACTIONS, MOBILE_LABELS, mobilePlatform, phoneUnavailableReason, ExecutionPhone } from "@/lib/mobile-channels";
 import { MobileTask } from "./MobileChannel";
 import ChannelConditions from "./ChannelConditions";
 import { QUICK_REPLIES } from "@/lib/desk";
@@ -49,7 +49,11 @@ export default function MessageComposer({ draft, assignees, returnTo, sender, op
   const previewAction = preview?.payload.mobile_context?.payload;
   const prefill = previewAction?.engine === GMAIL_PREFILL_ENGINE;
   const gmailApp = previewAction?.engine === GMAIL_APP_ENGINE;
-  const autoMailPhone = mail && selectedPhone && supportsGmailAppSend(selectedPhone);
+  const autoMailPhone = mail && selectedPhone?.capabilities?.protocol === 7;
+  const previewUnsupported = mail && preview?.payload.mode === "mobile" &&
+    gmailAutoSendUnsupported(phones.find(d => d.id === preview.payload.mobile_context?.device_id));
+  const unsupportedNotice = <Alert type="warning" showIcon style={{margin:"8px 0"}}
+    message={GMAIL_UNSUPPORTED} description={GMAIL_UNSUPPORTED_DETAIL} />;
   const previewActionLabel = prefill ? "预填邮件" : MOBILE_ACTIONS[platform || ""]?.find(a => a.value === previewAction?.action)?.label;
   const [phoneRevision, setPhoneRevision] = useState(0);
   useEffect(() => { queueMicrotask(() => {setAction(MOBILE_ACTIONS[platform || ""]?.[0]?.value || "direct_message"); setResult(undefined); setPreview(undefined); setIssues([]);}); }, [draft.id, draft.eligibility_id, draft.execution_mode, platform]);
@@ -155,7 +159,7 @@ export default function MessageComposer({ draft, assignees, returnTo, sender, op
           {personal && draft.execution_mode === "gmail" && <Typography.Paragraph type="warning">上次使用了本人的手机邮箱，请切换至手机 Gmail 并重新预览。</Typography.Paragraph>}
         </Form.Item> : !!platform ? <Form.Item label="触达方式"><Radio.Group aria-label="触达方式" value={draft.execution_mode} disabled={busy || readOnly} onChange={e => act(() => patch({execution_mode:e.target.value}))} options={[{value:"mobile",label:"手机触达"},{value:"manual",label:"人工触达"}, ...(draft.execution_mode === "social" ? [{value:"social",label:"已连接 API 会话"}] : [])]} />{draft.execution_mode === "manual" && <Typography.Paragraph type="secondary" style={{margin:"8px 0 0"}}>复制消息，打开对方主页后自行粘贴发送。不需要连接手机或配置社媒 API。</Typography.Paragraph>}</Form.Item> : null}
         {draft.execution_mode === "mobile" && <Form.Item label={`通过手机 ${MOBILE_LABELS[platform || ""] || "社媒"} 联系`}>
-          <Space wrap><Select aria-label="执行手机" placeholder="选择已绑定手机" value={deviceId} loading={phoneLoading} disabled={busy || readOnly} style={{width:260}} options={phones.map(d => ({value:d.id,disabled:mail && !canChooseGmailPhone(d, personal),label:`${d.label} · ${phoneUnavailableReason(d,platform) ? !d.online ? "离线" : "待就绪" : phoneStatusLabel(d)}`}))} onChange={setDeviceId} /><Button disabled={phoneLoading || busy} onClick={() => setPhoneRevision(v => v+1)}>刷新手机</Button>{(MOBILE_ACTIONS[platform || ""]?.length || 0) > 1 && <Select aria-label="手机联系动作" value={action} options={MOBILE_ACTIONS[platform || ""]} style={{width:240}} disabled={busy || readOnly} onChange={setAction} />}</Space>
+          <Space wrap><Select aria-label="执行手机" placeholder="选择已绑定手机" value={deviceId} loading={phoneLoading} disabled={busy || readOnly} style={{width:260}} popupMatchSelectWidth={mail ? 340 : true} options={phones.map(d => ({value:d.id,disabled:mail && !canChooseGmailPhone(d, personal),label:`${d.label} · ${mail && gmailAutoSendUnsupported(d) ? "不支持 Gmail 自动发送" : phoneUnavailableReason(d,platform) ? !d.online ? "离线" : "待就绪" : phoneStatusLabel(d)}`}))} onChange={setDeviceId} /><Button disabled={phoneLoading || busy} onClick={() => setPhoneRevision(v => v+1)}>刷新手机</Button>{(MOBILE_ACTIONS[platform || ""]?.length || 0) > 1 && <Select aria-label="手机联系动作" value={action} options={MOBILE_ACTIONS[platform || ""]} style={{width:240}} disabled={busy || readOnly} onChange={setAction} />}</Space>
           {mail && selectedPhone && !unavailable && <Typography.Paragraph style={{margin:"8px 0 0",overflowWrap:"anywhere"}}>
             {autoMailPhone
               ? "使用 Gmail 当前登录账号。网页确认后，手机自动发送并回填结果。"
@@ -164,7 +168,7 @@ export default function MessageComposer({ draft, assignees, returnTo, sender, op
               : selectedPhone.gmail?.address ? `手机 Gmail · ${selectedPhone.gmail.address} · ${selectedPhone.label}` : "使用 Gmail 当前登录账号，发送前自动核对发件地址。"}
           </Typography.Paragraph>}
           {phoneError && <Typography.Paragraph type="danger">{phoneError}</Typography.Paragraph>}
-          {unavailable && <Typography.Paragraph type="warning" style={{margin:"8px 0"}}>{unavailable}。手机状态每 10 秒自动更新。<Link href="/devices">查看我的手机</Link></Typography.Paragraph>}
+          {unavailable === GMAIL_UNSUPPORTED ? unsupportedNotice : unavailable && <Typography.Paragraph type="warning" style={{margin:"8px 0"}}>{unavailable}。手机状态每 10 秒自动更新。<Link href="/devices">查看我的手机</Link></Typography.Paragraph>}
           {!phoneLoading && !phones.length && <Typography.Paragraph type="secondary">尚未找到当前账号绑定的手机。<Link href="/devices">配对或管理手机</Link></Typography.Paragraph>}
         </Form.Item>}
         {draft.channel === "email" && <Form.Item label="主题"><Input aria-label="邮件主题" value={subject} disabled={!canWrite || busy} maxLength={200} onChange={e => edit({subject:e.target.value})} /></Form.Item>}
@@ -219,10 +223,10 @@ export default function MessageComposer({ draft, assignees, returnTo, sender, op
       {error && <Alert type="error" showIcon message={error} />}<p>{calling ? `请确认已完成通话 ${contact?.contact_ref}。` : `确认你已向 ${contact?.contact_ref} 实际发送了这条消息。`}</p><DatePicker aria-label={calling ? "实际拨打时间" : "人工发送时间"} showTime value={sentAt} allowClear={false} onChange={value => {if(value) setSentAt(value);}} />
     </Modal>
     {draft.execution_mode === "mobile" && action === "public_comment" && <Alert showIcon type="warning" message="本次将发布公开作品留言" description="内容会对外显示；请核对正文。不会将私信失败自动改为留言。" />}
-    <Modal title={calling ? "确认拨打准备" : preview?.payload.mode === "mobile" ? mail && !gmailApp ? "确认手机 Gmail 邮件" : "确认手机触达" : preview?.payload.mode === "manual" ? "确认联系内容" : "确认发送"} open={!!preview} width={720} onCancel={() => { if(!busy) setPreview(undefined); }} styles={{body:{maxHeight:"65vh",overflowY:"auto"}}} footer={<Button type="primary" disabled={!confirmed || busy} loading={busy} onClick={() => act(async () => { const r=await api<{task_id:string;status:string;message:string}>(`/api/communication/drafts/${draft.id}/confirm`,json({preview_hash:preview!.preview_hash,confirmed:true,...(preview!.payload.mobile_context ? {device_id:preview!.payload.mobile_context.device_id,action:preview!.payload.mobile_context.payload.action} : {})})); setPhoneMessage(undefined); setResult(r); setPreview(undefined); await onResultChange?.(r); if(r.status === "manual") setManual(await api(`/api/communication/tasks/${r.task_id}/manual-open`,{method:"POST"})); })}>{prefill ? "交给手机预填" : calling ? "确认并准备拨打" : preview?.payload.mode === "mobile" ? mail && !gmailApp ? "确认并交给手机 Gmail" : "确认并交给手机" : preview?.payload.mode === "manual" ? "确认并准备联系" : "确认发送"}</Button>}>
+    <Modal title={calling ? "确认拨打准备" : preview?.payload.mode === "mobile" ? mail && !gmailApp ? "确认手机 Gmail 邮件" : "确认手机触达" : preview?.payload.mode === "manual" ? "确认联系内容" : "确认发送"} open={!!preview} width={720} onCancel={() => { if(!busy) setPreview(undefined); }} styles={{body:{maxHeight:"65vh",overflowY:"auto"}}} footer={<Button type="primary" disabled={!confirmed || busy || previewUnsupported} loading={busy} onClick={() => act(async () => { const r=await api<{task_id:string;status:string;message:string}>(`/api/communication/drafts/${draft.id}/confirm`,json({preview_hash:preview!.preview_hash,confirmed:true,...(preview!.payload.mobile_context ? {device_id:preview!.payload.mobile_context.device_id,action:preview!.payload.mobile_context.payload.action} : {})})); setPhoneMessage(undefined); setResult(r); setPreview(undefined); await onResultChange?.(r); if(r.status === "manual") setManual(await api(`/api/communication/tasks/${r.task_id}/manual-open`,{method:"POST"})); })}>{prefill ? "交给手机预填" : calling ? "确认并准备拨打" : preview?.payload.mode === "mobile" ? mail && !gmailApp ? "确认并交给手机 Gmail" : "确认并交给手机" : preview?.payload.mode === "manual" ? "确认并准备联系" : "确认发送"}</Button>}>
       {error && <Alert type="error" showIcon message={error} style={{marginBottom:12}} />}
       {preview && <>
-        {prefill ? <Alert type="info" showIcon style={{marginBottom:12}}
+        {previewUnsupported ? unsupportedNotice : prefill ? <Alert type="info" showIcon style={{marginBottom:12}}
           message="请在手机 Gmail 中手动发送"
           description="确认后仅预填邮件。请在 Gmail 核对发件账号、收件人、主题和正文，再点「发送」。处理完毕后回网页记录结果。"
         /> : gmailApp ? <Typography.Paragraph type="secondary">
@@ -240,7 +244,7 @@ export default function MessageComposer({ draft, assignees, returnTo, sender, op
         <Typography.Paragraph strong>{calling ? "拨打号码" : "收件人"}：{preview.payload.to}</Typography.Paragraph>
         {preview.payload.subject && <Typography.Paragraph strong>主题：{preview.payload.subject}</Typography.Paragraph>}
         <Typography.Paragraph style={{whiteSpace:"pre-wrap"}}>{preview.payload.body}</Typography.Paragraph>
-        <Checkbox checked={confirmed} onChange={e => setConfirmed(e.target.checked)}>
+        <Checkbox disabled={previewUnsupported} checked={confirmed} onChange={e => setConfirmed(e.target.checked)}>
           {prefill ? "我已核对收件人和完整内容，确认交给手机预填" : calling ? "我已核对电话号码和拨打话术" : <>我已核对收件人和完整内容，确认{preview.payload.mode === "manual" ? "用于本次联系" : "发送"}</>}
         </Checkbox>
       </>}

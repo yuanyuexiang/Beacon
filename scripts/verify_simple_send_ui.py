@@ -33,6 +33,7 @@ async def main():
     original = f.draft
     mobile = False
     protocol = 4
+    gmail_supported = True
     mail_engines = {
         6: {"engine": "gmail-compose-v3", "sender_mode": "manual_confirm", "protocol": 6},
         7: {"engine": "gmail-app-v4", "sender_mode": "current_app", "protocol": 7},
@@ -67,6 +68,7 @@ async def main():
                         "online": True,
                         "capabilities": {
                             "protocol": protocol,
+                            **({} if gmail_supported else {"gmail_auto_send": False}),
                             "installed": ["gmail"],
                             "accessibility": True,
                         },
@@ -360,11 +362,36 @@ async def main():
         await expect(page.get_by_text("等待手机 Gmail 自动发送", exact=False)).to_have_count(0)
         await page.screenshot(path="data/devchecks/mobile-gmail-app-sent.png")
         assert actions == ["preview", "confirm"]
+        actions.clear()
+        await page.reload()
+        preview_button = page.get_by_role("button", name="预览手机触达", exact=True)
+        await preview_button.click()
+        await automatic.get_by_role("checkbox").check()
+        await expect(send).to_be_enabled()
+        # A device capability update during confirmation must invalidate the open preview.
+        gmail_supported = False
+        warning = "这台手机不支持 Gmail 自动发送"
+        await expect(automatic.get_by_text(warning, exact=True)).to_be_visible()
+        await expect(automatic).not_to_contain_text("手机会自动发送")
+        await expect(send).to_be_disabled()
+        assert actions == ["preview"]
+        actions.clear()
+        await page.reload()
+        await expect(page.get_by_text(warning, exact=True)).to_be_visible()
+        await expect(page.get_by_text("系统保护了 Gmail 写信页", exact=False)).to_be_visible()
+        await expect(preview_button).to_be_disabled()
+        await expect(page.get_by_text("网页确认后，手机自动发送", exact=False)).to_have_count(0)
+        await expect(page.get_by_text("待开启执行", exact=False)).to_have_count(0)
+        await page.get_by_label("邮件主题", exact=True).fill("Draft still editable")
+        await expect(page.get_by_text("草稿已保存", exact=True)).to_be_visible()
+        assert actions == ["save"]
+        await preview_button.scroll_into_view_if_needed()
+        await page.screenshot(path="data/devchecks/mobile-gmail-unsupported.png", animations="disabled")
         assert not errors and not f.errors, (errors, f.errors)
         await browser.close()
     print(
         "PASS: autosave, explicit legacy API, protocol 4 compatibility, current Gmail account, "
-        "verified sender, protocol 6 prefill, delayed handoff, protocol 7 app confirmation and receipt; mocked only"
+        "verified sender, protocol 6 prefill, delayed handoff, protocol 7 confirmation, receipt and unsupported device; mocked only"
     )
 
 

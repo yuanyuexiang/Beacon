@@ -124,7 +124,8 @@ async def main():
         await expect(address).to_have_value("http://192.168.3.103:8000")
         await expect(page.get_by_role("button", name="刷新手机", exact=True)).not_to_have_class("ant-btn-loading")
         await page.screenshot(path=str(out / f"devices-{role}-desktop.png"), full_page=True)
-        device["capabilities"]["protocol"] = 6
+        # A retained unsupported marker after a downgrade does not change protocol 6 prefill.
+        device["capabilities"].update(protocol=6, gmail_auto_send=False)
         device["reviews"].append(
             dict(
                 id="mail",
@@ -158,7 +159,7 @@ async def main():
         await expect(page.get_by_text("已保存核对结果。请回手机助手点「继续工作」。", exact=True)).to_be_visible()
         await expect(drawer).to_have_count(0)
         assert calls.count("/api/mobile/tasks/mail/resolve") == 1
-        device["capabilities"]["protocol"] = 7
+        device["capabilities"].update(protocol=7, gmail_auto_send=True)
         device["gmail"] = dict(address="legacy@example.org", revision="old")
         device["reviews"].append(
             dict(
@@ -204,6 +205,13 @@ async def main():
         await expect(page.get_by_text("继续工作", exact=False)).to_have_count(0)
         await expect(drawer).to_have_count(0)
         assert calls.count("/api/mobile/tasks/mail/resolve") == 2
+        device["capabilities"]["gmail_auto_send"] = False
+        await page.reload()
+        await expect(page.get_by_text("这台手机不支持 Gmail 自动发送", exact=True)).to_be_visible()
+        await expect(page.get_by_text("系统保护了 Gmail 写信页", exact=False)).to_be_visible()
+        await expect(page.get_by_text("Gmail · 使用 App 当前账号", exact=True)).to_have_count(0)
+        await expect(page.get_by_text("Instagram · 使用 App 当前账号", exact=True)).to_be_visible()
+        await page.screenshot(path=str(out / f"devices-{role}-gmail-unsupported.png"), full_page=True, animations="disabled")
         await page.get_by_role("button", name="解除绑定", exact=True).click()
         await expect(page.get_by_text("已解除", exact=True)).to_be_visible()
         await page.set_viewport_size(dict(width=900, height=1000))

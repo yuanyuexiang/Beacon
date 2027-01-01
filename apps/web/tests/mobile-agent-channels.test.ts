@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  CHANNELS, PHONE_PROTOCOL, SOCIAL_CHANNELS, channelLabel, channelRows, gmailHistorySender, isGmailAppSend, isLegacyGmailDraft, isSocialChannel, senderMatches, socialAccounts,
+  CHANNELS, GMAIL_UNSUPPORTED_REASON, PHONE_PROTOCOL, SOCIAL_CHANNELS, channelLabel, channelRows, gmailDeviceState, gmailHistorySender, isGmailAppSend, isLegacyGmailDraft, isSocialChannel, senderMatches, socialAccounts,
 } from '../../mobile-agent/lib/channels';
 import { gmailReview, needsAttention, recoveryStep, type ExecutionHold } from '../../mobile-agent/lib/execution-hold';
 
@@ -27,6 +27,25 @@ describe('手机助手渠道账号', () => {
       { id: 'gmail', label: 'Gmail', installed: false, caption: '使用 App 当前账号' },
     ]);
     expect(channelRows([], '', { gmail: identity.address })).toEqual([]);
+  });
+
+  it('设备明确不支持 Gmail 时提示系统保护写信页，其他渠道保持原样', () => {
+    const state = gmailDeviceState({ gmail_auto_send: false, gmail: identity });
+    const apps = ['whatsapp', 'gmail', 'instagram'];
+    const rows = channelRows(apps, '', {}, state.identity, state.autoSend);
+    const gmail = rows.find(row => row.id === 'gmail');
+    expect(gmail).toEqual({ id: 'gmail', label: 'Gmail', installed: true, caption: '这台手机不支持 Gmail 自动发送' });
+    expect(GMAIL_UNSUPPORTED_REASON).toBe('系统保护写信页，助手无法核对收件人和内容。');
+    expect(rows.filter(row => row.id !== 'gmail')).toEqual(channelRows(['whatsapp', 'instagram'], '', {}));
+    expect(channelRows([], '', {}, undefined, state.autoSend)).toEqual([{ ...gmail, installed: false }]);
+  });
+
+  it('解除配对、换机或服务器不再返回限制时清除原设备提示', () => {
+    expect(gmailDeviceState({ gmail_auto_send: false }).autoSend).toBe(false);
+    for (const state of [gmailDeviceState(), gmailDeviceState({}), gmailDeviceState({ gmail: null, gmail_auto_send: true })]) {
+      expect(state).toEqual({ identity: undefined, autoSend: true });
+      expect(channelRows(['gmail'], '', {}, state.identity, state.autoSend)[0].caption).toBe('使用 App 当前账号');
+    }
   });
 
   it('邮件不进入社媒账号识别、通知或账号备注', () => {

@@ -2,7 +2,7 @@
 import { afterCommit } from "@/lib/after-commit";
 import {
   canTakeOver, GMAIL_APP_ENGINE, GMAIL_PREFILL_ENGINE, gmailDraftOpened, gmailPrefillStatus, MOBILE_ACTIONS, MOBILE_LABELS,
-  mobileQueueMessage, pairingAddress, pairingServer, phoneAccounts, phoneStatusLabel, resultHelp,
+  gmailAutoSendUnsupported, GMAIL_UNSUPPORTED_DETAIL, mobileQueueMessage, pairingAddress, pairingServer, phoneAccounts, phoneStatusLabel, resultHelp,
 } from "@/lib/mobile-channels";
 import { Alert, Button, Card, Drawer, Empty, Image, Input, Modal, Popconfirm, QRCode, Select, Space, Table, Tag, Typography } from "antd";
 import { useCallback, useEffect, useState } from "react";
@@ -10,7 +10,7 @@ import { api, json } from "@/lib/api";
 import { useOperator } from "@/lib/auth";
 
 type Hold = { gmail_review_required?: boolean; engine?: string; reason_code?: string | null; id: string; task_id: string; status: "claimed" | "sending" | "unknown"; wait_seconds: number; channel?: string; lead_name?: string };
-type Device = { gmail?: {address:string; revision:string} | null; reviews?: Hold[]; hold?: Hold | null; id: string; label: string; account: string | null; status: string; online?: boolean; last_seen_at: string | null; capabilities?: { protocol?: number; accounts?: Record<string, string>; installed?: string[]; unlocked?: boolean | null } };
+type Device = { gmail?: {address:string; revision:string} | null; reviews?: Hold[]; hold?: Hold | null; id: string; label: string; account: string | null; status: string; online?: boolean; last_seen_at: string | null; capabilities?: { protocol?: number; gmail_auto_send?: boolean; accounts?: Record<string, string>; installed?: string[]; unlocked?: boolean | null } };
 type Job = { device_id?: string; verified_sender?: string | null; hold?: Hold | null; engine?: string; agent_history?: {step:number;action:string;detail:string;model?:string}[]; alternate_contact?: {channel:string;label:string;source:string;target?:string | null}; reason_code?: string; screenshot_url?: string | null; navigation_history?: string[]; id: string; status: string; error: string | null; finished_at: string | null; snapshot: { engine?: string; subject?: string; channel?: string; action?: string; target: string; sender: string; body: string; lead_name: string } };
 const labels: Record<string, string> = { paired: "待运行检查", ready: "已就绪", revoked: "已解除", queued: "等待手机领取", claimed: "手机正在准备", sending: "发送中", sent: "已发送", unknown: "结果待核对", failed: "执行失败", cancelled: "已取消", needs_action: "需要手机处理", unavailable: "已完成 · 不可联系", request_submitted: "请求已提交，等待接受" };
 
@@ -59,7 +59,7 @@ export default function MobileDevices() {
         </>} />;
     })}
     <Typography.Paragraph type="secondary">
-      请在手机上的 Gmail、WhatsApp 等应用中选好工作账号。网页确认后，手机助手会自动执行并回填结果。
+      请在手机上的 Gmail、WhatsApp 等应用中选好工作账号。网页确认后，手机助手会在支持的渠道自动执行并回填结果。
       {devices.some(d => d.status !== "revoked" && d.capabilities?.protocol === 6) &&
         "1.0.9 版 Gmail 任务仅预填，仍需手动发送和登记。升级至 1.0.10 后可自动发送新邮件。"}
     </Typography.Paragraph>
@@ -84,7 +84,9 @@ export default function MobileDevices() {
     <Table rowKey="id" dataSource={devices} pagination={false} style={{ marginTop: 16 }} locale={{ emptyText: <Empty description="尚未绑定手机" /> }} columns={[
       { title: "手机", dataIndex: "label" }, { title: "本方渠道账号", render: (_, d) => <Space direction="vertical">
         {phoneAccounts(d).map(({platform, label, account}) =>
-          <span key={platform} style={{ overflowWrap: "anywhere" }}>{label} · {account}</span>)}</Space> },
+          platform === "gmail" && gmailAutoSendUnsupported(d)
+            ? <Alert key={platform} type="warning" showIcon message={account} description={GMAIL_UNSUPPORTED_DETAIL} />
+            : <span key={platform} style={{ overflowWrap: "anywhere" }}>{label} · {account}</span>)}</Space> },
       { title: "状态", render: (_, d) => <Space direction="vertical"><Tag>{d.hold ? gmailPrefillStatus(d.hold.engine, d.hold.status, d.hold.reason_code) || labels[d.hold.status] : phoneStatusLabel(d)}</Tag><small>{d.last_seen_at ? `最近连接 ${new Date(d.last_seen_at).toLocaleString("zh-CN")}` : "尚未连接"}</small></Space> },
       { title: "操作", render: (_, d) => writable && <Space wrap>{d.status !== "revoked" && <Button danger loading={busy[d.id]} onClick={() => action(d.id, async () => { await api(`/api/mobile/devices/${d.id}/revoke`, json({})); await refresh(); })}>解除绑定</Button>}<Popconfirm title="从列表删除这台手机？" description="同时解除绑定，历史任务和发送记录会保留。未开始的任务取消，已开始的需核对结果。" okText="删除设备" cancelText="取消" onConfirm={() => action(`delete:${d.id}`, async () => { await api(`/api/mobile/devices/${d.id}`, {method:"DELETE"}); await refresh(); })}><Button danger loading={busy[`delete:${d.id}`]}>删除</Button></Popconfirm></Space> },
     ]} />
@@ -117,7 +119,7 @@ export function MobileTask({ taskId, onChanged, platform = "whatsapp", fromDevic
   const gmailApp = job?.snapshot.engine === GMAIL_APP_ENGINE;
   const sentByGmail = gmailApp && job.status === "sent" && job.reason_code === "gmail_sent_confirmed";
   const queuedPhone = devices.find(d => d.id === job?.device_id);
-  const previousGmail = platform === "gmail" && queuedPhone?.reviews?.some(item => item.gmail_review_required);
+  const previousGmail = platform === "gmail" && !gmailAutoSendUnsupported(queuedPhone) && queuedPhone?.reviews?.some(item => item.gmail_review_required);
   useEffect(() => {
     if (!gmailApp || !onStatus || job.status === "queued") return;
     onStatus(review ? "结果待核对，请先检查手机 Gmail，切勿重发。" : `手机 Gmail · ${labels[job.status] || job.status}`);

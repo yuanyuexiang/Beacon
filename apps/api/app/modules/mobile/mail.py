@@ -23,6 +23,7 @@ APP_ENGINE = "gmail-app-v4"
 APP_PROTOCOL = 7
 APP_SENT = "gmail_sent_confirmed"
 APP_NOT_CLICKED = "gmail_not_clicked"
+APP_UNSUPPORTED = "这台手机不支持 Gmail 自动发送。系统保护了 Gmail 写信页，助手无法核对收件人和内容。"
 DRAFT_OPENED = "gmail_draft_opened"
 DRAFT_INSTRUCTIONS = (
     "请在手机 Gmail 核对发件账号、收件人、主题和正文，需要发送时手动点击发送，再回网页核对结果。已发出请勿重发。"
@@ -56,6 +57,11 @@ def binding(db: Session, owner: str | None) -> GmailBinding | None:
 
 def current_app(d: Device) -> bool:
     return (d.capabilities or {}).get("protocol", 1) >= 5
+
+
+def auto_send_unsupported(d: Device) -> bool:
+    capabilities = d.capabilities or {}
+    return capabilities.get("protocol") == APP_PROTOCOL and capabilities.get("gmail_auto_send") is False
 
 
 def pauses_for_review(d: Device | None) -> bool:

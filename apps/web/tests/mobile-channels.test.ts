@@ -146,3 +146,27 @@ it('describes queued work according to the target device and confirmed task vers
   expect(mobileQueueMessage(oldPhone,'gmail','gmail-compose-v3')).toContain('手动发送');
   expect(mobileQueueMessage(phone,'gmail','gmail-compose-v3')).toContain('升级后不会自动发送');
 });
+
+it('disables only Gmail on an explicitly unsupported phone without silently switching a selection', () => {
+  const phone = {id:'mine',label:'Xiaomi',online:true,status:'ready',capabilities:{protocol:7,installed:['gmail','instagram'],gmail_auto_send:false}};
+  const other = {...phone,id:'other',capabilities:{...phone.capabilities,gmail_auto_send:true}};
+  const message = '这台手机不支持 Gmail 自动发送';
+  expect(phoneUnavailableReason(phone,'gmail')).toBe(message);
+  expect(phoneUnavailableReason({...phone,status:'paired',online:false},'gmail')).toBe(message);
+  expect(phoneUnavailableReason(phone,'instagram')).toBeUndefined();
+  expect(phoneAccounts(phone)).toEqual([
+    {platform:'gmail',label:'Gmail',account:message},
+    {platform:'instagram',label:'Instagram',account:'使用 App 当前账号'},
+  ]);
+  expect(mobileQueueMessage(phone,'gmail','gmail-app-v4')).toContain(message);
+  expect(mobileQueueMessage(phone,'gmail','gmail-app-v4')).not.toContain('手机将自动执行');
+  expect(supportsGmailAppSend(phone)).toBe(false);
+  expect(supportsGmailAppSend(other)).toBe(true);
+  expect(executionPhoneId([phone,other],'gmail','mine')).toBe('mine');
+  expect(executionPhoneId([phone,other],'gmail')).toBe('other');
+  expect(executionPhoneId([phone],'gmail')).toBe('mine');
+  const downgraded = {...phone,capabilities:{...phone.capabilities,protocol:6}};
+  expect(phoneUnavailableReason(downgraded,'gmail')).toBeUndefined();
+  expect(phoneAccounts(downgraded)[0].account).toBe('在手机核对并发送');
+  expect(mobileQueueMessage(downgraded,'gmail','gmail-compose-v3')).toContain('请在 Gmail 核对并手动发送');
+});

@@ -418,7 +418,11 @@ def heartbeat(body: Heartbeat, d: Device = Depends(device_auth), db: Session = D
     if body.label and body.label.strip():
         d.label = body.label.strip()
     d.account, d.last_seen_at = body.account, service.now()
-    d.capabilities = {**body.model_dump(exclude={"account", "label"}), "accounts": accounts}
+    # 此项由服务器按真机实测结果维护。心跳不能声明或清除它。
+    capabilities = {**body.model_dump(exclude={"account", "label"}), "accounts": accounts}
+    if "gmail_auto_send" in (d.capabilities or {}):
+        capabilities["gmail_auto_send"] = d.capabilities["gmail_auto_send"]
+    d.capabilities = capabilities
     d.status = "ready" if body.ready and body.accessibility else "paired"
     db.commit()
     return device_state(d, db)
@@ -436,6 +440,7 @@ def device_state(d: Device = Depends(device_auth), db: Session = Depends(get_db)
         "accounts": (d.capabilities or {}).get("accounts", {"whatsapp": d.account} if d.account else {}),
         "label": d.label,
         "gmail": mail.public_binding(db, mail.binding(db, d.owner), d),
+        **({"gmail_auto_send": False} if mail.auto_send_unsupported(d) else {}),
         "pending_count": count or 0,
     }
 
@@ -502,6 +507,8 @@ def destination_payload(
 ) -> dict:
     check_device_access(db, lead_id, d, assigned_to, confirmed_by)
     if channel == "email":
+        if mail.auto_send_unsupported(d):
+            raise HTTPException(409, mail.APP_UNSUPPORTED)
         if (
             d.status != "ready"
             or d.capabilities.get("connection_paused")
@@ -702,12 +709,16 @@ def claim(d: Device = Depends(device_auth), db: Session = Depends(get_db)):
         .limit(1)
     )
     j = db.scalar(queued)
-    # 一台设备同时只交接一封写信页。跳过排队邮件，不让它挡住其他渠道。
-    if j and j.snapshot.get("channel") == "gmail" and mail.awaiting_review(db, d):
+    # 跳过无法执行或等待本人核对的邮件，避免停掉手机上其他渠道。
+    if j and j.snapshot.get("channel") == "gmail" and (mail.auto_send_unsupported(d) or mail.awaiting_review(db, d)):
+        waiting = mail.DRAFT_WAITING
+        if mail.auto_send_unsupported(d):
+            j.status, j.error = "cancelled", mail.APP_UNSUPPORTED
+            waiting = mail.APP_UNSUPPORTED
         j = db.scalar(queued.where(Execution.snapshot["channel"].astext.is_distinct_from("gmail")))
         if not j:
             db.commit()
-            return {"job": None, "waiting": mail.DRAFT_WAITING}
+            return {"job": None, "waiting": waiting}
     if not j:
         db.commit()
         return {"job": None}

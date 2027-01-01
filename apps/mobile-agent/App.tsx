@@ -6,7 +6,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { router, useLocalSearchParams } from 'expo-router';
 import { gmailReview, needsAttention, recoveryStep, type ExecutionHold, type LocalResult } from './lib/execution-hold';
 import {
-  ACTIONS, CHANNELS, PHONE_PROTOCOL, channelLabel, channelRows, gmailHistorySender, isGmailAppSend, isLegacyGmailDraft, isSocialChannel, senderMatches, socialAccounts,
+  ACTIONS, CHANNELS, GMAIL_UNSUPPORTED, GMAIL_UNSUPPORTED_REASON, PHONE_PROTOCOL, channelLabel, channelRows, gmailDeviceState, gmailHistorySender, isGmailAppSend, isLegacyGmailDraft, isSocialChannel, senderMatches, socialAccounts,
   type GmailIdentity, type SenderSnapshot,
 } from './lib/channels';
 import PermissionGuide, { accessibilityLabel } from './PermissionGuide';
@@ -18,6 +18,7 @@ import Executor, { PhoneStatus } from './modules/beacon-executor';
 type Job = { id: string; attempt: number; lease: string; snapshot: SenderSnapshot & { target: string; body: string; lead_name: string; subject?: string } };
 type JournalEntry = LocalResult & { navigation_history?: string[]; detail?: string; updated_at?: number; snapshot: Job['snapshot']; verified_sender?: string };
 const gmailInstruction = '网页确认后，手机会使用 Gmail 当前登录账号自动发送邮件。切换账号请在 Gmail 中操作。';
+const gmailUnsupportedHint = `${GMAIL_UNSUPPORTED}。${GMAIL_UNSUPPORTED_REASON}`;
 const gmailReviewHint = '请核对 Gmail 的已发送、发件箱和草稿，再到网页「我的手机」记录结果。请勿重复发送。';
 const RED = '#cf010e';
 async function request(url: string, options: RequestInit) {
@@ -64,7 +65,7 @@ export default function App() {
   const [code, setCode] = useState('');
   const [label, setLabel] = useState(() => Executor.status().deviceName || 'Android 手机');
   const [savedLabel, setSavedLabel] = useState(() => Executor.status().deviceName || 'Android 手机');
-  const [gmail, setGmail] = useState<GmailIdentity>();
+  const [{ identity: gmail, autoSend: gmailAutoSend }, setGmailState] = useState(() => gmailDeviceState());
   const [account, setAccount] = useState('');
   const [accounts, setAccounts] = useState<Record<string, string>>({});
   const [replyJob, setReplyJob] = useState<string>();
@@ -108,8 +109,10 @@ export default function App() {
       setPaired(true); setServer(c.server);
       if (Executor.connectionPaused()) setInitialized(true);
       else void request(c.server + '/api/mobile/device/state', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + c.token }, body: '{}' }).then(profile => {
+        const current = Executor.credentials();
+        if (disposed || current.server !== c.server || current.token !== c.token) return;
         if (profile.label && profile.label !== '我的手机') { setLabel(profile.label); setSavedLabel(profile.label); }
-        setGmail(profile.gmail ?? undefined);
+        setGmailState(gmailDeviceState(profile));
         if (profile.accounts) setAccounts(socialAccounts(profile.accounts));
         if (profile.account) { setAccount(current => current || profile.account); }
         setHold(profile.hold); setReviews(profile.reviews); setPending(profile.pending_count || 0);
@@ -131,7 +134,7 @@ export default function App() {
     const profile = await call('/state', {});
     const current = Executor.credentials();
     if (Executor.connectionPaused() || current.token !== token || current.server !== address) return;
-    setGmail(profile.gmail ?? undefined);
+    setGmailState(gmailDeviceState(profile));
     setPending(profile.pending_count || 0);
     setHold(profile.hold); setReviews(profile.reviews);
     return profile;
@@ -152,15 +155,17 @@ export default function App() {
   async function action(key: string, fn: () => Promise<void>) { if (busy) return; Keyboard.dismiss(); setBusy(key); setNotice(''); try { await fn(); inspect(); } catch (e) { const message = e instanceof Error ? e.message : String(e); setNotice(message.replace(/^[\s\S]*Caused by:\s*(?:java\.lang\.[A-Za-z]+Exception:\s*)?/, '')); if (key === 'pair') Alert.alert('未能配对', message); } finally { setBusy(''); } }
   const heartbeat = useCallback(async (active: boolean, phoneLabel = savedLabel) => {
     const device = Executor.status();
+    const before = Executor.credentials();
     const response = await call('/heartbeat', {
       label: phoneLabel.trim() || device.deviceName, account,
       accounts: socialAccounts({ ...accounts, whatsapp: account }),
       installed: device.installed, ready: active, accessibility: device.accessibility, unlocked: device.unlocked,
       app_version: expo.version, protocol: PHONE_PROTOCOL,
     });
-    if (Executor.connectionPaused()) return response;
+    const current = Executor.credentials();
+    if (Executor.connectionPaused() || before.token !== current.token || before.server !== current.server) return response;
     setConnected(true); setConnectionError(''); setConnectedAt(new Date().toLocaleTimeString());
-    setGmail(response.gmail ?? undefined);
+    setGmailState(gmailDeviceState(response));
     setPending(response.pending_count || 0);
     if (active && response.status !== 'ready') setReady(false);
     return response;
@@ -181,7 +186,7 @@ export default function App() {
     if (!label.trim()) throw new Error('请填写手机名称');
     const data = await request(base + '/api/mobile/device/pair', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ code: pairingCode.trim(), label: label.trim() }) });
     if (paired) { try { await call('/unbind', {}); } catch { /* Old server may be unreachable; the phone stops using its credentials. */ } }
-    Executor.configure(base, data.token); setGmail(undefined); setAccount(''); setAccounts({}); setJob(undefined); Executor.startConnection(); setConnectionPaused(false); setSwitching(false); setSavedLabel(label.trim()); setServer(base); setCode(''); setPaired(true); setInitialized(true); setConnected(false); setReady(false); setPending(0); setHold(undefined); setReviews(undefined); setConnectedAt(undefined); setTab('任务'); setNotice(`已绑定到 ${data.owner || '当前网页账号'}，请核对本方账号并连接检查。`);
+    Executor.configure(base, data.token); setGmailState(gmailDeviceState()); setAccount(''); setAccounts({}); setJob(undefined); Executor.startConnection(); setConnectionPaused(false); setSwitching(false); setSavedLabel(label.trim()); setServer(base); setCode(''); setPaired(true); setInitialized(true); setConnected(false); setReady(false); setPending(0); setHold(undefined); setReviews(undefined); setConnectedAt(undefined); setTab('任务'); setNotice(`已绑定到 ${data.owner || '当前网页账号'}，请核对本方账号并连接检查。`);
   }
   async function updateAddress() {
     if (Executor.status().running || job) throw new Error('请先处理当前任务');
@@ -189,7 +194,7 @@ export default function App() {
     const profile = await request(base + '/api/mobile/device/state', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + current.token }, body: '{}' });
     if (!['paired', 'ready'].includes(profile.status)) throw new Error('新地址未确认此设备，请重新配对');
     Executor.updateAddress(base, current.server); setServer(base); setConnectionPaused(false); setReady(false); setConnectionError('');
-    setGmail(profile.gmail ?? undefined);
+    setGmailState(gmailDeviceState(profile));
     setHold(profile.hold); setReviews(profile.reviews); setPending(profile.pending_count || 0); setNotice('平台地址已更新，配对及账号记录已保留；执行已暂停。');
   }
   async function reconnect() {
@@ -206,7 +211,7 @@ export default function App() {
   async function unbind() {
     if (Executor.status().running || job || (status?.journal && !JSON.parse(status.journal).reported)) throw new Error('请先处理当前任务及未回填记录');
     await call('/unbind', {});
-    Executor.clearConnection(); setGmail(undefined); setAccount(''); setAccounts({}); setPaired(false); setReady(false); setConnected(false); setConnectionPaused(true); setPending(0); setHold(undefined); setReviews(undefined); setConnectedAt(undefined); setConnectionError('');
+    Executor.clearConnection(); setGmailState(gmailDeviceState()); setAccount(''); setAccounts({}); setPaired(false); setReady(false); setConnected(false); setConnectionPaused(true); setPending(0); setHold(undefined); setReviews(undefined); setConnectedAt(undefined); setConnectionError('');
     setNotice('已解除绑定，可以扫描另一平台的配对码。');
   }
   function clearGmailIdentity(identity: GmailIdentity) {
@@ -216,8 +221,8 @@ export default function App() {
         { text: '取消', style: 'cancel' },
         { text: '清除', style: 'destructive', onPress: () => void action('clear-gmail', async () => {
           await call('/gmail', { address: null, expected_revision: identity.revision });
-          setGmail(undefined);
-          setNotice('旧记录已清除。手机仍使用 Gmail 当前登录账号。');
+          setGmailState(previous => ({ ...previous, identity: undefined }));
+          setNotice(gmailAutoSend ? '旧记录已清除。手机仍使用 Gmail 当前登录账号。' : '旧记录已清除。');
           await checkQueue().catch(() => { /* Status refresh will retry when the app returns to the foreground. */ });
         }) },
       ]);
@@ -379,7 +384,9 @@ export default function App() {
             <Text>发送至：{job.snapshot.target}</Text>
             {job.snapshot.subject && <Text>主题：{job.snapshot.subject}</Text>}
             <Text style={styles.message}>{job.snapshot.body}</Text>
-            {job.snapshot.channel === 'gmail' && !isGmailAppSend(job.snapshot)
+            {job.snapshot.channel === 'gmail' && !gmailAutoSend
+              ? <Text style={styles.notice}>{gmailUnsupportedHint}</Text>
+              : job.snapshot.channel === 'gmail' && !isGmailAppSend(job.snapshot)
               ? <Text style={styles.notice}>旧版邮件任务无法继续，请回网页重新预览并确认。</Text>
               : button('确认执行这条消息', 'execute', () => {
                 if (!ready || !senderMatches(job.snapshot, account, accounts)) throw new Error('请先核对本方账号并开启执行');
@@ -408,13 +415,16 @@ export default function App() {
           <Pressable accessibilityRole="button" onPress={() => setPanel('accounts')}><Text style={styles.link}>管理全部</Text></Pressable>
         </View>
         <View style={styles.card}>
-          {channelRows(status?.installed ?? [], account, accounts, gmail).map(c =>
+          {channelRows(status?.installed ?? [], account, accounts, gmail, gmailAutoSend).map(c =>
             <Pressable accessibilityRole="button" key={c.id} style={styles.accountRow}
               onPress={() => { setSelectedChannel(c.id); setPanel('accounts'); }}>
               {platformBadge(c.id)}
               <View style={{flex:1}}>
                 <Text style={styles.accountLabel}>{c.label}</Text>
-                <Text style={styles.caption} numberOfLines={1}>{c.caption}</Text>
+                {c.id === 'gmail' && !gmailAutoSend ? <>
+                  <Text style={[styles.caption, {color: RED}]}>{c.caption}</Text>
+                  <Text style={styles.caption}>{GMAIL_UNSUPPORTED_REASON}</Text>
+                </> : <Text style={styles.caption} numberOfLines={1}>{c.caption}</Text>}
               </View>
               <Text style={styles.caption}>{c.installed ? '已安装' : '未安装'}</Text>
             </Pressable>)}
@@ -456,7 +466,7 @@ export default function App() {
         <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>{CHANNELS.map(c => <Pressable key={c.id} onPress={() => setSelectedChannel(c.id)} style={{ padding: 9, borderRadius: 8, backgroundColor: selectedChannel === c.id ? '#fff0f0' : '#f5f5f5' }}><Text style={{ color: selectedChannel === c.id ? RED : '#333' }}>{c.label}</Text></Pressable>)}</View>
         <Text>{status?.installed?.includes(selectedChannel) ? '✓ 已安装' : '○ 未检测到应用'} · {channelLabel(selectedChannel)}</Text>
         {selectedChannel === 'gmail' && <>
-          <Text style={styles.small}>{hasGmail
+          <Text style={styles.small}>{!gmailAutoSend ? gmailUnsupportedHint : hasGmail
             ? gmailInstruction
             : '请先安装 Gmail 并登录本人的工作账号。'}</Text>
           {gmail && <>
@@ -500,7 +510,7 @@ export default function App() {
           </View>
         </>}
         {panel === 'notifications' && (paired ? <ReplyNotifications /> : <View style={styles.card}><Text style={styles.small}>请先绑定手机，再设置回复通知。</Text>{button('绑定手机', 'go-pair', () => setPanel('connection'), true)}</View>)}
-        {panel === 'about' && <View style={styles.card}><Image source={require('./assets/brand/logo.png')} style={{width:80,height:52,alignSelf:'center'}} resizeMode="contain" accessibilityLabel="小当家" /><Text style={styles.heading}>Beacon 手机助手</Text><Text style={styles.small}>版本 {expo.version} · 手机执行终端</Text><Text style={styles.small}>请在对应 App 中登录本人的工作账号。网页确认后，手机通过 Gmail 或社媒 App 自动发送并回填执行结果。</Text>
+        {panel === 'about' && <View style={styles.card}><Image source={require('./assets/brand/logo.png')} style={{width:80,height:52,alignSelf:'center'}} resizeMode="contain" accessibilityLabel="小当家" /><Text style={styles.heading}>Beacon 手机助手</Text><Text style={styles.small}>版本 {expo.version} · 手机执行终端</Text><Text style={styles.small}>请在对应 App 中登录本人的工作账号。{gmailAutoSend ? '网页确认后，手机通过 Gmail 或社媒 App 自动发送并回填执行结果。' : gmailUnsupportedHint}</Text>
           <Text style={styles.small}>邮件回复请在 Gmail 查看。如果邮件结果待核对，{gmailReviewHint}</Text>
           <Text style={styles.copyright}>© {new Date().getFullYear()} 南京小当家文化咨询有限公司</Text></View>}
       </>}

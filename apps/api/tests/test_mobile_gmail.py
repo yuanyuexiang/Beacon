@@ -9,7 +9,7 @@ from sqlalchemy import select
 from app.modules.gmail.models import EmailDelivery
 from app.modules.leads.models import Lead
 from app.modules.mobile.mail import address
-from app.modules.mobile.models import Execution, GmailBinding
+from app.modules.mobile.models import Device, Execution, GmailBinding
 from app.modules.sales.models import ManualTask
 from tests.test_assignment import assign, person
 from tests.test_sendflow import setup
@@ -636,11 +636,30 @@ def follow_up_mail(client, job, heartbeat):
     return queue_compose(client, path, job["device_id"], heartbeat), edit
 
 
+def claim_social_behind_gmail(client, h, job, edit):
+    from tests.test_communication import prepare
+    from tests.test_sales import _elig
+
+    lead = job["snapshot"]["lead_id"]
+    number = _elig(client, lead, channel="whatsapp", contact_ref="+447700900567").json()
+    social = prepare(
+        client, lead, channel="whatsapp", eligibility_id=number["id"], execution_mode="mobile", purpose="message"
+    )["draft"]
+    path = f"/api/communication/drafts/{social['id']}"
+    assert client.put(path + "/message", json=edit).status_code == 200
+    choice = {"device_id": job["device_id"], "action": "direct_message"}
+    preview = client.post(path + "/preview", json=choice).json()
+    assert not preview["issues"], preview
+    queued = client.post(path + "/confirm", json={**choice, "preview_hash": preview["preview_hash"], "confirmed": True})
+    assert queued.status_code == 200, queued.text
+    claimed = client.post(DEVICE + "/claim", headers=h).json()["job"]
+    assert claimed["id"] == queued.json()["job_id"] and claimed["snapshot"]["channel"] == "whatsapp"
+    return claimed
+
+
 @pytest.mark.parametrize("report", ["gmail_draft_opened", "send_unconfirmed", None])
 def test_compose_started_defers_only_gmail_on_same_device(client, db, monkeypatch, report):
     from app.modules.mobile.mail import duplicate
-    from tests.test_communication import prepare
-    from tests.test_sales import _elig
 
     h, url, attempt, job = compose_job(client, db, monkeypatch)
     assert client.post(url + "/start", headers=h, json=attempt).status_code == 200
@@ -665,20 +684,7 @@ def test_compose_started_defers_only_gmail_on_same_device(client, db, monkeypatc
     assert "上一封 Gmail" in next_mail["message"]
     waiting = client.post(DEVICE + "/claim", headers=h).json()
     assert waiting["job"] is None and "上一封 Gmail" in waiting["waiting"]
-    lead = job["snapshot"]["lead_id"]
-    number = _elig(client, lead, channel="whatsapp", contact_ref="+447700900567").json()
-    social = prepare(
-        client, lead, channel="whatsapp", eligibility_id=number["id"], execution_mode="mobile", purpose="message"
-    )["draft"]
-    path = f"/api/communication/drafts/{social['id']}"
-    assert client.put(path + "/message", json=edit).status_code == 200
-    choice = {"device_id": job["device_id"], "action": "direct_message"}
-    preview = client.post(path + "/preview", json=choice).json()
-    assert not preview["issues"], preview
-    queued = client.post(path + "/confirm", json={**choice, "preview_hash": preview["preview_hash"], "confirmed": True})
-    assert queued.status_code == 200, queued.text
-    claimed = client.post(DEVICE + "/claim", headers=h).json()["job"]
-    assert claimed["id"] == queued.json()["job_id"] and claimed["snapshot"]["channel"] == "whatsapp"
+    claimed = claim_social_behind_gmail(client, h, job, edit)
     social_attempt = {"attempt": claimed["attempt"], "lease": claimed["lease"]}
     social_job = DEVICE + "/jobs/" + claimed["id"]
     for receipt in (APP_SENT, NOT_CLICKED):
@@ -853,3 +859,80 @@ def test_upgrade_keeps_manual_review_and_duplicate_guard_without_blocking_new_ma
     assert client.post(start, headers=h, json={"attempt": new["attempt"], "lease": new["lease"]}).status_code == 200
     assert client.get(task_url).json()["status"] == "unknown"
     assert not calls
+
+
+UNSUPPORTED = "这台手机不支持 Gmail 自动发送。系统保护了 Gmail 写信页，助手无法核对收件人和内容。"
+
+
+def mark_gmail_unsupported(db, device):
+    d = db.get(Device, device)
+    d.capabilities = {**d.capabilities, "gmail_auto_send": False}
+    db.commit()
+
+
+def test_unsupported_flag_is_server_owned_and_only_blocks_gmail_on_one_phone(client, db, monkeypatch):
+    path, h, choice, calls = ready(client, db, monkeypatch)
+    state = client.post(DEVICE + "/heartbeat", headers=h, json=APP).json()
+    assert "gmail_auto_send" not in state and "gmail_auto_send" not in client.post(DEVICE + "/state", headers=h).json()
+    prior = client.post(path + "/preview", json=choice).json()
+    assert not prior["issues"]
+    mark_gmail_unsupported(db, choice["device_id"])
+    for forged in (True, False, None):
+        response = client.post(DEVICE + "/heartbeat", headers=h, json={**APP, "gmail_auto_send": forged})
+        assert response.status_code == 422
+    for beat in [APP, {**APP, "ready": False, "accessibility": False}]:
+        state = client.post(DEVICE + "/heartbeat", headers=h, json=beat).json()
+        assert state["gmail_auto_send"] is False
+        assert client.post(DEVICE + "/state", headers=h).json()["gmail_auto_send"] is False
+        [web] = client.get("/api/mobile/devices").json()
+        assert web["capabilities"]["gmail_auto_send"] is False
+        assert client.post(path + "/preview", json=choice).json()["issues"] == [UNSUPPORTED]
+    args = {**choice, "confirmed": True, "preview_hash": prior["preview_hash"]}
+    stale = client.post(path + "/confirm", json=args)
+    assert stale.status_code == 409 and stale.json()["detail"] == UNSUPPORTED
+    assert not db.scalar(select(ManualTask.id)) and not db.scalar(select(Execution.id))
+    other, second = phone(client)
+    assert "gmail_auto_send" not in client.post(DEVICE + "/heartbeat", headers=other, json=APP).json()
+    assert not client.post(path + "/preview", json={**choice, "device_id": second}).json()["issues"]
+    assert "gmail_auto_send" not in client.post(DEVICE + "/heartbeat", headers=h, json=COMPOSE).json()
+    assert not client.post(path + "/preview", json=choice).json()["issues"]
+    assert client.post(DEVICE + "/heartbeat", headers=h, json=APP).json()["gmail_auto_send"] is False
+    assert not calls
+
+
+@pytest.mark.parametrize("social", [False, True])
+def test_unsupported_phone_cancels_queued_gmail_without_stopping_other_channels(client, db, monkeypatch, social):
+    path, h, choice, calls = ready(client, db, monkeypatch)
+    assert client.post(DEVICE + "/heartbeat", headers=h, json=APP).status_code == 200
+    result = queue_compose(client, path, choice["device_id"], APP)
+    mark_gmail_unsupported(db, choice["device_id"])
+    url = "/api/mobile/tasks/" + result["task_id"]
+    if social:
+        job = client.get(url).json()
+        body = "Could you share a link to the menu?\n\n" + "\n\n".join(job["snapshot"]["body"].split("\n\n")[-2:])
+        whatsapp = claim_social_behind_gmail(
+            client, h, job, {"content_id": None, "subject": "Question", "body_text": body}
+        )
+        attempt = {"attempt": whatsapp["attempt"], "lease": whatsapp["lease"]}
+        assert client.post(DEVICE + "/jobs/" + whatsapp["id"] + "/start", headers=h, json=attempt).status_code == 200
+    else:
+        assert client.post(DEVICE + "/claim", headers=h).json() == {"job": None, "waiting": UNSUPPORTED}
+    cancelled = client.get(url).json()
+    assert cancelled["status"] == "cancelled" and cancelled["error"] == UNSUPPORTED
+    assert not calls
+
+
+@pytest.mark.parametrize("started", [False, True])
+def test_unsupported_rechecks_start_but_accepts_prior_receipts(client, db, monkeypatch, started):
+    h, url, attempt, job = compose_job(client, db, monkeypatch, heartbeat=APP)
+    if started:
+        assert client.post(url + "/start", headers=h, json=attempt).status_code == 200
+    mark_gmail_unsupported(db, job["device_id"])
+    if started:
+        result = client.post(url + "/result", headers=h, json={**attempt, **APP_SENT})
+        assert result.json()["status"] == "sent"
+    else:
+        blocked = client.post(url + "/start", headers=h, json=attempt)
+        assert blocked.status_code == 409 and blocked.json()["detail"] == UNSUPPORTED
+        assert not db.scalar(select(Execution.started_at))
+        assert client.post(url + "/result", headers=h, json={**attempt, **APP_SENT}).status_code == 409

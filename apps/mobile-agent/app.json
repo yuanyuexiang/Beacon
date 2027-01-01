@@ -16,7 +16,7 @@
       },
       "predictiveBackGestureEnabled": false,
       "package": "com.beacon.mobile",
-      "versionCode": 11,
+      "versionCode": 12,
       "allowBackup": false
     },
     "web": {
