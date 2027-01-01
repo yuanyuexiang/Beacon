@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { Alert, AppState, BackHandler, Keyboard, Image, Pressable, ScrollView, StatusBar, StyleSheet, Text, TextInput, View } from 'react-native';
 import { expo } from './app.json';
+import { useKeepAwake } from 'expo-keep-awake';
 import Ionicons from '@expo/vector-icons/Ionicons';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useLocalSearchParams, useNavigation } from 'expo-router';
@@ -41,6 +42,12 @@ async function request(url: string, options: RequestInit) {
   } finally { clearTimeout(timer); }
 }
 type PageParams = { tab?: string; panel?: string; from?: string };
+// Android applies this flag only while the assistant window is visible.
+function WorkingScreen() {
+  useKeepAwake(undefined, { suppressDeactivateWarnings: true });
+  return null;
+}
+
 export default function App() {
   // Keep navigation scoped to this screen when Android recreates the activity.
   const navigation = useNavigation<{ setParams(params: PageParams): void }>();
@@ -258,7 +265,7 @@ export default function App() {
     ? j.reported && completedLocally(j)
     : needsAttention(j, reviews)));
   const stateLabel = recovery === 'report' ? '等待回填' : recovery ? '已暂停，查看任务页' : workState;
-  const workHint = executionReady ? '等待网页已确认的任务，收到后自动执行'
+  const workHint = executionReady ? '前台保持亮屏，自动执行网页已确认的任务'
     : '开始后持续接收网页已确认的任务';
   const recordLabel = (j: JournalEntry) => executionLabel(j, reviews);
   const recordDetail = (j: JournalEntry) => {
@@ -275,6 +282,7 @@ export default function App() {
     : <View style={[styles.platformIcon, { backgroundColor: platform === 'whatsapp' ? '#edf6ef' : platform === 'instagram' ? '#fbf0f3' : '#eef3fa' }]}><Text style={[styles.platformLetter, { color: platform === 'whatsapp' ? '#3d8651' : platform === 'instagram' ? '#b35b7a' : '#3568a8' }]}>{({whatsapp:'W',facebook:'f',instagram:'◎',linkedin:'in',tiktok:'♪',youtube:'▶',x:'X'} as Record<string,string>)[platform] || '•'}</Text></View>;
   const panelTitles: Record<string,string> = { connection: '连接与配对', accounts: '渠道账号', permissions: '运行权限', notifications: '客户回复通知', about: '关于手机助手' };
   return <SafeAreaView style={styles.root} edges={['top', 'bottom']}><StatusBar barStyle="dark-content" />
+    {executionReady && <WorkingScreen />}
     <View style={styles.topBar}>
       <View style={styles.brandRow}>{tab === '任务' && <Image source={require('./assets/brand/logo.png')} style={styles.logo} resizeMode="contain" accessibilityLabel="小当家" />}<Text style={styles.title}>{tab === '任务' ? '手机助手' : tab === '记录' ? '执行记录' : '设备与连接'}</Text></View>
       <Pressable accessibilityRole="button" accessibilityLabel={`平台${platformLabel}，查看连接详情`} hitSlop={8} onPress={() => setTab('设备', 'connection')} style={styles.statusChip}><View style={[styles.statusDot, { backgroundColor: connected ? '#429460' : '#b48a43' }]} /><Text style={[styles.statusText, { color: connected ? '#38724d' : '#8c6c32' }]}>{platformLabel}</Text></Pressable>

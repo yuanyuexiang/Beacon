@@ -12,7 +12,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 - 网页专项 `pnpm --filter beacon-web test tests/sales-workspace.test.ts tests/directory-join.test.ts tests/list-workflow.test.ts`。
 - 浏览器在本机 3000 端口运行网页后执行 `uv run --project apps/api --extra maps-worker python scripts/verify_sales_workspace_ui.py`。同样运行 `scripts/verify_directory_ui.py`、`scripts/verify_list_workflows_ui.py`、`scripts/verify_lead_list_ui.py` 和 `scripts/verify_assignment_ui.py`。全部使用模拟接口，不写真实名单，不发送消息。
 
-手机助手 1.0.13（构建号 16，协议 8）使用 Thunderbird 当前账号，与 WhatsApp 等渠道共用设备、任务队列、网页确认和回填。业务渠道仍为 `email`。发送前核对原文与收发件身份。成功点击发送且写信窗口正常关闭、无异常时回填 `submitted`（已提交发送），不自动打开邮箱复核，不计入已确认发送。旧手机邮件按原协议核对，升级不重放，结果不明不重试。迁移头仍为 `d187a0010001`。先更新后端和网页，再升级手机。实际发送须单独授权。见[手机 Thunderbird](plan/mobile-thunderbird.md)与[旧版 Gmail](plan/mobile-gmail.md)。
+手机助手 1.0.14（构建号 17，协议 8）使用 Thunderbird 当前账号，与 WhatsApp 等渠道共用设备、任务队列、网页确认和回填。业务渠道仍为 `email`。发送前核对原文与收发件身份。成功点击发送且写信窗口正常关闭、无异常时回填 `submitted`（已提交发送），不自动打开邮箱复核，不计入已确认发送。旧手机邮件按原协议核对，升级不重放，结果不明不重试。迁移头仍为 `d187a0010001`。先更新后端和网页，再升级手机。实际发送须单独授权。见[手机 Thunderbird](plan/mobile-thunderbird.md)与[旧版 Gmail](plan/mobile-gmail.md)。
 
 - 后端专项 `cd apps/api && uv run pytest tests/test_mobile_thunderbird.py tests/test_mobile_gmail.py tests/test_migrations.py tests/test_sendflow.py tests/test_mobile.py tests/test_gmail.py tests/test_conversations.py -q`，网页及手机渠道规则用 `pnpm --filter beacon-web test`。
 - 全模拟浏览器用 `uv run --project apps/api --extra maps-worker python scripts/verify_simple_send_ui.py`、`scripts/verify_mobile_ui.py`、`scripts/verify_customer_conversations_ui.py`（同样通过 uv 运行）。

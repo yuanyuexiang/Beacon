@@ -2,7 +2,7 @@
   "expo": {
     "name": "Beacon 手机助手",
     "slug": "mobile-agent",
-    "version": "1.0.13",
+    "version": "1.0.14",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "light",
@@ -16,7 +16,7 @@
       },
       "predictiveBackGestureEnabled": false,
       "package": "com.beacon.mobile",
-      "versionCode": 16,
+      "versionCode": 17,
       "allowBackup": false
     },
     "web": {

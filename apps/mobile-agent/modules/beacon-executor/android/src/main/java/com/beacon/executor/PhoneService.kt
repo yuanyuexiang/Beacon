@@ -32,6 +32,7 @@ class PhoneService : AccessibilityService() {
   @Volatile var autoEnabled = false
   @Volatile var autoError = ""
   private var autoGeneration = 0L
+  private val taskScreen = TaskScreen.forTask(this)
   private val main = Handler(Looper.getMainLooper())
   override fun onServiceConnected() {
     super.onServiceConnected(); instance = this
@@ -138,6 +139,7 @@ class PhoneService : AccessibilityService() {
   }
   @Synchronized fun pauseAutomatic() {
     autoEnabled = false; autoGeneration++; stopRequested = true
+    taskScreen.stop()
   }
   @Synchronized fun startAutomatic() {
     check(!autoEnabled) { "自动执行已开启" }
@@ -503,6 +505,9 @@ class PhoneService : AccessibilityService() {
     thread(name = "beacon-phone-execution") {
       var clickAttempted = false
       try {
+        synchronized(this) {
+          taskScreen.start(autoEnabled && !stopRequested, ConnectionService.unlocked(this))
+        }
         val snapshot = j.getJSONObject("snapshot"); val body = snapshot.getString("body")
         platform = snapshot.optString("channel", "whatsapp")
         if (platform == "gmail" || (snapshot.optString("action") == "send_email" && platform != ThunderbirdDraft.CHANNEL)) {
@@ -587,7 +592,10 @@ class PhoneService : AccessibilityService() {
       } finally {
         try { if (!PhoneMail.isMail(platform)) captureImmediateReplies(j) } catch (_: Exception) { /* Reply queue retries independently of sending. */ }
         try { if (!PhoneMail.isMail(platform) || j.optString("outcome") in setOf("sent", "submitted")) returnToBeacon(j) } catch (_: Exception) { /* Saved result remains authoritative. */ }
-        running = false
+        synchronized(this) {
+          taskScreen.stop()
+          running = false
+        }
       }
     }
   }
