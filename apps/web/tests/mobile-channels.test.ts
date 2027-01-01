@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { activeMobileMailExecution, canChooseMailPhone, confirmedMailApp, executionPhoneId, mailPreviewBlock, phoneMailApp, mobileMailStatus, mobileQueueMessage, supportsGmailAppSend, supportsGmailPrefill, phoneAccounts, phoneStatusLabel, mobilePlatform, MOBILE_ACTIONS, defaultExecutionMode, phoneUnavailableReason } from '../src/lib/mobile-channels';
+import { activeMobileMailExecution, canChooseMailPhone, confirmedMailApp, executionPhoneId, mailPreviewBlock, phoneMailApp, mobileMailStatus, mobileQueueMessage, thunderbirdConfirmation, supportsGmailAppSend, supportsGmailPrefill, phoneAccounts, phoneStatusLabel, mobilePlatform, MOBILE_ACTIONS, defaultExecutionMode, phoneUnavailableReason } from '../src/lib/mobile-channels';
 it('explains connected but paused phones without requiring a recorded Facebook name', () => {
   const phone = {id:'phone',label:'Xiaomi',online:true,status:'paired',capabilities:{protocol:2,installed:['facebook'],accessibility:true}};
   expect(phoneUnavailableReason(phone,'facebook')).toContain('待开启执行');
@@ -214,4 +214,19 @@ it('separates Thunderbird receipts from Gmail handoffs and preserves the origina
   expect(mobileMailStatus(thunderbirdMail.engine,'unknown','gmail_draft_opened')).toBe('发送结果待核对');
   expect(activeMobileMailExecution(thunderbirdMail.engine,'unknown')).toBe(true);
   expect(activeMobileMailExecution(thunderbirdMail.engine,'sent')).toBe(false);
+});
+
+it('distinguishes Thunderbird success prompts, sent-folder matches and manual outcomes', () => {
+  const {engine} = thunderbirdMail;
+  const folder = 'thunderbird_sent_folder_confirmed';
+  expect(thunderbirdConfirmation(engine, 'sent', 'thunderbird_sent_confirmed')?.source).toBe('应用提示');
+  expect(thunderbirdConfirmation(engine, 'sent', folder, false)?.source).toBe('自动核对「已发送」');
+  expect(thunderbirdConfirmation(engine, 'sent', folder, false)?.detail).toContain('收件人、主题、正文和发送时间');
+  expect(thunderbirdConfirmation(engine, 'sent', 'send_unconfirmed', true)?.source).toBe('人工核对');
+  expect(thunderbirdConfirmation(engine, 'sent', folder, true)?.source).toBe('人工核对');
+  expect(thunderbirdConfirmation(engine, 'sent')).toBeUndefined();
+  expect(thunderbirdConfirmation(engine, 'sent', 'send_unconfirmed')).toBeUndefined();
+  expect(thunderbirdConfirmation(engine, 'unknown', folder)).toBeUndefined();
+  expect(thunderbirdConfirmation(engine, 'failed', folder, true)).toBeUndefined();
+  expect(thunderbirdConfirmation('gmail-app-v4', 'sent', folder)).toBeUndefined();
 });

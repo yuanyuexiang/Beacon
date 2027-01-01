@@ -2,7 +2,7 @@
 import { afterCommit } from "@/lib/after-commit";
 import {
   canTakeOver, confirmedMailApp, type ExecutionPhone, isMobileMail, THUNDERBIRD_ENGINE, GMAIL_APP_ENGINE, GMAIL_PREFILL_ENGINE, gmailDraftOpened, mobileMailStatus, MOBILE_ACTIONS, MOBILE_LABELS,
-  gmailAutoSendUnsupported, GMAIL_UNSUPPORTED_DETAIL, mobileQueueMessage, pairingAddress, pairingServer, phoneAccounts, phoneStatusLabel, resultHelp,
+  gmailAutoSendUnsupported, GMAIL_UNSUPPORTED_DETAIL, mobileQueueMessage, pairingAddress, pairingServer, phoneAccounts, phoneStatusLabel, resultHelp, thunderbirdConfirmation,
 } from "@/lib/mobile-channels";
 import { Alert, Button, Card, Drawer, Empty, Image, Input, Modal, Popconfirm, QRCode, Select, Space, Table, Tag, Typography } from "antd";
 import { useCallback, useEffect, useState } from "react";
@@ -11,7 +11,7 @@ import { useOperator } from "@/lib/auth";
 
 type Hold = { gmail_review_required?: boolean; engine?: string; reason_code?: string | null; id: string; task_id: string; status: "claimed" | "sending" | "unknown"; wait_seconds: number; channel?: string; lead_name?: string };
 type Device = ExecutionPhone & { reviews?: Hold[]; hold?: Hold | null; account: string | null; last_seen_at: string | null };
-type Job = { device_id?: string; verified_sender?: string | null; hold?: Hold | null; engine?: string; agent_history?: {step:number;action:string;detail:string;model?:string}[]; alternate_contact?: {channel:string;label:string;source:string;target?:string | null}; reason_code?: string; screenshot_url?: string | null; navigation_history?: string[]; id: string; status: string; error: string | null; finished_at: string | null; snapshot: { engine?: string; subject?: string; channel?: string; action?: string; target: string; sender: string; body: string; lead_name: string } };
+type Job = { manually_resolved?: boolean; device_id?: string; verified_sender?: string | null; hold?: Hold | null; engine?: string; agent_history?: {step:number;action:string;detail:string;model?:string}[]; alternate_contact?: {channel:string;label:string;source:string;target?:string | null}; reason_code?: string; screenshot_url?: string | null; navigation_history?: string[]; id: string; status: string; error: string | null; finished_at: string | null; snapshot: { engine?: string; subject?: string; channel?: string; action?: string; target: string; sender: string; body: string; lead_name: string } };
 const labels: Record<string, string> = { paired: "待运行检查", ready: "已就绪", revoked: "已解除", queued: "等待手机领取", claimed: "手机正在准备", sending: "发送中", sent: "已发送", unknown: "结果待核对", failed: "执行失败", cancelled: "已取消", needs_action: "需要手机处理", unavailable: "已完成 · 不可联系", request_submitted: "请求已提交，等待接受" };
 
 export default function MobileDevices() {
@@ -123,8 +123,10 @@ export function MobileTask({ taskId, onChanged, platform = "whatsapp", fromDevic
   const mail = isMobileMail(platform) || isMobileMail(job?.snapshot.channel) || thunderbird || gmailApp || prefill;
   const executionApp = mail && job ? confirmedMailApp(job.snapshot.engine) : platform;
   const appLabel = MOBILE_LABELS[executionApp] || executionApp;
-  const sentByApp = job?.status === "sent" && ((gmailApp && job.reason_code === "gmail_sent_confirmed") ||
-    (thunderbird && job.reason_code === "thunderbird_sent_confirmed"));
+  const sentByGmail = gmailApp && job.status === "sent" && job.reason_code === "gmail_sent_confirmed";
+  const confirmation = job && !review
+    ? thunderbirdConfirmation(job.snapshot.engine, job.status, job.reason_code, job.manually_resolved)
+    : undefined;
   const queuedPhone = devices.find(d => d.id === job?.device_id);
   const previousGmail = executionApp === "gmail" && !gmailAutoSendUnsupported(queuedPhone) && queuedPhone?.reviews?.some(item => item.gmail_review_required);
   useEffect(() => {
@@ -162,8 +164,12 @@ export function MobileTask({ taskId, onChanged, platform = "whatsapp", fromDevic
             ? <><strong>请先在手机处理这封邮件。</strong>核对 Gmail 写信页的发件账号、收件人、主题和正文，再手动点「发送」。如已操作，请直接核对结果，切勿重发。</>
             : "这封旧版邮件仅预填，未自动发送。请核对当时的实际发送结果，核实前请勿重发。"}
         </Typography.Paragraph>}
-        {sentByApp && <p>手机已确认 {appLabel} 发送成功。</p>}
-        {job.error && !opened && !sentByApp && <p>{job.error}</p>}
+        {sentByGmail && <p>手机已确认 {appLabel} 发送成功。</p>}
+        {confirmation && <>
+          <p>{confirmation.detail}</p>
+          <Typography.Paragraph type="secondary">收件人是否收到或已读仍需另行确认。</Typography.Paragraph>
+        </>}
+        {job.error && !opened && !sentByGmail && (!confirmation || job.manually_resolved) && <p>{job.error}</p>}
         {!mail && <>{job.engine === "ai-agent-v1" && <Tag color="blue">AI 执行</Tag>}{!!job.agent_history?.length && <details><summary>AI 执行过程 · {job.agent_history.length} 步</summary><ol>{job.agent_history.map(step => <li key={step.step}>{step.detail} <Typography.Text type="secondary">{step.model}</Typography.Text></li>)}</ol></details>}{job.alternate_contact && <Alert style={{marginTop:12}} type="info" showIcon message={`发现其他联系入口：${MOBILE_LABELS[job.alternate_contact.channel] || job.alternate_contact.channel}`} description={<span>本次未跨渠道发送。{writable && <Button size="small" onClick={() => { setAlternateValue(job.alternate_contact?.target || ""); setTransfer(true); }}>转用此渠道</Button>} <a href={job.alternate_contact.source} target="_blank" rel="noreferrer">打开来源页面</a>，可在客户资料中补充该联系方式后准备消息。</span>} />}{!!job.navigation_history?.length && <details><summary>查看执行步骤</summary><ol>{job.navigation_history.map((step, index) => <li key={index}>{step}</li>)}</ol></details>}</>}
         {job.finished_at && <p>更新时间：{new Date(job.finished_at).toLocaleString("zh-CN")}</p>}
         <p>动作：{prefill ? "预填邮件，手机手动发送" : MOBILE_ACTIONS[job.snapshot.channel || executionApp]?.find(a => a.value === job.snapshot.action)?.label || "发送消息"}</p>

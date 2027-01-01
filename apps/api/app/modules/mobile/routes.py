@@ -95,6 +95,7 @@ class ResultIn(AttemptIn):
             "gmail_sent_confirmed",
             "gmail_not_clicked",
             "thunderbird_sent_confirmed",
+            "thunderbird_sent_folder_confirmed",
             "thunderbird_not_clicked",
             "execution_error",
             "sent",
@@ -274,6 +275,7 @@ def public_job(db: Session, j: Execution) -> dict:
         "engine": (j.result or {}).get("engine"),
         "alternate_contact": (j.result or {}).get("alternate_contact"),
         "reason_code": (j.result or {}).get("reason_code"),
+        "manually_resolved": j.manually_resolved,
         "screenshot_url": f"/api/mobile/tasks/{j.task_id}/screenshot"
         if not mail.is_mail(j.snapshot) and (j.result or {}).get("screenshot")
         else None,

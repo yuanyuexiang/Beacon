@@ -35,6 +35,9 @@ def checked_result(j: Execution, body: "ResultIn") -> "ResultIn":
             raise HTTPException(422, f"此邮件没有授权 {app.label} 自动发送")
         if not j.started_at:
             raise HTTPException(409, "未完成发送前检查，不能记录手机邮件发送结果")
+        if code == app.folder_sent and body.status == "sent":
+            # 只收本次尝试的回执，已发送文件夹内容和账号信息均留在手机。
+            return body.model_copy(update={"detail": f"已在 {app.label}「已发送」中核对本次邮件"})
         if code == app.sent and body.status == "sent":
             return body.model_copy(update={"detail": f"{app.label} 已确认发送"})
         if code == app.not_clicked and body.status == "needs_action":

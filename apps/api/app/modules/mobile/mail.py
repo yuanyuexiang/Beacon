@@ -45,6 +45,7 @@ class MailApp:
     sender: str
     sent: str
     not_clicked: str
+    folder_sent: str | None = None
 
 
 GMAIL = MailApp(7, "gmail", "gmail-app-v4", "手机 Gmail", CURRENT_SENDER, "gmail_sent_confirmed", "gmail_not_clicked")
@@ -56,10 +57,11 @@ THUNDERBIRD = MailApp(
     "Thunderbird 当前账号",
     "thunderbird_sent_confirmed",
     "thunderbird_not_clicked",
+    folder_sent="thunderbird_sent_folder_confirmed",
 )
 AUTO_APPS = {app.protocol: app for app in (GMAIL, THUNDERBIRD)}
 BY_ENGINE = {app.engine: app for app in AUTO_APPS.values()}
-BY_RECEIPT = {code: app for app in AUTO_APPS.values() for code in (app.sent, app.not_clicked)}
+BY_RECEIPT = {code: app for app in AUTO_APPS.values() for code in (app.sent, app.not_clicked, app.folder_sent) if code}
 MAIL_CHANNELS = (GMAIL.channel, THUNDERBIRD.channel)
 
 

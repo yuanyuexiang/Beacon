@@ -458,8 +458,41 @@ async def main():
         await page.screenshot(path="data/devchecks/mobile-thunderbird-review.png", animations="disabled")
         current_job.update(status="sent", reason_code="thunderbird_sent_confirmed")
         await expect(execution.get_by_text("已发送", exact=True)).to_be_visible()
-        await expect(execution).to_contain_text("手机已确认 Thunderbird 发送成功")
-        await expect(execution).not_to_contain_text("待核对")
+        await expect(execution).to_contain_text("Thunderbird 的发送成功提示")
+        await expect(execution).not_to_contain_text(re.compile("待核对|文件夹|人工核对"))
+
+        # Reopen with independent sent-folder and manual fixtures, without a new confirmation.
+        await page.keyboard.press("Escape")
+        await expect(execution).not_to_be_visible()
+        current_job.update(
+            status="sent",
+            reason_code="thunderbird_sent_folder_confirmed",
+            manually_resolved=False,
+            error="已在 Thunderbird「已发送」中核对本次邮件",
+        )
+        await page.get_by_role("button", name="手机执行／查看结果", exact=True).click()
+        await expect(execution).to_contain_text("Thunderbird 当前账号的「已发送」文件夹")
+        await expect(execution).to_contain_text("收件人、主题、正文和发送时间")
+        await expect(execution).to_contain_text("收件人是否收到或已读仍需另行确认")
+        await expect(execution).not_to_contain_text(re.compile("发送成功提示|待核对|人工核对|截图|已送达"))
+        await expect(execution).not_to_contain_text(current_job["error"])
+        await expect(execution.get_by_role("button", name="确认已发出")).to_have_count(0)
+        await expect(execution).to_be_in_viewport(ratio=0.99)
+        await page.screenshot(path="data/devchecks/mobile-thunderbird-sent-folder.png", animations="disabled")
+
+        await page.keyboard.press("Escape")
+        await expect(execution).not_to_be_visible()
+        current_job.update(reason_code="send_unconfirmed", manually_resolved=True, error="已在原账号核实这封邮件")
+        await page.get_by_role("button", name="手机执行／查看结果", exact=True).click()
+        await expect(execution).to_contain_text("已按人工核对结果登记为已发送")
+        await expect(execution).to_contain_text(current_job["error"])
+        await expect(execution).not_to_contain_text(re.compile("发送成功提示|待核对|文件夹|已送达"))
+        for route in ("privacy", "terms"):
+            await page.goto(f"{base}/{route}")
+            main = page.get_by_role("main").last
+            await expect(main).to_contain_text("1.0.12")
+            await expect(main).to_contain_text("「已发送」文件夹")
+            await expect(main).to_contain_text("不上传邮箱中的其他内容")
         assert actions == ["preview", "preview", "confirm"]
         assert not errors and not f.errors, (errors, f.errors)
         await browser.close()

@@ -173,6 +173,7 @@ def project(db: Session, lead_id: uuid.UUID, operator: str, *, include_deleted: 
                 "mobile_sender": mobile_sender,
                 "mobile_engine": phone.snapshot.get("engine") if phone else None,
                 "mobile_reason_code": (phone.result or {}).get("reason_code") if phone else None,
+                "mobile_manually_resolved": phone.manually_resolved if phone else False,
                 "error": (latest or {}).get("error") or task.status_reason,
                 "deliveries": records,
             }

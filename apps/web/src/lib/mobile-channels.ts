@@ -66,6 +66,18 @@ export function activeMobileMailExecution(engine: string | undefined | null, sta
   return usesMailAppAccount(engine) && ['queued', 'claimed', 'sending', 'unknown'].includes(status);
 }
 
+// 人工核对后原始原因码仍在。仅展示当前有效结论，不能用手机版本或错误文字推断发送依据。
+export function thunderbirdConfirmation(engine: string | undefined | null, status: string, reason?: string | null, manuallyResolved?: boolean) {
+  if (engine !== THUNDERBIRD_ENGINE || status !== 'sent') return;
+  if (manuallyResolved) return { source: '人工核对', detail: '已按人工核对结果登记为已发送。' };
+  if (reason === 'thunderbird_sent_folder_confirmed') {
+    return { source: '自动核对「已发送」', detail: '手机助手已在 Thunderbird 当前账号的「已发送」文件夹中核对本次邮件的收件人、主题、正文和发送时间。' };
+  }
+  if (reason === 'thunderbird_sent_confirmed') {
+    return { source: '应用提示', detail: '手机助手已收到 Thunderbird 的发送成功提示。' };
+  }
+}
+
 export function mobileMailStatus(engine: string | undefined | null, status: string, reason?: string | null) {
   if (engine === THUNDERBIRD_ENGINE) {
     if (status === 'unknown') return '发送结果待核对';

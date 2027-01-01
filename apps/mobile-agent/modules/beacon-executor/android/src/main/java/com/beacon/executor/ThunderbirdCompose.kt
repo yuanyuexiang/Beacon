@@ -26,7 +26,8 @@ internal class ThunderbirdCompose(private val root: Node) {
     private fun Node.fields(id: String) = findAccessibilityNodeInfosByViewId("$PACKAGE:id/$id")
       .filter { it.packageName?.toString() == PACKAGE && it.windowId == windowId }
     fun composing(node: Node) = node.packageName?.toString() == PACKAGE &&
-      node.fields("subject").size == 1 && node.fields("message_content").size == 1
+      node.fields("subject").size == 1 && node.fields("message_content").singleOrNull()?.isEditable == true &&
+      node.fields("message_view").isEmpty()
 
     private val diagnosticFields = listOf("identity", "to", "cc", "bcc", "recipient_expander", "subject",
       "message_content", "upper_signature", "lower_signature", "upper_signature_html_preview",

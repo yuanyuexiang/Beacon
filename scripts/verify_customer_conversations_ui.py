@@ -526,21 +526,24 @@ async def main():
                     "error": "手机 Gmail 已确认发送" if status == "sent" else "请核对结果",
                 }
             )
-        for status, reason, detail in [
-            ("sent", "thunderbird_sent_confirmed", "手机 Thunderbird 已确认发送"),
-            ("needs_action", "thunderbird_not_clicked", "请核对发件身份"),
-            ("unknown", "send_unconfirmed", "请在原应用核对结果"),
+        for result, status, reason, detail in [
+            ("sent", "sent", "thunderbird_sent_confirmed", "手机 Thunderbird 已确认发送"),
+            ("folder", "sent", "thunderbird_sent_folder_confirmed", "已在 Thunderbird「已发送」中核对本次邮件"),
+            ("manual", "sent", "send_unconfirmed", "已在原账号核实这封邮件"),
+            ("needs_action", "needs_action", "thunderbird_not_clicked", "请核对发件身份"),
+            ("unknown", "unknown", "send_unconfirmed", "请在原应用核对结果"),
         ]:
-            task_id = f"thunderbird-{status}"
+            task_id = f"thunderbird-{result}"
             tasks.append({**tasks[-1], "id": task_id, "status": "sent_manual" if status == "sent" else "pending"})
             messages["email1"].append({
                 **messages["email1"][-1],
                 "id": task_id,
                 "task_id": task_id,
-                "body": f"Thunderbird App {status}",
+                "body": f"Thunderbird App {result}",
                 "status": status,
                 "mobile_engine": "thunderbird-app-v1",
                 "mobile_reason_code": reason,
+                "mobile_manually_resolved": result == "manual",
                 "error": detail,
             })
         await page.goto(
@@ -563,16 +566,21 @@ async def main():
         await expect(unknown).not_to_contain_text("已交给 Gmail")
         await expect(unknown).not_to_contain_text("已发送")
         await expect(unknown.get_by_role("button", name="手机执行／查看结果")).to_be_visible()
-        for status, label in [("sent", "已发送"), ("needs_action", "未点击发送"), ("unknown", "发送结果待核对")]:
-            row = page.locator(".conversation-message").filter(has_text=f"Thunderbird App {status}")
+        evidence = {"sent": "应用提示", "folder": "自动核对「已发送」", "manual": "人工核对"}
+        expected = {**dict.fromkeys(evidence, "已发送"), "needs_action": "未点击发送", "unknown": "发送结果待核对"}
+        for result, label in expected.items():
+            row = page.locator(".conversation-message").filter(has_text=f"Thunderbird App {result}")
             await expect(row).to_contain_text(label)
             await expect(row).to_contain_text("手机 Thunderbird")
-            await expect(row).not_to_contain_text(re.compile("Gmail|截图|预填"))
-            if status != "sent":
+            await expect(row).not_to_contain_text(re.compile("Gmail|截图|预填|已送达"))
+            if result not in evidence:
                 await expect(row).not_to_contain_text("已发送")
             else:
+                await expect(row).to_contain_text(evidence[result])
                 await expect(row.locator(".ant-typography-warning")).to_have_count(0)
-            if status == "unknown":
+            if result == "manual":
+                await expect(row).to_contain_text("已在原账号核实这封邮件")
+            if result == "unknown":
                 await expect(row.get_by_role("button", name="手机执行／查看结果")).to_be_visible()
             else:
                 await expect(row).to_contain_text("Thunderbird 执行详情")

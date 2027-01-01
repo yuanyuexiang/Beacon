@@ -261,7 +261,7 @@ class PhoneService : AccessibilityService() {
     throw NeedsPhoneAction(last)
   }
 
-  private fun observeMailResult(receipt: ThunderbirdReceipt, window: Int): Boolean {
+  private fun observeMailResult(receipt: ThunderbirdReceipt, window: Int): String? {
     val deadline = SystemClock.uptimeMillis() + ThunderbirdReceipt.WAIT_MS
     try {
       while (true) {
@@ -270,13 +270,47 @@ class PhoneService : AccessibilityService() {
           val now = SystemClock.uptimeMillis()
           val root = rootInActiveWindow
           val undo = root != null && ThunderbirdCompose.observeStatus(root, receipt, now)
-          if (now < deadline) null else receipt.confirmed(now,
-            root != null && root.packageName?.toString() in setOf(ThunderbirdCompose.PACKAGE, packageName) &&
-              !ThunderbirdCompose.composing(root) && windows.none { it.id == window } && ConnectionService.unlocked(this), undo)
+          if (now < deadline) return@ui null
+          val closed = root != null && root.packageName?.toString() in setOf(ThunderbirdCompose.PACKAGE, packageName) &&
+            !ThunderbirdCompose.composing(root) && windows.none { it.id == window } && ConnectionService.unlocked(this)
+          check(receipt.mayInspect(now, closed, undo))
+          receipt.confirmed(now, closed, undo)
         }
-        if (result != null) return result
+        if (result != null) return if (result) ThunderbirdDraft.SENT else null
       }
     } finally { main.post { if (mailReceipt === receipt) mailReceipt = null } }
+  }
+
+  private fun inspectSentFolder(match: ThunderbirdSentMatch) {
+    val review = ThunderbirdSentFolder(match)
+    val deadline = SystemClock.elapsedRealtime() + 18_000L
+    val launched = ui {
+      check(!stopRequested && ConnectionService.unlocked(this))
+      val active = rootInActiveWindow?.packageName?.toString()
+      check(active == packageName || active == ThunderbirdCompose.PACKAGE)
+      if (active == packageName) {
+        val launch = checkNotNull(packageManager.getLaunchIntentForPackage(ThunderbirdCompose.PACKAGE))
+        check(launch.component?.packageName == ThunderbirdCompose.PACKAGE)
+        startActivity(launch)
+      }
+      active == packageName
+    }
+    var entered = !launched
+    while (SystemClock.elapsedRealtime() < deadline) {
+      Thread.sleep(360)
+      val verified = ui {
+        check(!stopRequested && ConnectionService.unlocked(this) && SystemClock.elapsedRealtime() < deadline)
+        val root = rootInActiveWindow ?: return@ui false
+        if (!entered && root.packageName?.toString() == packageName) return@ui false
+        entered = true
+        review.advance(root, System.currentTimeMillis()) {
+          !stopRequested && ConnectionService.unlocked(this) &&
+            rootInActiveWindow?.windowId == root.windowId && performGlobalAction(GLOBAL_ACTION_BACK)
+        }
+      }
+      if (verified) return
+    }
+    throw SendUncertain("未在 Thunderbird 已发送中核实本次邮件")
   }
 
   // Read-only adb diagnostic for the *actual service* (UiAutomation may expose more).
@@ -297,7 +331,8 @@ class PhoneService : AccessibilityService() {
         writer.println("no Thunderbird window")
         return
       }
-      writer.println(ThunderbirdCompose.controls(root))
+      writer.println(if (ThunderbirdCompose.composing(root)) ThunderbirdCompose.controls(root)
+        else ThunderbirdSentFolder.diagnostics(root))
     } finally {
       info.flags = flags
       serviceInfo = info
@@ -359,9 +394,13 @@ class PhoneService : AccessibilityService() {
       } catch (e: Exception) { mailReceipt = null; throw e }
       checkNotNull(mailReceipt)
     }
-    if (!observeMailResult(receipt, window)) throw SendUncertain("未收到 Thunderbird 明确发送结果，请核对已发送和发件箱，切勿重发")
-    j.put("reason_code", ThunderbirdDraft.SENT)
-    settle(j, "sent", "Thunderbird 已显示发送成功")
+    val code = observeMailResult(receipt, window) ?: run {
+      // Keep click_attempted durable throughout. A crash here must never re-open compose.
+      inspectSentFolder(ThunderbirdSentMatch(draft, identity, receipt.clickedAt))
+      ThunderbirdSentMatch.CODE
+    }
+    j.put("reason_code", code)
+    settle(j, "sent", if (code == ThunderbirdSentMatch.CODE) "已在 Thunderbird「已发送」中核对本次邮件" else "Thunderbird 已显示发送成功")
   }
 
   fun inspectAccount(channel: String): String {

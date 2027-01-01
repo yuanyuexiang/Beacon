@@ -47,6 +47,11 @@ class Execution(UUIDPk, Timestamped, Base):
     result: Mapped[dict | None] = mapped_column(JSONB)
     error: Mapped[str | None] = mapped_column(Text)
 
+    @property
+    def manually_resolved(self) -> bool:
+        # 迟到回执若与人工结论冲突，记录会重回 unknown，待再次核对。
+        return self.status in {"sent", "failed"} and bool((self.result or {}).get("resolution"))
+
 
 class ReplyNotification(UUIDPk, Timestamped, Base):
     __tablename__ = "mobile_reply_notification"

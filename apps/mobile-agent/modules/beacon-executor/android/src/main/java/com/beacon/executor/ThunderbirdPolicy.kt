@@ -63,19 +63,23 @@ internal object PhoneMail {
 
 /** Finishing the activity only queues the message. Only an explicit, fresh
  * success status for the current attempt can confirm the send. */
-internal class ThunderbirdReceipt(private val started: Long) {
+internal class ThunderbirdReceipt(private val started: Long, val clickedAt: Long = System.currentTimeMillis()) {
   private var positive = false
   private var contradicted = false
+  private var queued = false
   fun observe(time: Long, message: String) {
     if (time < started || time - started > WAIT_MS) return
     when (message.trim().trimEnd('.', '。').lowercase()) {
       "message sent", "email sent", "邮件已发送", "邮件已发出" -> positive = true
-      "queued", "queued for sending", "已加入发送队列", "queued in outbox", "undoing", "undone", "sending cancelled", "message not sent",
+      "queued", "queued for sending", "已加入发送队列", "queued in outbox", "已加入队列", "已加入发件箱", "已排队" -> queued = true
+      "undoing", "undone", "sending cancelled", "message not sent",
       "couldn't send", "failed to send", "未发送", "发送失败", "已撤消", "已撤销", "已取消发送",
-      "正在撤消", "正在撤销", "已加入队列", "已加入发件箱", "已排队" -> contradicted = true
+      "正在撤消", "正在撤销" -> contradicted = true
     }
   }
+  fun mayInspect(now: Long, composerClosed: Boolean, undoVisible: Boolean) =
+    now - started >= WAIT_MS && !contradicted && composerClosed && !undoVisible
   fun confirmed(now: Long, composerClosed: Boolean, undoVisible: Boolean) =
-    now - started >= WAIT_MS && positive && !contradicted && composerClosed && !undoVisible
+    mayInspect(now, composerClosed, undoVisible) && positive && !queued
   companion object { const val WAIT_MS = 8000L }
 }
