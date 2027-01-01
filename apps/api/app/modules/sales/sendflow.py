@@ -243,7 +243,7 @@ def confirm(
     if d.purpose != "message" and any(
         t.channel.value == d.channel
         and workbench.same_recipient(db, t, d.eligibility_id)
-        and (t.status in service.OPEN_STATUSES or (d.purpose == "initial" and t.status in workbench.SENT))
+        and workbench.blocks_new_task(db, t, d.purpose)
         for t in workbench.tasks_for(db, d.lead_id)
     ):
         raise HTTPException(409, "该收件人已有沟通任务，请查看记录，避免重复联系")

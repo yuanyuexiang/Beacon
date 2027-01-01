@@ -68,7 +68,11 @@ export function activeMobileMailExecution(engine: string | undefined | null, sta
 
 // 人工核对后原始原因码仍在。仅展示当前有效结论，不能用手机版本或错误文字推断发送依据。
 export function thunderbirdConfirmation(engine: string | undefined | null, status: string, reason?: string | null, manuallyResolved?: boolean) {
-  if (engine !== THUNDERBIRD_ENGINE || status !== 'sent') return;
+  if (engine !== THUNDERBIRD_ENGINE) return;
+  if (status === 'submitted' && reason === 'thunderbird_submitted' && !manuallyResolved) {
+    return { source: '写信窗口已关闭', detail: '手机助手已在 Thunderbird 中点击发送，写信窗口随后关闭，未检测到错误。' };
+  }
+  if (status !== 'sent') return;
   if (manuallyResolved) return { source: '人工核对', detail: '已按人工核对结果登记为已发送。' };
   if (reason === 'thunderbird_sent_folder_confirmed') {
     return { source: '自动核对「已发送」', detail: '手机助手已在 Thunderbird 当前账号的「已发送」文件夹中核对本次邮件的收件人、主题、正文和发送时间。' };
@@ -80,6 +84,9 @@ export function thunderbirdConfirmation(engine: string | undefined | null, statu
 
 export function mobileMailStatus(engine: string | undefined | null, status: string, reason?: string | null) {
   if (engine === THUNDERBIRD_ENGINE) {
+    if (status === 'submitted') return '已提交发送';
+    if (status === 'failed' && reason === 'thunderbird_send_failed') return '发送失败';
+    if (status === 'unknown' && reason === 'thunderbird_compose_open') return '写信窗口未关闭 · 需要检查';
     if (status === 'unknown') return '发送结果待核对';
     if (status === 'needs_action' && reason === 'thunderbird_not_clicked') return '未点击发送';
   }

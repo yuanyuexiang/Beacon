@@ -35,9 +35,15 @@ from tests.test_sendflow import setup
 from tests.test_users import session
 
 THUNDERBIRD = {**APP, "protocol": 8, "app_version": "1.0.11", "installed": ["thunderbird", "whatsapp"]}
+LIGHTWEIGHT = {**THUNDERBIRD, "app_version": "1.0.13"}
 NO_APP = {**THUNDERBIRD, "installed": ["gmail", "whatsapp"]}
 SENT = {"status": "sent", "reason_code": "thunderbird_sent_confirmed"}
 FOLDER_SENT = {"status": "sent", "reason_code": "thunderbird_sent_folder_confirmed"}
+SUBMITTED = {"status": "submitted", "reason_code": "thunderbird_submitted"}
+FAILED = {"status": "failed", "reason_code": "thunderbird_send_failed"}
+COMPOSE_OPEN = {"status": "unknown", "reason_code": "thunderbird_compose_open"}
+INTERRUPTED = {"status": "unknown", "reason_code": "thunderbird_interrupted"}
+RESULTS = (SUBMITTED, FAILED, COMPOSE_OPEN, INTERRUPTED)
 NO_CLICK = {"status": "needs_action", "reason_code": "thunderbird_not_clicked"}
 UNKNOWN = {"status": "unknown", "reason_code": "send_unconfirmed"}
 
@@ -75,6 +81,90 @@ def draft_and_phone(client, db, monkeypatch):
     h, device = phone(client)
     heartbeat(client, h)
     return f"/api/communication/drafts/{draft['id']}", h, {"device_id": device, "action": "send_email"}, calls
+
+
+@pytest.mark.parametrize("outcome", RESULTS)
+def test_thunderbird_submission_receipt_is_scoped_terminal_and_idempotent(client, db, monkeypatch, outcome):
+    path, h, choice, calls = draft_and_phone(client, db, monkeypatch)
+    heartbeat(client, h, LIGHTWEIGHT)
+    job = confirm(client, path, choice)
+    url, attempt = claim(client, h, job)
+    task_url = "/api/mobile/tasks/" + job["task_id"]
+    lead = job["snapshot"]["lead_id"]
+
+    def report(receipt):
+        return client.post(url + "/result", headers=h, json={**attempt, **receipt, "detail": "private"})
+
+    assert report(outcome).status_code == 409
+    assert client.post(url + "/start", headers=h, json=attempt).status_code == 200
+    for invalid in (
+        {"status": "submitted"},
+        {**outcome, "status": "sent"},
+        {**outcome, "status": "submitted" if outcome != SUBMITTED else "unknown"},
+        {**outcome, "screenshot": "abc"},
+    ):
+        assert report(invalid).status_code == 422
+    assert report({**outcome, "attempt": 2}).status_code == 409
+    for _ in range(2):
+        result = report(outcome)
+        assert result.status_code == 200 and "private" not in result.text
+        assert result.json()["status"] == outcome["status"]
+        assert result.json()["reason_code"] == outcome["reason_code"]
+    assert report(SENT).status_code == 409
+    assert not client.post(DEVICE + "/claim", headers=h).json()["job"]
+    assert client.post(url + "/start", headers=h, json=attempt).status_code == 409
+    assert not calls
+    db.expire_all()
+    task = db.scalar(select(ManualTask))
+    assert not task.sent_at and not task.sent_recorded_at and not task.sent_by
+    conversation = client.get("/api/communication/conversations/" + lead).json()
+    [message] = [m for c in conversation["items"] for m in c["messages"] if m["id"] == "task:" + job["task_id"]]
+    assert message["status"] == outcome["status"] and message["mobile_reason_code"] == outcome["reason_code"]
+    assert message["deliveries"][0]["status"] == outcome["status"]
+    state = client.post(DEVICE + "/state", headers=h).json()
+    today = client.get("/api/communication/today").json()
+    progress = client.get("/api/communication/leads/" + lead).json()["progress"]
+    resolve = {"sent": False, "reason": "本人已核对未发出"}
+    if outcome["status"] == "unknown":
+        [review] = state["reviews"]
+        assert review["reason_code"] == outcome["reason_code"] and review["wait_seconds"] == 0
+        assert result.json()["hold"]["wait_seconds"] == 0 and today["unknown"] == 1
+        assert duplicate(db, job["snapshot"]["target"], job["snapshot"]["body"])
+        assert client.post(task_url + "/resolve", json=resolve).json()["status"] == "failed"
+        assert report(outcome).json()["manually_resolved"] is True
+        return
+    assert not state["reviews"] and not state["hold"] and not result.json()["hold"]
+    assert client.post(task_url + "/resolve", json=resolve).status_code == 409
+    if outcome == FAILED:
+        assert today["failed"] == 1 and today["waiting"] == 0 and progress["status"] == "send_failed"
+        return
+    assert task.status.value == "completed" and "已提交发送" in task.status_reason
+    assert progress["status"] == "waiting_reply" and progress["task_id"] == job["task_id"]
+    assert today["waiting"] == 1 and today["pending"] == 0 and today["unknown"] == 0
+    [row] = client.get("/api/communication/overview?focus=waiting").json()["items"]
+    assert datetime.fromisoformat(row["last_at"]) == datetime.fromisoformat(message["at"])
+    assert datetime.fromisoformat(progress["last_contact_at"]) == datetime.fromisoformat(message["at"])
+    blocked = client.post(f"/api/tasks/{task.id}/cancel", json={"reason": "不可重复触达"})
+    assert blocked.status_code == 409 and "邮件已提交发送" in blocked.text
+    assert prepare(client, lead)["existing_task"]["id"] == job["task_id"]
+    assert prepare(client, lead, purpose="followup")["draft"]
+
+
+@pytest.mark.parametrize("outcome", [SUBMITTED, FAILED])
+def test_team_last_communication_counts_submissions_but_not_failures(client, db, monkeypatch, outcome):
+    path, h, choice, _ = draft_and_phone(client, db, monkeypatch)
+    job = confirm(client, path, choice)
+    url, attempt = claim(client, h, job)
+    assert client.post(url + "/start", headers=h, json=attempt).status_code == 200
+    assert client.post(url + "/result", headers=h, json={**attempt, **outcome}).status_code == 200
+    person(db, "alice", "member")
+    db.get(Lead, job["snapshot"]["lead_id"]).assigned_to = "alice"
+    db.commit()
+    [member] = client.get("/api/assignment/members").json()
+    if outcome == SUBMITTED:
+        assert datetime.fromisoformat(member["last_communication_at"]) == db.get(Execution, job["id"]).finished_at
+    else:
+        assert member["last_communication_at"] is None
 
 
 @pytest.mark.parametrize("legacy", [False, True])
@@ -183,6 +273,8 @@ def test_thunderbird_removed_skips_only_mail_and_rejects_mail_receipts_on_whatsa
     assert client.post(url + "/start", headers=h, json=attempt).status_code == 200
     assert client.post(url + "/result", headers=h, json={**attempt, **SENT}).status_code == 422
     assert client.post(url + "/result", headers=h, json={**attempt, **FOLDER_SENT}).status_code == 422
+    for outcome in (*RESULTS, {"status": "submitted"}):
+        assert client.post(url + "/result", headers=h, json={**attempt, **outcome}).status_code == 422
     assert client.post(url + "/result", headers=h, json={**attempt, "status": "sent"}).status_code == 200
     assert not calls
 
@@ -285,7 +377,7 @@ def test_protocol_change_invalidates_preview_and_unstarted_authorization(client,
     assert not client.post(DEVICE + "/claim", headers=h).json()["job"]
 
 
-@pytest.mark.parametrize("legacy", [HEARTBEAT, CURRENT, COMPOSE])
+@pytest.mark.parametrize("legacy", [HEARTBEAT, CURRENT, COMPOSE, APP])
 def test_gmail_legacy_receipt_cannot_use_thunderbird_folder_after_upgrade(client, db, monkeypatch, legacy):
     path, h, choice, _ = ready(client, db, monkeypatch)
     heartbeat(client, h, legacy)
@@ -296,6 +388,8 @@ def test_gmail_legacy_receipt_cannot_use_thunderbird_folder_after_upgrade(client
     assert client.post(url + "/start", headers=h, json=attempt).status_code == 200
     heartbeat(client, h)
     assert client.post(url + "/result", headers=h, json={**attempt, **FOLDER_SENT}).status_code == 422
+    for outcome in RESULTS:
+        assert client.post(url + "/result", headers=h, json={**attempt, **outcome}).status_code == 422
     assert not db.scalar(select(ManualTask.sent_at))
 
 
@@ -348,8 +442,10 @@ def test_interrupted_before_start_keeps_mail_identity_without_exposing_content(c
     assert not db.scalar(select(ManualTask.sent_at))
 
 
-@pytest.mark.parametrize(("sent", "late"), [(True, NO_CLICK), (False, FOLDER_SENT)])
-def test_manual_resolution_keeps_operator_and_reopens_conflicting_receipt(client, db, monkeypatch, sent, late):
+@pytest.mark.parametrize(
+    ("sent", "late"), [(True, NO_CLICK), (False, FOLDER_SENT), (False, SUBMITTED), (True, SUBMITTED)]
+)
+def test_manual_resolution_keeps_operator_and_reopens_only_conflicting_receipt(client, db, monkeypatch, sent, late):
     path, h, choice, _ = draft_and_phone(client, db, monkeypatch)
     job = confirm(client, path, choice)
     url, attempt = claim(client, h, job)
@@ -366,14 +462,19 @@ def test_manual_resolution_keeps_operator_and_reopens_conflicting_receipt(client
     conversation = client.get("/api/communication/conversations/" + job["snapshot"]["lead_id"]).json()
     [message] = [m for c in conversation["items"] for m in c["messages"] if m["id"] == "task:" + job["task_id"]]
     assert message["mobile_manually_resolved"] is True and message["mobile_reason_code"] is None
+    consistent = sent and late == SUBMITTED
     for _ in range(2):
-        conflict = client.post(url + "/result", headers=h, json={**attempt, **late}).json()
-        assert conflict["status"] == "unknown" and conflict["manually_resolved"] is False
+        receipt = client.post(url + "/result", headers=h, json={**attempt, **late}).json()
+        assert receipt["status"] == ("sent" if consistent else "unknown")
+        assert receipt["manually_resolved"] is consistent
     db.expire_all()
     task = db.scalar(select(ManualTask))
-    assert not task.sent_at and not task.sent_by
-    if sent:
-        assert task.status.value == "paused"
+    if consistent:
+        assert task.sent_at and task.sent_by == "tester"
+    else:
+        assert not task.sent_at and not task.sent_by
+        if sent:
+            assert task.status.value == "paused"
     archived = db.scalar(select(Execution)).result
     assert archived["resolution"]["by"] == "reviewer" and archived["late_result"]["reason_code"] == late["reason_code"]
     assert not client.post(DEVICE + "/claim", headers=h).json()["job"]
@@ -406,6 +507,7 @@ def test_unknown_prevents_duplicate_across_apps_and_public_api_but_allows_new_ma
     assert "target" not in review and "body" not in review and "lead_name" not in review
     if before == THUNDERBIRD:
         assert review["engine"] == job["snapshot"]["engine"]
+        assert review["wait_seconds"] > 0
         # 已回传的未知结果不能被随后核对历史邮件的操作自动改写。
         assert client.post(url + "/result", headers=h, json={**attempt, **FOLDER_SENT}).status_code == 409
     heartbeat(client, h, after)

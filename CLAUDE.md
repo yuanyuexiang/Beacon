@@ -12,11 +12,11 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 - 网页专项 `pnpm --filter beacon-web test tests/sales-workspace.test.ts tests/directory-join.test.ts tests/list-workflow.test.ts`。
 - 浏览器在本机 3000 端口运行网页后执行 `uv run --project apps/api --extra maps-worker python scripts/verify_sales_workspace_ui.py`。同样运行 `scripts/verify_directory_ui.py`、`scripts/verify_list_workflows_ui.py`、`scripts/verify_lead_list_ui.py` 和 `scripts/verify_assignment_ui.py`。全部使用模拟接口，不写真实名单，不发送消息。
 
-手机助手 1.0.12（构建号 15，协议 8）使用 Thunderbird 当前账号，与 WhatsApp 等渠道共用设备、任务队列、网页确认和回填。业务渠道仍为 `email`。无明确成功提示时在本机只读核对本次已发邮件，匹配完整内容和身份后回传 `thunderbird_sent_folder_confirmed`。旧手机邮件按原协议核对，升级不重放，结果不明不重试。迁移头仍为 `d187a0010001`。先更新后端和网页，再升级手机。实际发送须单独授权。见[手机 Thunderbird](plan/mobile-thunderbird.md)与[旧版 Gmail](plan/mobile-gmail.md)。
+手机助手 1.0.13（构建号 16，协议 8）使用 Thunderbird 当前账号，与 WhatsApp 等渠道共用设备、任务队列、网页确认和回填。业务渠道仍为 `email`。发送前核对原文与收发件身份。成功点击发送且写信窗口正常关闭、无异常时回填 `submitted`（已提交发送），不自动打开邮箱复核，不计入已确认发送。旧手机邮件按原协议核对，升级不重放，结果不明不重试。迁移头仍为 `d187a0010001`。先更新后端和网页，再升级手机。实际发送须单独授权。见[手机 Thunderbird](plan/mobile-thunderbird.md)与[旧版 Gmail](plan/mobile-gmail.md)。
 
 - 后端专项 `cd apps/api && uv run pytest tests/test_mobile_thunderbird.py tests/test_mobile_gmail.py tests/test_migrations.py tests/test_sendflow.py tests/test_mobile.py tests/test_gmail.py tests/test_conversations.py -q`，网页及手机渠道规则用 `pnpm --filter beacon-web test`。
 - 全模拟浏览器用 `uv run --project apps/api --extra maps-worker python scripts/verify_simple_send_ui.py`、`scripts/verify_mobile_ui.py`、`scripts/verify_customer_conversations_ui.py`（同样通过 uv 运行）。
-- 在 `apps/mobile-agent/android` 运行 `./gradlew :beacon-executor:testDebugUnitTest :app:assembleRelease`。正式助手暂停工作时，可在已解锁的测试手机打开虚构地址的 Thunderbird 写信页，运行 `adb shell dumpsys activity service com.beacon.mobile/com.beacon.executor.PhoneService thunderbird-controls`。同一诊断也可在 Thunderbird 已发邮件列表、指定测试邮件或展开的详情页查看控件数量，不返回正文，不点击发送。
+- 在 `apps/mobile-agent/android` 运行 `./gradlew :beacon-executor:testDebugUnitTest :app:assembleRelease`。正式助手暂停工作时，可在已解锁的测试手机打开虚构地址的 Thunderbird 写信页，运行 `adb shell dumpsys activity service com.beacon.mobile/com.beacon.executor.PhoneService thunderbird-controls`。诊断仅检查写信页控件数量，不返回正文，不点击发送。
 
 工作台基础迁移 `d186a0010001` 与验收边界见[五轮优化说明](plan/workbench-optimization.md)。可选独立名单进程为 `cd apps/api && uv run python -m app.modules.leads.worker`，采用时关闭 API 内的名单线程。默认部署不变。专项验证为 `cd apps/api && uv run pytest tests/test_communication.py tests/test_assignment.py tests/test_conversations.py tests/test_mobile.py tests/test_mobile_notifications.py tests/test_workflow_worker.py -q`。浏览器回归按说明使用全模拟接口。
 

@@ -79,7 +79,7 @@ class AttemptIn(Input):
 
 
 class ResultIn(AttemptIn):
-    status: Literal["sent", "failed", "unknown", "needs_action", "request_submitted", "unavailable"]
+    status: Literal["sent", "submitted", "failed", "unknown", "needs_action", "request_submitted", "unavailable"]
     detail: str = Field(default="", max_length=1000)
     reason_code: (
         Literal[
@@ -97,6 +97,10 @@ class ResultIn(AttemptIn):
             "thunderbird_sent_confirmed",
             "thunderbird_sent_folder_confirmed",
             "thunderbird_not_clicked",
+            "thunderbird_submitted",
+            "thunderbird_send_failed",
+            "thunderbird_compose_open",
+            "thunderbird_interrupted",
             "execution_error",
             "sent",
             "request_submitted",
@@ -831,9 +835,6 @@ def result(identity: uuid.UUID, body: ResultIn, d: Device = Depends(device_auth)
         # /start 已明确拒绝，允许手机结束本地日志，迟到的回执不能重开已取消的邮件。
         return public_job(db, j)
     apply_result(j, t, body, d.owner)
-    if body.reason_code == mail.DRAFT_OPENED and j.status == "unknown":
-        # 本次执行已交给本人，手机助手没有后续发送动作，可立即手工核对。保留凭据支持幂等重传。
-        j.lease_until = None
     db.commit()
     return public_job(db, j)
 

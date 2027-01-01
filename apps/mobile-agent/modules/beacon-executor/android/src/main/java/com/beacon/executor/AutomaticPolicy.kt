@@ -6,5 +6,5 @@ internal object AutomaticPolicy {
 
   // A reported unknown belongs to that message only. Never retry its external action.
   fun canContinue(outcome: String, reported: Boolean): Boolean =
-    reported && outcome in setOf("sent", "request_submitted", "unavailable", "failed", "needs_action", "unknown")
+    reported && outcome in setOf("sent", "submitted", "request_submitted", "unavailable", "failed", "needs_action", "unknown")
 }

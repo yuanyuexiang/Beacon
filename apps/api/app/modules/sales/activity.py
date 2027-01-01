@@ -108,8 +108,12 @@ def progress(db: Session, identities: list[uuid.UUID]) -> dict[uuid.UUID, dict]:
 
     mobile_jobs = {
         j.task_id: j
-        for j in db.execute(select(Execution.task_id, Execution.status).where(Execution.task_id == task_ids))
+        for j in db.execute(
+            select(Execution.task_id, Execution.status, Execution.finished_at).where(Execution.task_id == task_ids)
+        )
     }
+    # 已提交也进入跟进流程，但不伪造 sent_at 或计入已发送统计。
+    submitted_at = {j.task_id: j.finished_at for j in mobile_jobs.values() if j.status == "submitted"}
     conversation_ids = set(db.scalars(select(Conversation.lead_id).where(Conversation.lead_id == lead_ids)))
     by_task: dict[uuid.UUID, list[ManualTask]] = defaultdict(list)
     by_draft: dict[uuid.UUID, list[Preparation]] = defaultdict(list)
@@ -130,12 +134,15 @@ def progress(db: Session, identities: list[uuid.UUID]) -> dict[uuid.UUID, dict]:
         ts = by_task[identity]
         ds = by_draft[identity]
         reply = by_reply.get(identity)
-        sent = next((t for t in ts if t.status in SENT), None)
+        outbound = next((t for t in ts if t.status in SENT or t.id in submitted_at), None)
         active = next((t for t in ts if t.status in service.OPEN_STATUSES), None)
         state = "not_started"
         if identity in suppressed:
             state = "suppressed"
-        elif reply and (not sent or reply.recorded_at > (sent.sent_recorded_at or sent.created_at)):
+        elif reply and (
+            not outbound
+            or reply.recorded_at > (outbound.sent_recorded_at or submitted_at.get(outbound.id) or outbound.created_at)
+        ):
             state = "replied"
         elif active:
             state = "paused" if active.status == TaskStatus.paused else "pending"
@@ -162,7 +169,7 @@ def progress(db: Session, identities: list[uuid.UUID]) -> dict[uuid.UUID, dict]:
                     "blocked": "send_failed",
                     "unknown": "send_unknown",
                 }.get(delivery.status if delivery else "", "awaiting_send")
-        elif sent:
+        elif outbound:
             state = "waiting_reply"
         elif any(t.status == TaskStatus.completed for t in ts):
             state = "completed"
@@ -180,8 +187,12 @@ def progress(db: Session, identities: list[uuid.UUID]) -> dict[uuid.UUID, dict]:
         )
         if unresolved and state != "suppressed":
             state = "send_unknown"
-        selected_task = unresolved or active or sent
-        contacts_at = [t.sent_at or t.sent_recorded_at for t in ts if t.status in SENT]
+        selected_task = unresolved or active or outbound
+        contacts_at = [
+            t.sent_at or t.sent_recorded_at or submitted_at.get(t.id)
+            for t in ts
+            if t.status in SENT or t.id in submitted_at
+        ]
         contacts_at.append(last_inbound.get(identity))
         last_contact = max((dt for dt in contacts_at if dt), default=None)
         result[identity] = {

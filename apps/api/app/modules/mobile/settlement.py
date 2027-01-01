@@ -19,7 +19,7 @@ def checked_result(j: Execution, body: "ResultIn") -> "ResultIn":
     code = body.reason_code
     app = mail.BY_RECEIPT.get(code or "")
     if not mail.is_mail(j.snapshot):
-        if app or code == mail.DRAFT_OPENED:
+        if app or code == mail.DRAFT_OPENED or body.status == "submitted":
             raise HTTPException(422, "此任务不接受手机邮件回执")
         return body
     if body.screenshot:
@@ -35,6 +35,11 @@ def checked_result(j: Execution, body: "ResultIn") -> "ResultIn":
             raise HTTPException(422, f"此邮件没有授权 {app.label} 自动发送")
         if not j.started_at:
             raise HTTPException(409, "未完成发送前检查，不能记录手机邮件发送结果")
+        if code and code in mail.THUNDERBIRD_RESULTS:
+            status, detail = mail.THUNDERBIRD_RESULTS[code]
+            if body.status != status:
+                raise HTTPException(422, "Thunderbird 执行结果与回执不一致")
+            return body.model_copy(update={"detail": detail})
         if code == app.folder_sent and body.status == "sent":
             # 只收本次尝试的回执，已发送文件夹内容和账号信息均留在手机。
             return body.model_copy(update={"detail": f"已在 {app.label}「已发送」中核对本次邮件"})
@@ -79,7 +84,8 @@ def apply_result(j: Execution, t: ManualTask, body: "ResultIn", owner: str) -> N
         if body.status == "unknown":
             return
         j.result = {**j.result, "late_result": payload}
-        if j.result["resolution"]["sent"] != (body.status == "sent"):
+        # 已人工确认发出的邮件收到迟到的提交记录时保留人工结论，反之须再次核对。
+        if j.result["resolution"]["sent"] != (body.status in {"sent", "submitted"}):
             j.status, j.error = "unknown", "设备迟到结果与人工核对不一致，请再次核对"
             if j.result["resolution"]["sent"] and t.status == TaskStatus.sent_manual and t.execution_mode == "mobile":
                 # 撤回由这次人工结算写入的统计，保留其他渠道独立发送的事实。
@@ -91,7 +97,7 @@ def apply_result(j: Execution, t: ManualTask, body: "ResultIn", owner: str) -> N
         if {key: j.result.get(key) for key in payload} != payload:
             raise HTTPException(409, "该尝试已有结果，请人工核对，不能覆盖")
         return
-    if body.status in {"sent", "request_submitted"} and not j.started_at:
+    if body.status in {"sent", "submitted", "request_submitted"} and not j.started_at:
         raise HTTPException(409, "未完成发送前检查，不能记录已发送")
     j.status, j.result, j.finished_at, j.error = (
         body.status,
@@ -99,6 +105,11 @@ def apply_result(j: Execution, t: ManualTask, body: "ResultIn", owner: str) -> N
         service.now(),
         body.detail or None,
     )
+    if body.status == "unknown" and (
+        body.reason_code == mail.DRAFT_OPENED or body.reason_code in mail.THUNDERBIRD_RESULTS
+    ):
+        # 设备已回报本次动作结束。仅释放人工核对等待，保留尝试凭据和跨渠道防重。
+        j.lease_until = None
     if body.status == "request_submitted" and j.snapshot.get("action", "direct_message") not in {
         "direct_message",  # The app may present a message request after navigation.
         "message_request",
@@ -120,6 +131,9 @@ def apply_result(j: Execution, t: ManualTask, body: "ResultIn", owner: str) -> N
     if body.status == "unavailable":
         t.status = TaskStatus.completed
         t.status_reason = "已完成 · " + (body.detail or "目标无法联系")
+    if body.status == "submitted":
+        t.status = TaskStatus.completed
+        t.status_reason = body.detail
     if body.status == "sent":
         t.status, t.sent_at, t.sent_recorded_at, t.sent_by = (
             TaskStatus.sent_manual,

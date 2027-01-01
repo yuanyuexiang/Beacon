@@ -129,16 +129,33 @@ export function MobileTask({ taskId, onChanged, platform = "whatsapp", fromDevic
     : undefined;
   const queuedPhone = devices.find(d => d.id === job?.device_id);
   const previousGmail = executionApp === "gmail" && !gmailAutoSendUnsupported(queuedPhone) && queuedPhone?.reviews?.some(item => item.gmail_review_required);
+  const mailStatus = job && mobileMailStatus(job.snapshot.engine, review ? "unknown" : job.status, job.reason_code);
   useEffect(() => {
     if (!(gmailApp || thunderbird) || !onStatus || job.status === "queued") return;
-    const label = mobileMailStatus(job.snapshot.engine, job.status, job.reason_code) || labels[job.status] || job.status;
-    onStatus(review ? `结果待核对，请先检查手机 ${appLabel}，切勿重发。` : `手机 ${appLabel} · ${label}`);
-  }, [appLabel, gmailApp, thunderbird, job?.status, job?.snapshot.engine, job?.reason_code, onStatus, review]);
-  const mailStatus = job && mobileMailStatus(job.snapshot.engine, review ? "unknown" : job.status, job.reason_code);
+    const label = mailStatus || labels[job.status] || job.status;
+    onStatus(review && !thunderbird ? `结果待核对，请先检查手机 ${appLabel}，切勿重发。` : `手机 ${appLabel} · ${label}`);
+  }, [appLabel, gmailApp, thunderbird, job?.status, mailStatus, onStatus, review]);
   const opened = job && gmailDraftOpened(job.snapshot.engine, job.status, job.reason_code);
   // 历史任务是否已交给 Gmail 取决于回执，是否阻塞新邮件只取决于当前设备的服务端状态。
   const gmailWaiting = prefill && job.hold?.gmail_review_required === true;
   const refresh = useCallback(async () => { setJob(await api<Job | null>(`/api/mobile/tasks/${taskId}`)); }, [taskId]);
+  // 编辑器在抽屉关闭时也显示最新回执。只查询刚确认的任务，已结束或转人工核对后停止。
+  const awaitingReceipt = !job || (!review && ["queued", "claimed", "sending"].includes(job.status));
+  useEffect(() => {
+    if (open || !onStatus || !isMobileMail(platform) || !awaitingReceipt) return;
+    let active = true;
+    let timer: ReturnType<typeof setTimeout>;
+    const poll = async () => {
+      try {
+        const latest = await api<Job | null>(`/api/mobile/tasks/${taskId}`);
+        if (!active || !latest) return;
+        setJob(latest);
+      } catch { /* 保留上次结果，只重查回执。 */ }
+      if (active) timer = setTimeout(poll, 3000);
+    };
+    timer = setTimeout(poll, 3000);
+    return () => { active = false; clearTimeout(timer); };
+  }, [awaitingReceipt, onStatus, open, platform, taskId]);
   const loadDevices = useCallback(async () => {
     if (fromDevice) return;
     const rows = await api<Device[]>("/api/mobile/devices"); setDevices(rows);
@@ -158,7 +175,7 @@ export function MobileTask({ taskId, onChanged, platform = "whatsapp", fromDevic
     </Modal>
     <Drawer title={`${appLabel} 手机执行`} open={open} onClose={() => setOpen(false)} width={620}>
       {error && <Alert type="error" showIcon message={error} style={{ marginBottom: 16 }} />}
-      {job ? <><Tag color={job.status === "sent" ? "green" : review || job.status === "failed" ? "orange" : "blue"}>{mailStatus || (review ? labels.unknown : labels[job.status] || job.status)}</Tag>
+      {job ? <><Tag color={review || job.status === "failed" ? "orange" : ["sent", "submitted"].includes(job.status) ? "green" : "blue"}>{mailStatus || (review ? labels.unknown : labels[job.status] || job.status)}</Tag>
         {opened && <Typography.Paragraph style={{marginTop:12}}>
           {gmailWaiting
             ? <><strong>请先在手机处理这封邮件。</strong>核对 Gmail 写信页的发件账号、收件人、主题和正文，再手动点「发送」。如已操作，请直接核对结果，切勿重发。</>
@@ -167,7 +184,9 @@ export function MobileTask({ taskId, onChanged, platform = "whatsapp", fromDevic
         {sentByGmail && <p>手机已确认 {appLabel} 发送成功。</p>}
         {confirmation && <>
           <p>{confirmation.detail}</p>
-          <Typography.Paragraph type="secondary">收件人是否收到或已读仍需另行确认。</Typography.Paragraph>
+          <Typography.Paragraph type="secondary">{job.status === "submitted"
+            ? "邮件已提交给 Thunderbird。此结果无法确认邮件服务器是否已接收，或收件人是否已收到。"
+            : "收件人是否收到或已读仍需另行确认。"}</Typography.Paragraph>
         </>}
         {job.error && !opened && !sentByGmail && (!confirmation || job.manually_resolved) && <p>{job.error}</p>}
         {!mail && <>{job.engine === "ai-agent-v1" && <Tag color="blue">AI 执行</Tag>}{!!job.agent_history?.length && <details><summary>AI 执行过程 · {job.agent_history.length} 步</summary><ol>{job.agent_history.map(step => <li key={step.step}>{step.detail} <Typography.Text type="secondary">{step.model}</Typography.Text></li>)}</ol></details>}{job.alternate_contact && <Alert style={{marginTop:12}} type="info" showIcon message={`发现其他联系入口：${MOBILE_LABELS[job.alternate_contact.channel] || job.alternate_contact.channel}`} description={<span>本次未跨渠道发送。{writable && <Button size="small" onClick={() => { setAlternateValue(job.alternate_contact?.target || ""); setTransfer(true); }}>转用此渠道</Button>} <a href={job.alternate_contact.source} target="_blank" rel="noreferrer">打开来源页面</a>，可在客户资料中补充该联系方式后准备消息。</span>} />}{!!job.navigation_history?.length && <details><summary>查看执行步骤</summary><ol>{job.navigation_history.map((step, index) => <li key={index}>{step}</li>)}</ol></details>}</>}
@@ -189,7 +208,9 @@ export function MobileTask({ taskId, onChanged, platform = "whatsapp", fromDevic
           await onChanged(); setOpen(false);
         })}><Button style={{marginTop:12}} loading={busy.manual}>改为人工执行</Button></Popconfirm>}
         {writable && review && <>
-          <Alert type="warning" showIcon message={prefill || gmailApp || thunderbird
+          <Alert type="warning" showIcon message={thunderbird && job.reason_code === "thunderbird_compose_open"
+            ? "请先在手机查看写信窗口的提示，核实结果前切勿再次点击发送。"
+            : prefill || gmailApp || thunderbird
             ? "请检查实际发件账号的已发送、发件箱和草稿。仍在排队、撤销中或离线时，请保留待核对，切勿重发。"
             : platform === "gmail" ? "请核对本人 Gmail 已发送和发件箱。排队、撤销中或离线时请保留待核对，切勿重发。" : "请核实这条消息的实际聊天记录，再选择结果。"}
             description={<>

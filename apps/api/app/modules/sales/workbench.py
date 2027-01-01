@@ -30,11 +30,12 @@ from app.modules.sales.contact_visibility import (
     target_issue,
     visible_contacts,
 )
-from app.modules.sales.models import SENT as SENT
 from app.modules.sales.models import (
+    SENT,
     Channel,
     ChannelEligibility,
     ManualTask,
+    TaskStatus,
 )
 from app.modules.sales.overview import router as overview_router
 from app.modules.sales.preparation import Preparation
@@ -336,6 +337,21 @@ def same_recipient(db: Session, task: ManualTask, eligibility_id: uuid.UUID | No
     return a.casefold() == b.casefold()
 
 
+def blocks_new_task(db: Session, task: ManualTask, purpose: str) -> bool:
+    if task.status in service.OPEN_STATUSES:
+        return True
+    if purpose != "initial":
+        return False
+    if task.status in SENT:
+        return True
+    # 同一收件人已有提交记录时不能再首发，仍可单独准备跟进消息。
+    if task.status == TaskStatus.completed and task.execution_mode == "mobile" and task.channel == Channel.email:
+        from app.modules.mobile.models import Execution
+
+        return db.scalar(select(Execution.status).where(Execution.task_id == task.id)) == "submitted"
+    return False
+
+
 @router.post("/prepare")
 def prepare(body: PrepareIn, db: Session = Depends(get_db), op: Operator = Depends(current_operator)):
     owner(db, body.assigned_to)
@@ -398,7 +414,7 @@ def prepare(body: PrepareIn, db: Session = Depends(get_db), op: Operator = Depen
                         if body.purpose != "message"
                         and t.channel == body.channel
                         and same_recipient(db, t, target)
-                        and (t.status in service.OPEN_STATUSES or (body.purpose == "initial" and t.status in SENT))
+                        and blocks_new_task(db, t, body.purpose)
                     ),
                     None,
                 )
@@ -558,7 +574,7 @@ def activate(body: ActivateIn, db: Session = Depends(get_db), op: Operator = Dep
                         for t in tasks_for(db, d.lead_id)
                         if t.channel.value == d.channel
                         and same_recipient(db, t, d.eligibility_id)
-                        and (t.status in service.OPEN_STATUSES or (d.purpose == "initial" and t.status in SENT))
+                        and blocks_new_task(db, t, d.purpose)
                     ),
                     None,
                 )

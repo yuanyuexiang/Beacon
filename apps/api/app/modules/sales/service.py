@@ -311,6 +311,8 @@ def check_gmail_in_flight(db: Session, t: ManualTask) -> None:
     from app.modules.mobile.models import Execution
 
     mobile = db.scalar(select(Execution).where(Execution.task_id == t.id))
+    if mobile and mobile.status == "submitted":
+        raise SalesError("邮件已提交发送，不能取消或重复执行。如需跟进，请另写新消息")
     if mobile and mobile.status in {"queued", "claimed", "sending", "unknown", "sent"}:
         raise SalesError("已有手机执行记录，请先在手机执行面板核对或取消")
     check_other_than_mobile_in_flight(db, t)

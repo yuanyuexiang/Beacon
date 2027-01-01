@@ -105,7 +105,9 @@ def summaries(
             ManualTask.eligibility_id,
             EmailDelivery.gmail_thread_id,
             ManualTask.created_at,
-            ManualTask.sent_at,
+            case((Execution.status == "submitted", Execution.finished_at), else_=ManualTask.sent_at).label(
+                "outbound_at"
+            ),
             func.left(body, 180).label("body"),
         )
         .join(ContentPiece, ContentPiece.id == ManualTask.content_id)
@@ -119,7 +121,7 @@ def summaries(
         message_id = "task:" + str(task.id)
         if (task.lead_id, message_id) not in deleted:
             threads[task.lead_id, str(task.eligibility_id)].messages.append(
-                (task.created_at, message_id, task.sent_at or task.created_at, task.body, False)
+                (task.created_at, message_id, task.outbound_at or task.created_at, task.body, False)
             )
     conversation_refs = {
         (c.lead_id, str(c.id)): str(c.eligibility_id)

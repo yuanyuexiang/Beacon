@@ -19,6 +19,8 @@ class AutomaticPolicyTest {
   }
   @Test fun continueAfterReportedTerminalResultButNeverUnreported() {
     assertTrue(AutomaticPolicy.canContinue("sent", true))
+    assertTrue(AutomaticPolicy.canContinue("submitted", true))
+    assertFalse(AutomaticPolicy.canContinue("submitted", false))
     assertTrue(AutomaticPolicy.canContinue("request_submitted", true))
     assertTrue(AutomaticPolicy.canContinue("unavailable", true))
     assertFalse(AutomaticPolicy.canContinue("unavailable", false))

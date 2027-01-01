@@ -17,6 +17,7 @@ import android.os.Looper
 import android.os.SystemClock
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import android.view.accessibility.AccessibilityWindowInfo
 import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
@@ -51,9 +52,17 @@ class PhoneService : AccessibilityService() {
   override fun onAccessibilityEvent(event: AccessibilityEvent?) {
     if (event?.packageName?.toString() == ThunderbirdCompose.PACKAGE) {
       val receipt = mailReceipt ?: return
-      if (event.eventType == AccessibilityEvent.TYPE_VIEW_CLICKED &&
-        event.source?.viewIdResourceName == "${ThunderbirdCompose.PACKAGE}:id/snackbar_action") {
-        receipt.observe(event.eventTime, "undoing")
+      if (event.eventType == AccessibilityEvent.TYPE_VIEW_CLICKED) {
+        // A toolbar back/discard, undo, or other interaction interrupts confirmation.
+        // The send button can disappear before its own click event is delivered.
+        val source = event.source
+        if (source != null && (event.windowId != receipt.window ||
+            source.viewIdResourceName != "${ThunderbirdCompose.PACKAGE}:id/send")) receipt.otherAction(event.eventTime)
+      }
+      if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED &&
+          event.className?.toString()?.endsWith("Dialog") == true) {
+        event.text.forEach { receipt.observe(event.eventTime, it.toString()) }
+        receipt.otherAction(event.eventTime)
       }
       if (event.eventType == AccessibilityEvent.TYPE_NOTIFICATION_STATE_CHANGED &&
         event.className?.toString() == "android.widget.Toast" && event.parcelableData == null) {
@@ -208,23 +217,24 @@ class PhoneService : AccessibilityService() {
     return page
   }
 
-  private fun openMail(draft: ThunderbirdDraft): Int {
+  private fun openMail(draft: ThunderbirdDraft): MailWindow {
     val intent = ThunderbirdCompose.intent(draft)
     check(ThunderbirdCompose.available(this)) { "请安装或启用 Thunderbird" }
     val previous = ui {
       check(!stopRequested && ConnectionService.unlocked(this)) { "工作已暂停或手机已锁屏" }
-      val old = rootInActiveWindow?.windowId
+      val old = rootInActiveWindow
+      val origin = old?.windowId to old?.packageName?.toString()
       startActivity(intent)
-      old
+      origin
     }
     repeat(24) {
       Thread.sleep(300)
       val window = ui {
         check(!stopRequested && ConnectionService.unlocked(this)) { "工作已暂停或手机已锁屏" }
         val root = rootInActiveWindow
-        if (root != null && previous != root.windowId && ThunderbirdCompose.composing(root)) root.windowId else null
+        if (root != null && previous.first != root.windowId && ThunderbirdCompose.composing(root)) root.windowId else null
       }
-      if (window != null) return window
+      if (window != null) return MailWindow(window, previous.first, previous.second)
     }
     throw NeedsPhoneAction("未识别到新的 Thunderbird 写信页，请检查登录和无障碍服务")
   }
@@ -261,56 +271,29 @@ class PhoneService : AccessibilityService() {
     throw NeedsPhoneAction(last)
   }
 
-  private fun observeMailResult(receipt: ThunderbirdReceipt, window: Int): String? {
-    val deadline = SystemClock.uptimeMillis() + ThunderbirdReceipt.WAIT_MS
-    try {
-      while (true) {
-        Thread.sleep(250)
-        val result = ui {
-          val now = SystemClock.uptimeMillis()
-          val root = rootInActiveWindow
-          val undo = root != null && ThunderbirdCompose.observeStatus(root, receipt, now)
-          if (now < deadline) return@ui null
-          val closed = root != null && root.packageName?.toString() in setOf(ThunderbirdCompose.PACKAGE, packageName) &&
-            !ThunderbirdCompose.composing(root) && windows.none { it.id == window } && ConnectionService.unlocked(this)
-          check(receipt.mayInspect(now, closed, undo))
-          receipt.confirmed(now, closed, undo)
-        }
-        if (result != null) return if (result) ThunderbirdDraft.SENT else null
+  private fun observeMailResult(receipt: ThunderbirdReceipt, window: MailWindow): MailOutcome {
+    while (true) {
+      Thread.sleep(ThunderbirdReceipt.POLL_MS)
+      val result = ui {
+        val now = SystemClock.uptimeMillis()
+        if (stopRequested || instance !== this || !ConnectionService.unlocked(this)) return@ui MailOutcome.INTERRUPTED
+        val root = rootInActiveWindow
+        val undo = root != null && ThunderbirdCompose.observeStatus(root, receipt, now)
+        val current = root?.packageName?.toString()
+        // Do not treat a temporary loss of the root, an overlay or a task switch as a close.
+        val visible = windows
+        val surface = window.surface(
+          root?.windowId, current, packageName,
+          composer = root != null && ThunderbirdCompose.composing(root),
+          originalPresent = visible.any { it.id == window.id },
+          activeApp = visible.any {
+            it.id == root?.windowId && it.isActive && it.type == AccessibilityWindowInfo.TYPE_APPLICATION
+          }
+        )
+        receipt.result(now, surface, undo)
       }
-    } finally { main.post { if (mailReceipt === receipt) mailReceipt = null } }
-  }
-
-  private fun inspectSentFolder(match: ThunderbirdSentMatch) {
-    val review = ThunderbirdSentFolder(match)
-    val deadline = SystemClock.elapsedRealtime() + 18_000L
-    val launched = ui {
-      check(!stopRequested && ConnectionService.unlocked(this))
-      val active = rootInActiveWindow?.packageName?.toString()
-      check(active == packageName || active == ThunderbirdCompose.PACKAGE)
-      if (active == packageName) {
-        val launch = checkNotNull(packageManager.getLaunchIntentForPackage(ThunderbirdCompose.PACKAGE))
-        check(launch.component?.packageName == ThunderbirdCompose.PACKAGE)
-        startActivity(launch)
-      }
-      active == packageName
+      if (result != null) return result
     }
-    var entered = !launched
-    while (SystemClock.elapsedRealtime() < deadline) {
-      Thread.sleep(360)
-      val verified = ui {
-        check(!stopRequested && ConnectionService.unlocked(this) && SystemClock.elapsedRealtime() < deadline)
-        val root = rootInActiveWindow ?: return@ui false
-        if (!entered && root.packageName?.toString() == packageName) return@ui false
-        entered = true
-        review.advance(root, System.currentTimeMillis()) {
-          !stopRequested && ConnectionService.unlocked(this) &&
-            rootInActiveWindow?.windowId == root.windowId && performGlobalAction(GLOBAL_ACTION_BACK)
-        }
-      }
-      if (verified) return
-    }
-    throw SendUncertain("未在 Thunderbird 已发送中核实本次邮件")
   }
 
   // Read-only adb diagnostic for the *actual service* (UiAutomation may expose more).
@@ -331,8 +314,7 @@ class PhoneService : AccessibilityService() {
         writer.println("no Thunderbird window")
         return
       }
-      writer.println(if (ThunderbirdCompose.composing(root)) ThunderbirdCompose.controls(root)
-        else ThunderbirdSentFolder.diagnostics(root))
+      writer.println(ThunderbirdCompose.controls(root))
     } finally {
       info.flags = flags
       serviceInfo = info
@@ -371,7 +353,7 @@ class PhoneService : AccessibilityService() {
     progress(j, "opening")
     val window = openMail(draft)
     progress(j, "composing")
-    val identity = prepareMail(window, draft)
+    val identity = prepareMail(window.id, draft)
     check(!stopRequested) { "工作已暂停" }
     j.put("phase", "preflight")
     Journal(this).use { it.save(j) }
@@ -379,7 +361,7 @@ class PhoneService : AccessibilityService() {
     j.put("phase", "mail_checked")
     val clickDeadline = SystemClock.elapsedRealtime() + 5000L
     val receipt = sendStep {
-      val page = mailWindow(window)
+      val page = mailWindow(window.id)
       check(!page.hasStatus) { "Thunderbird 仍显示上一次操作的提示" }
       try {
         page.sendOnce(draft, identity) {
@@ -389,18 +371,14 @@ class PhoneService : AccessibilityService() {
           check(!stopRequested && SystemClock.elapsedRealtime() < clickDeadline && ConnectionService.unlocked(this)) {
             "已暂停或核对超时"
           }
-          mailReceipt = ThunderbirdReceipt(SystemClock.uptimeMillis())
+          mailReceipt = ThunderbirdReceipt(SystemClock.uptimeMillis(), window.id)
         }
       } catch (e: Exception) { mailReceipt = null; throw e }
-      checkNotNull(mailReceipt)
+      checkNotNull(mailReceipt).also { it.clickAccepted() }
     }
-    val code = observeMailResult(receipt, window) ?: run {
-      // Keep click_attempted durable throughout. A crash here must never re-open compose.
-      inspectSentFolder(ThunderbirdSentMatch(draft, identity, receipt.clickedAt))
-      ThunderbirdSentMatch.CODE
-    }
-    j.put("reason_code", code)
-    settle(j, "sent", if (code == ThunderbirdSentMatch.CODE) "已在 Thunderbird「已发送」中核对本次邮件" else "Thunderbird 已显示发送成功")
+    val outcome = observeMailResult(receipt, window)
+    j.put("reason_code", outcome.code)
+    settle(j, outcome.status, outcome.detail)
   }
 
   fun inspectAccount(channel: String): String {
@@ -535,7 +513,11 @@ class PhoneService : AccessibilityService() {
             if (j.has("outcome")) throw e
             val phase = j.optString("phase")
             if (PhoneMail.needsReview(phase, e)) {
-              throw SendUncertain("未确认 Thunderbird 发送结果，请核对已发送、发件箱和草稿。不会自动重发。")
+              // If a UI call may still be running, retain the normal lease and recovery rules.
+              if (phase == "click_attempted" && e !is SendUncertain && e !is UiTimeout) {
+                j.put("reason_code", MailOutcome.INTERRUPTED.code)
+              }
+              throw SendUncertain(MailOutcome.INTERRUPTED.detail)
             }
             val detail = (e.message ?: "请检查 Thunderbird") + "。未点击发送，请核对草稿"
             if (phase == "mail_checked") throw ExecutionFailure(ThunderbirdDraft.NOT_CLICKED, "needs_action", detail)
@@ -604,7 +586,7 @@ class PhoneService : AccessibilityService() {
         }
       } finally {
         try { if (!PhoneMail.isMail(platform)) captureImmediateReplies(j) } catch (_: Exception) { /* Reply queue retries independently of sending. */ }
-        try { if (!PhoneMail.isMail(platform) || j.optString("outcome") == "sent") returnToBeacon(j) } catch (_: Exception) { /* Saved result remains authoritative. */ }
+        try { if (!PhoneMail.isMail(platform) || j.optString("outcome") in setOf("sent", "submitted")) returnToBeacon(j) } catch (_: Exception) { /* Saved result remains authoritative. */ }
         running = false
       }
     }
@@ -642,7 +624,7 @@ class PhoneService : AccessibilityService() {
   }
   // Returning is presentation only: never change or repeat the saved execution result.
   private fun returnToBeacon(j: JSONObject) {
-    if (j.optString("outcome") !in setOf("sent", "request_submitted", "unavailable", "failed", "needs_action")) return
+    if (j.optString("outcome") !in setOf("sent", "submitted", "request_submitted", "unavailable", "failed", "needs_action")) return
     val intent = Intent(Intent.ACTION_VIEW, Uri.parse("beacon-mobile:///?tab=" + Uri.encode("任务")))
       .setClassName(packageName, "$packageName.MainActivity")
       .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)

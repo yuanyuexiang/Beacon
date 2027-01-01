@@ -532,9 +532,14 @@ async def main():
             ("manual", "sent", "send_unconfirmed", "已在原账号核实这封邮件"),
             ("needs_action", "needs_action", "thunderbird_not_clicked", "请核对发件身份"),
             ("unknown", "unknown", "send_unconfirmed", "请在原应用核对结果"),
+            ("failed", "failed", "thunderbird_send_failed", "Thunderbird 提示发送失败"),
+            ("open", "unknown", "thunderbird_compose_open", "请检查手机上的写信窗口"),
+            ("interrupted", "unknown", "thunderbird_interrupted", "本次操作已中断"),
+            ("submitted", "submitted", "thunderbird_submitted", "已提交给 Thunderbird"),
         ]:
             task_id = f"thunderbird-{result}"
-            tasks.append({**tasks[-1], "id": task_id, "status": "sent_manual" if status == "sent" else "pending"})
+            task_status = {"sent": "sent_manual", "submitted": "completed"}.get(status, "pending")
+            tasks.append({**tasks[-1], "id": task_id, "status": task_status})
             messages["email1"].append({
                 **messages["email1"][-1],
                 "id": task_id,
@@ -567,7 +572,16 @@ async def main():
         await expect(unknown).not_to_contain_text("已发送")
         await expect(unknown.get_by_role("button", name="手机执行／查看结果")).to_be_visible()
         evidence = {"sent": "应用提示", "folder": "自动核对「已发送」", "manual": "人工核对"}
-        expected = {**dict.fromkeys(evidence, "已发送"), "needs_action": "未点击发送", "unknown": "发送结果待核对"}
+        expected = {
+            **dict.fromkeys(evidence, "已发送"),
+            "needs_action": "未点击发送",
+            "unknown": "发送结果待核对",
+            "open": "写信窗口未关闭 · 需要检查",
+            "interrupted": "发送结果待核对",
+            "failed": "发送失败",
+            "submitted": "已提交发送",
+        }
+        await expect(page.get_by_text("已提交发送 1 条", exact=False)).to_be_visible()
         for result, label in expected.items():
             row = page.locator(".conversation-message").filter(has_text=f"Thunderbird App {result}")
             await expect(row).to_contain_text(label)
@@ -580,7 +594,12 @@ async def main():
                 await expect(row.locator(".ant-typography-warning")).to_have_count(0)
             if result == "manual":
                 await expect(row).to_contain_text("已在原账号核实这封邮件")
-            if result == "unknown":
+            if result == "submitted":
+                await expect(row).to_contain_text("写信窗口已关闭")
+                await expect(row).not_to_contain_text(re.compile("待核对|结束此消息|确认已发出|改为人工"))
+                await expect(row.locator(".ant-typography-warning")).to_have_count(0)
+                await row.screenshot(path=str(out / "thunderbird-submitted.png"), animations="disabled")
+            if result in {"unknown", "open", "interrupted"}:
                 await expect(row.get_by_role("button", name="手机执行／查看结果")).to_be_visible()
             else:
                 await expect(row).to_contain_text("Thunderbird 执行详情")

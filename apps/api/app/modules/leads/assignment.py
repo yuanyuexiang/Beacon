@@ -14,6 +14,7 @@ from app.core.auth import current_operator, lock_current
 from app.core.db import get_db
 from app.core.models import AuditLog, Operator
 from app.modules.leads.models import Batch, BatchLead, Lead
+from app.modules.mobile.models import Execution
 from app.modules.sales.models import Event, ManualTask, TaskStatus
 from app.modules.sales.preparation import Preparation
 
@@ -63,12 +64,14 @@ def members(db: Session = Depends(get_db), op: Operator = Depends(manager)):
             .join(Lead, Lead.id == Event.lead_id)
             .where(Lead.assigned_to == p.username)
         )
-        sent = db.scalar(
-            select(func.max(ManualTask.sent_at))
+        outbound = db.scalar(
+            select(func.max(func.coalesce(ManualTask.sent_at, Execution.finished_at)))
+            .select_from(ManualTask)
             .join(Lead, Lead.id == ManualTask.lead_id)
+            .outerjoin(Execution, (Execution.task_id == ManualTask.id) & (Execution.status == "submitted"))
             .where(Lead.assigned_to == p.username)
         )
-        touched = [at for at in (recent, sent) if at is not None]
+        touched = [at for at in (recent, outbound) if at is not None]
         recent = max(touched) if touched else None
         result.append(
             {
@@ -140,8 +143,6 @@ def transfer(db: Session, lead: Lead, target: str | None, by: Operator, reason: 
     )
     if any(d.status in {"sending", "unknown"} for d in deliveries):
         raise HTTPException(409, "该门店有发送中或结果未知记录，完成对账后才能交接")
-    from app.modules.mobile.models import Execution
-
     phones = list(db.scalars(select(Execution).where(Execution.lead_id == lead.id).with_for_update()))
     if any(j.status in {"sending", "unknown"} for j in phones):
         raise HTTPException(409, "该门店有手机发送中或结果待核对记录，请先核对")

@@ -38,6 +38,10 @@ internal class ThunderbirdCompose(private val root: Node) {
     fun observeStatus(node: Node, receipt: ThunderbirdReceipt, now: Long): Boolean {
       if (node.packageName?.toString() != PACKAGE) return false
       node.fields("snackbar_text").filter { it.isVisibleToUser }.forEach { receipt.observe(now, it.value()) }
+      // Read the platform dialog message only, never free text in the editor or mailbox.
+      node.findAccessibilityNodeInfosByViewId("android:id/message")
+        .filter { it.isVisibleToUser && it.packageName?.toString() == PACKAGE && it.windowId == node.windowId }
+        .forEach { receipt.observe(now, it.value()) }
       return node.fields("snackbar_action").any { it.isVisibleToUser }
     }
   }

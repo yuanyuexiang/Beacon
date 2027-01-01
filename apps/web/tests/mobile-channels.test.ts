@@ -230,3 +230,21 @@ it('distinguishes Thunderbird success prompts, sent-folder matches and manual ou
   expect(thunderbirdConfirmation(engine, 'failed', folder, true)).toBeUndefined();
   expect(thunderbirdConfirmation('gmail-app-v4', 'sent', folder)).toBeUndefined();
 });
+
+it('distinguishes Thunderbird submission from sent and interrupted outcomes', () => {
+  const {engine} = thunderbirdMail;
+  const reason = 'thunderbird_submitted';
+  expect(mobileMailStatus(engine, 'submitted', reason)).toBe('已提交发送');
+  expect(thunderbirdConfirmation(engine, 'submitted', reason)?.detail).toContain('点击发送');
+  expect(activeMobileMailExecution(engine, 'submitted')).toBe(false);
+  expect(thunderbirdConfirmation(engine, 'submitted', 'thunderbird_sent_confirmed')).toBeUndefined();
+  expect(thunderbirdConfirmation(engine, 'submitted', reason, true)).toBeUndefined();
+  expect(thunderbirdConfirmation('gmail-app-v4', 'submitted', reason)).toBeUndefined();
+  for (const status of ['unknown', 'failed', 'sending', 'sent']) {
+    expect(thunderbirdConfirmation(engine, status, reason)).toBeUndefined();
+  }
+  expect(mobileMailStatus(engine, 'unknown', 'thunderbird_compose_open')).toContain('需要检查');
+  expect(mobileMailStatus(engine, 'unknown', 'thunderbird_interrupted')).toBe('发送结果待核对');
+  expect(mobileMailStatus(engine, 'failed', 'thunderbird_send_failed')).toBe('发送失败');
+  expect(mobileMailStatus(engine, 'sent', 'thunderbird_compose_open')).toBeUndefined();
+});

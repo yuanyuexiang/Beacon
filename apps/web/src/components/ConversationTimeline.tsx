@@ -36,7 +36,7 @@ export default function ConversationTimeline({ conversation, contacts, actions, 
         {m.subject && <Typography.Paragraph strong style={{marginBottom:8}}>{m.subject}</Typography.Paragraph>}
         <div style={{whiteSpace:"pre-wrap",overflowWrap:"anywhere"}}>{m.body}</div>
         {m.headers_only && <Typography.Paragraph type="secondary" style={{marginTop:8,marginBottom:0}}>仅同步了邮件头，尚未读取回复正文。</Typography.Paragraph>}
-        <Space wrap style={{marginTop:10}}><Tag color={m.direction === "inbound" ? "green" : ["failed","blocked","unknown","needs_user","needs_action"].includes(m.status) ? "orange" : undefined}>{mobileMailStatus(m.mobile_engine, m.status, m.mobile_reason_code) || MESSAGE_STATES[m.status] || m.status}</Tag><Typography.Text type="secondary">{app ? `手机 ${app}` : sources[m.source] || (m.source.startsWith("mobile") ? "手机回填" : m.source)}</Typography.Text>
+        <Space wrap style={{marginTop:10}}><Tag color={m.direction === "inbound" || m.status === "submitted" ? "green" : ["failed","blocked","unknown","needs_user","needs_action"].includes(m.status) ? "orange" : undefined}>{mobileMailStatus(m.mobile_engine, m.status, m.mobile_reason_code) || MESSAGE_STATES[m.status] || m.status}</Tag><Typography.Text type="secondary">{app ? `手机 ${app}` : sources[m.source] || (m.source.startsWith("mobile") ? "手机回填" : m.source)}</Typography.Text>
           {confirmation && <Typography.Text type="secondary">{confirmation.source}</Typography.Text>}
         </Space>
         {!readOnly && m.can_delete && onDelete && <Button danger type="text" size="small" onClick={() => onDelete(m)}>删除记录</Button>}

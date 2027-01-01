@@ -164,7 +164,9 @@ def project(db: Session, lead_id: uuid.UUID, operator: str, *, include_deleted: 
                 "task_id": key,
                 "direction": "outbound",
                 "channel": task.channel.value,
-                "at": task.sent_at or task.created_at,
+                "at": task.sent_at
+                or (phone.finished_at if phone and phone.status == "submitted" else None)
+                or task.created_at,
                 "arrived_at": task.created_at,
                 "body": body or task.notes or "消息内容未留存",
                 "subject": subject,

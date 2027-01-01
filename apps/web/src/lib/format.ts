@@ -12,6 +12,7 @@ export const STATUS_LABEL: Record<string, string> = {
   needs_action: "需要手机处理",
   unavailable: "已完成 · 不可联系",
   request_submitted: "请求已提交",
+  submitted: "已提交发送",
   sent: "已发送",
   running: "运行中",
   succeeded: "成功",

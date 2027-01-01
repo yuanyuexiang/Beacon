@@ -103,7 +103,8 @@ async def main():
                         "label": "Other",
                         "online": True,
                         "capabilities": {"protocol": 7, "installed": ["gmail"]}
-                        if protocol == 8 else {"protocol": 3, "installed": ["whatsapp"]},
+                        if protocol == 8
+                        else {"protocol": 3, "installed": ["whatsapp"]},
                     },
                 )
             if removed:
@@ -426,6 +427,7 @@ async def main():
         await preview_button.click()
         await expect(automatic).to_contain_text("发件账号：Thunderbird 当前账号")
         await expect(automatic).to_contain_text("执行手机：My phone · Thunderbird · 发送邮件")
+        await expect(automatic).to_contain_text("「已提交发送」仅代表手机已向应用提交发送操作")
         await expect(automatic).to_contain_text("hello@cafe.example")
         await expect(automatic).to_contain_text("Draft still editable")
         await expect(automatic).to_contain_text("Hello, could")
@@ -445,10 +447,56 @@ async def main():
         await expect(preview_button).to_be_enabled()
         await preview_button.click()
         await automatic.get_by_role("checkbox").check()
-        current_job.update(status="unknown", reason_code="send_unconfirmed", hold=None)
+        current_job.update(status="queued", reason_code=None, hold=None)
         await send.click()
+        await expect(page.get_by_text("已加入手机队列，等待 Thunderbird 执行。", exact=True)).to_be_visible()
+        current_job.update(
+            status="submitted",
+            reason_code="thunderbird_submitted",
+            error="Thunderbird 已收到发送操作",
+            manually_resolved=False,
+        )
+        await expect(page.get_by_text("手机 Thunderbird · 已提交发送", exact=True)).to_be_visible()
         await page.get_by_role("button", name="手机执行／查看结果", exact=True).click()
         execution = page.get_by_role("dialog", name="Thunderbird 手机执行", exact=True)
+        await expect(execution.get_by_text("已提交发送", exact=True)).to_be_visible()
+        await expect(execution).to_contain_text("写信窗口随后关闭")
+        await expect(execution).to_contain_text("邮件已提交给 Thunderbird")
+        await expect(execution).not_to_contain_text(
+            re.compile("已发送|待核对|重发|确认已发出|转人工|改为人工|已送达|秒后")
+        )
+        await expect(execution).not_to_contain_text(current_job["error"])
+        await execution.get_by_text("已提交发送", exact=True).hover()
+        await page.screenshot(path="data/devchecks/mobile-thunderbird-submitted.png", animations="disabled")
+
+        # Independent terminal receipts all use the same test job without reconfirming the message.
+        for status, code, label in [
+            ("failed", "thunderbird_send_failed", "发送失败"),
+            ("unknown", "thunderbird_compose_open", "写信窗口未关闭 · 需要检查"),
+            ("unknown", "thunderbird_interrupted", "发送结果待核对"),
+        ]:
+            await page.keyboard.press("Escape")
+            await expect(execution).not_to_be_visible()
+            current_job.update(
+                status=status,
+                reason_code=code,
+                error=None,
+                hold={"status": "unknown", "wait_seconds": 0} if status == "unknown" else None,
+            )
+            await page.get_by_role("button", name="手机执行／查看结果", exact=True).click()
+            await expect(execution.get_by_text(label, exact=True)).to_be_visible()
+            await expect(execution).not_to_contain_text(re.compile("已提交发送|秒后可以保存|成功提示"))
+            if status == "unknown":
+                await execution.get_by_placeholder("填写核对情况（至少 4 个字）").fill("仅验证能核对")
+                await expect(execution.get_by_role("button", name="确认已发出")).to_be_enabled()
+                await expect(execution.get_by_role("button", name="确认未发出")).to_be_enabled()
+            else:
+                await expect(execution.get_by_role("button", name="确认已发出")).to_have_count(0)
+
+        await page.keyboard.press("Escape")
+        await expect(execution).not_to_be_visible()
+        current_job.update(status="unknown", reason_code="send_unconfirmed", hold=None)
+        await page.get_by_role("button", name="手机执行／查看结果", exact=True).click()
         await expect(execution).to_contain_text("发送结果待核对")
         await expect(execution).to_contain_text("切勿重发")
         await expect(execution).to_contain_text("发件人：Thunderbird 当前账号")
@@ -490,6 +538,8 @@ async def main():
         for route in ("privacy", "terms"):
             await page.goto(f"{base}/{route}")
             main = page.get_by_role("main").last
+            await expect(main).to_contain_text("1.0.13")
+            await expect(main).to_contain_text("已提交发送")
             await expect(main).to_contain_text("1.0.12")
             await expect(main).to_contain_text("「已发送」文件夹")
             await expect(main).to_contain_text("不上传邮箱中的其他内容")

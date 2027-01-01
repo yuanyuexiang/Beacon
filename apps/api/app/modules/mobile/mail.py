@@ -61,7 +61,15 @@ THUNDERBIRD = MailApp(
 )
 AUTO_APPS = {app.protocol: app for app in (GMAIL, THUNDERBIRD)}
 BY_ENGINE = {app.engine: app for app in AUTO_APPS.values()}
+# 1.0.13 沿用协议 8。提交只说明客户端接受了发送操作，旧版的两种已发凭据仍按原义处理。
+THUNDERBIRD_RESULTS = {
+    "thunderbird_submitted": ("submitted", "已提交发送。Thunderbird 写信页已关闭，未观察到发送错误。"),
+    "thunderbird_send_failed": ("failed", "Thunderbird 提示发送失败，未自动重试。"),
+    "thunderbird_compose_open": ("unknown", "写信页仍未关闭，请检查 Thunderbird 并核对本次邮件，切勿重发。"),
+    "thunderbird_interrupted": ("unknown", "Thunderbird 发送过程被中断，请核对本次邮件，切勿重发。"),
+}
 BY_RECEIPT = {code: app for app in AUTO_APPS.values() for code in (app.sent, app.not_clicked, app.folder_sent) if code}
+BY_RECEIPT.update(dict.fromkeys(THUNDERBIRD_RESULTS, THUNDERBIRD))
 MAIL_CHANNELS = (GMAIL.channel, THUNDERBIRD.channel)
 
 

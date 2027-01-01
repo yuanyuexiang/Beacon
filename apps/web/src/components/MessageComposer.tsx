@@ -255,7 +255,7 @@ export default function MessageComposer({ draft, assignees, returnTo, sender, op
           message="请在手机 Gmail 中手动发送"
           description="确认后仅预填邮件。请在 Gmail 核对发件账号、收件人、主题和正文，再点「发送」。处理完毕后回网页记录结果。"
         /> : thunderbird ? <Typography.Paragraph type="secondary">
-          请先在 Thunderbird 选好工作账号。确认后，手机会核对收件人和邮件内容，尝试发送一次并回填结果。
+          请先在 Thunderbird 选好工作账号。确认后，手机助手核对收件人和邮件内容，只尝试发送一次。「已提交发送」仅代表手机已向应用提交发送操作。
         </Typography.Paragraph> : gmailApp ? <Typography.Paragraph type="secondary">
           请先在手机 Gmail 选好发件账号。确认后，手机会自动发送这封邮件并回填结果。
         </Typography.Paragraph> : previewAction?.action === "send_email" && <Typography.Paragraph type="secondary">

@@ -20,12 +20,19 @@ export function conversationBrief(messages: ConversationMessage[], suppressed: b
   if (!messages.length) return "";
   const replies=messages.filter(m => m.status==="reply").length;
   const sent=messages.filter(m => ["sent","sent_manual","sent_email","sent_social"].includes(m.status)).length;
+  const submitted=messages.filter(m => m.status==="submitted").length;
   const last=messages.reduce((a,b)=>a.arrived_at>b.arrived_at ? a : b);
   const action=messages.some(m => m.status==="unknown") ? "先核对发送结果，避免重复联系"
     : suppressed || ["reject","unsubscribe","bounce"].includes(last.status) ? "请先检查联系限制，暂停触达"
     : last.status==="reply" ? "查看客户回复后再起草消息"
-    : ["needs_action","failed","blocked"].includes(last.status) ? "检查执行详情并核实是否送达"
+    : last.status==="submitted" ? "等待回复，避免重复联系"
+    : ["needs_action","failed","blocked"].includes(last.status) ? "查看执行详情和失败原因"
     : ["pending","preview","opened"].includes(last.status) ? "核对待执行消息"
     : "查看最近记录和跟进提醒";
-  return `已发送 ${sent} 条 · 回复 ${replies} 条 · ${action}`;
+  const counts = [
+    sent || !submitted ? `已发送 ${sent} 条` : "",
+    submitted ? `已提交发送 ${submitted} 条` : "",
+    `回复 ${replies} 条`,
+  ];
+  return [...counts.filter(Boolean), action].join(" · ");
 }

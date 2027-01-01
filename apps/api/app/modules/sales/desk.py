@@ -63,6 +63,7 @@ def groups(
             ManualTask.sent_at,
             ManualTask.sent_recorded_at,
             Execution.status.label("mobile"),
+            Execution.finished_at.label("mobile_finished_at"),
             EmailDelivery.status.label("email"),
             OutreachDelivery.status.label("social"),
         )
@@ -86,8 +87,8 @@ def groups(
         if lid in suppressed or (lid, key) in seen or t.status == TaskStatus.cancelled:
             continue
         seen.add((lid, key))
-        if t.status in SENT:
-            sent = t.sent_recorded_at or t.sent_at
+        if t.status in SENT or t.mobile == "submitted":
+            sent = t.mobile_finished_at if t.mobile == "submitted" else t.sent_recorded_at or t.sent_at
             incoming = cache[lid].last_incoming.get(key)
             if not sent or (incoming and incoming >= sent):
                 continue

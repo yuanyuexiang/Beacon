@@ -26,7 +26,6 @@ internal class ThunderbirdDraft(
   companion object {
     const val PROTOCOL = 8
     const val CHANNEL = "thunderbird"
-    const val SENT = "thunderbird_sent_confirmed"
     const val NOT_CLICKED = "thunderbird_not_clicked"
     private val address = Regex("[a-zA-Z0-9_+.-]{1,64}@[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(?:\\.[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)+")
     private fun validAddress(value: String) = value.length <= 254 && address.matches(value) &&
@@ -59,27 +58,4 @@ internal object PhoneMail {
     "gmail_handoff", "click_attempted" -> true
     else -> error is SendUncertain
   }
-}
-
-/** Finishing the activity only queues the message. Only an explicit, fresh
- * success status for the current attempt can confirm the send. */
-internal class ThunderbirdReceipt(private val started: Long, val clickedAt: Long = System.currentTimeMillis()) {
-  private var positive = false
-  private var contradicted = false
-  private var queued = false
-  fun observe(time: Long, message: String) {
-    if (time < started || time - started > WAIT_MS) return
-    when (message.trim().trimEnd('.', '。').lowercase()) {
-      "message sent", "email sent", "邮件已发送", "邮件已发出" -> positive = true
-      "queued", "queued for sending", "已加入发送队列", "queued in outbox", "已加入队列", "已加入发件箱", "已排队" -> queued = true
-      "undoing", "undone", "sending cancelled", "message not sent",
-      "couldn't send", "failed to send", "未发送", "发送失败", "已撤消", "已撤销", "已取消发送",
-      "正在撤消", "正在撤销" -> contradicted = true
-    }
-  }
-  fun mayInspect(now: Long, composerClosed: Boolean, undoVisible: Boolean) =
-    now - started >= WAIT_MS && !contradicted && composerClosed && !undoVisible
-  fun confirmed(now: Long, composerClosed: Boolean, undoVisible: Boolean) =
-    mayInspect(now, composerClosed, undoVisible) && positive && !queued
-  companion object { const val WAIT_MS = 8000L }
 }

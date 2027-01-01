@@ -5,7 +5,7 @@ import org.junit.Test
 
 class TaskReturnPolicyTest {
   @Test fun returnsForSettledOutcomesOnly() {
-    for (outcome in listOf("sent", "request_submitted", "unavailable", "failed", "needs_action"))
+    for (outcome in listOf("sent", "submitted", "request_submitted", "unavailable", "failed", "needs_action"))
       assertTrue(TaskReturnPolicy.shouldReturn(outcome, true, true, false))
     for (outcome in listOf("unknown", "claimed", ""))
       assertFalse(TaskReturnPolicy.shouldReturn(outcome, true, true, false))

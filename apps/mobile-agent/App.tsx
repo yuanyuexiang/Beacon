@@ -4,7 +4,7 @@ import { expo } from './app.json';
 import Ionicons from '@expo/vector-icons/Ionicons';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useLocalSearchParams, useNavigation } from 'expo-router';
-import { mailReview, needsAttention, recoveryStep, type ExecutionHold, type LocalResult } from './lib/execution-hold';
+import { completedLocally, executionLabel, mailReview, needsAttention, recoveryStep, type ExecutionHold, type LocalResult } from './lib/execution-hold';
 import {
   ACTIONS, CHANNELS, PHONE_PROTOCOL, channelLabel, channelRows, isLegacyGmailDraft, isMailChannel,
   isSocialChannel, isThunderbirdSend, mailHistorySender, senderMatches, socialAccounts, type SenderSnapshot,
@@ -17,7 +17,13 @@ import Executor, { PhoneStatus } from './modules/beacon-executor';
 
 type Job = { id: string; attempt: number; lease: string; snapshot: SenderSnapshot & { target: string; body: string; lead_name: string; subject?: string } };
 type JournalEntry = LocalResult & { navigation_history?: string[]; detail?: string; updated_at?: number; snapshot: Job['snapshot']; verified_sender?: string };
-const mailReviewHint = (app: string) => `请核对 ${app} 的已发送、发件箱和草稿，再到网页「我的手机」记录结果。请勿重复发送。`;
+function mailReviewHint(app: string, reason?: string) {
+  if (reason === 'thunderbird_compose_open') {
+    return '写信窗口未关闭，请检查 Thunderbird 的提示和发件记录，再到网页「我的手机」登记结果。请勿重复发送。';
+  }
+  const prefix = reason === 'thunderbird_interrupted' ? '发送过程已中断。' : '';
+  return `${prefix}请核对 ${app} 的已发送、发件箱和草稿，再到网页「我的手机」记录结果。请勿重复发送。`;
+}
 const RED = '#cf010e';
 async function request(url: string, options: RequestInit) {
   const controller = new AbortController();
@@ -34,7 +40,6 @@ async function request(url: string, options: RequestInit) {
     throw e;
   } finally { clearTimeout(timer); }
 }
-const outcomeLabels: Record<string, string> = { sent: '已发送', failed: '未发送', unknown: '结果待核对', claimed: '待确认执行', preparing: '正在核对消息', preflight: '正在检查发送条件', click_attempted: '正在核对发送结果', needs_action: '需要手机处理', request_submitted: '请求已提交', unavailable: '已完成 · 不可联系' };
 type PageParams = { tab?: string; panel?: string; from?: string };
 export default function App() {
   // Keep navigation scoped to this screen when Android recreates the activity.
@@ -238,7 +243,7 @@ export default function App() {
   const platformLabel = !paired ? '未绑定' : connectionPaused ? '已断开' : connected ? '已连接' : connectionError ? '连接中断' : '连接中';
   const row = (title: string, detail: string, onPress: () => void) => <Pressable accessibilityRole="button" onPress={onPress} style={styles.settingRow}><Text style={styles.rowTitle}>{title}</Text><Text style={styles.rowDetail}>{detail}</Text></Pressable>;
   const entries: { raw: string; j: JournalEntry }[] = (status?.history || []).flatMap(raw => { try { return [{ raw, j: JSON.parse(raw) }]; } catch { return []; } });
-  const completed = entries.filter(({j}) => ['sent', 'request_submitted', 'unavailable'].includes(j.outcome || '')).length;
+  const completed = entries.filter(({j}) => completedLocally(j)).length;
   const unfinished = entries.find(({j}) => !j.reported)?.j;
   const autoError = status?.autoError || '';
   const legacyHold = hold === undefined && autoError.includes('存在未结算执行');
@@ -250,21 +255,12 @@ export default function App() {
   const reviewChannel = pendingMail?.channel ?? reviewRecord?.snapshot?.channel;
   const needsAction = entries.filter(({j}) => needsAttention(j, reviews)).length;
   const records = entries.filter(({j}) => recordFilter === '全部' || (recordFilter === '已完成'
-    ? j.reported && ['sent', 'request_submitted', 'unavailable'].includes(j.outcome || '')
+    ? j.reported && completedLocally(j)
     : needsAttention(j, reviews)));
   const stateLabel = recovery === 'report' ? '等待回填' : recovery ? '已暂停，查看任务页' : workState;
   const workHint = executionReady ? '等待网页已确认的任务，收到后自动执行'
     : '开始后持续接收网页已确认的任务';
-  const recordLabel = (j: JournalEntry) => {
-    if (j.outcome === 'unknown' && !needsAttention(j, reviews)) return '结果见网页';
-    if (isThunderbirdSend(j.snapshot) && !j.outcome && j.phase === 'claimed') return '已确认';
-    if (isLegacyGmailDraft(j.snapshot)) {
-      if (j.outcome === 'unknown' && j.reason_code === 'gmail_draft_opened') return '邮件待核对';
-      if (!j.outcome && j.phase === 'preflight') return '准备打开 Gmail';
-      if (!j.outcome && j.phase === 'gmail_handoff') return '正在打开 Gmail';
-    }
-    return outcomeLabels[j.outcome || j.phase] || '处理中';
-  };
+  const recordLabel = (j: JournalEntry) => executionLabel(j, reviews);
   const recordDetail = (j: JournalEntry) => {
     if (isMailChannel(j.snapshot?.channel) && j.outcome === 'unknown') {
       if (!needsAttention(j, reviews)) return '请到网页查看这封邮件的实际结果';
@@ -339,7 +335,7 @@ export default function App() {
           </View>
           {isMailChannel(reviewChannel) ? <>
             <Text style={styles.accountLabel}>{channelLabel(reviewChannel)} · {reviewRecord?.snapshot?.lead_name || '邮件待核对'}</Text>
-            <Text style={styles.small}>{mailReviewHint(channelLabel(reviewChannel))}</Text>
+            <Text style={styles.small}>{mailReviewHint(channelLabel(reviewChannel), pendingMail?.reason_code ?? reviewRecord?.reason_code)}</Text>
           </> : <Text style={styles.small}>{reviews === undefined ? '请到网页「客户沟通」查看实际状态。' : '请核实实际收发情况，再到网页「我的手机」记录结果。'}请勿重发原消息。</Text>}
           {reviewRecord && button('查看待核对记录', 'review-record', () => {
             setExpandedRecord(reviewRecord.id); setRecordFilter('需处理'); setTab('记录');
@@ -391,7 +387,7 @@ export default function App() {
 
         </View>
         </>}
-        {!!entries.length && <View style={styles.card}><View style={styles.sectionRow}><Text style={styles.heading}>最近结果</Text><Pressable accessibilityRole="button" onPress={() => setTab('记录')}><Text style={styles.link}>全部记录</Text></Pressable></View>{entries.slice(0, 3).map(({j}, index) => <View key={j.id + index} style={styles.resultRow}><View style={{flex:1}}><Text style={styles.accountLabel}>{j.snapshot.lead_name}</Text><Text style={styles.caption}>{channelLabel(j.snapshot.channel)} · {recordDetail(j) || recordLabel(j)}</Text></View><Text style={[styles.badge, j.outcome === 'sent' && styles.successBadge]}>{recordLabel(j)}</Text></View>)}</View>}
+        {!!entries.length && <View style={styles.card}><View style={styles.sectionRow}><Text style={styles.heading}>最近结果</Text><Pressable accessibilityRole="button" onPress={() => setTab('记录')}><Text style={styles.link}>全部记录</Text></Pressable></View>{entries.slice(0, 3).map(({j}, index) => <View key={j.id + index} style={styles.resultRow}><View style={{flex:1}}><Text style={styles.accountLabel}>{j.snapshot.lead_name}</Text><Text style={styles.caption}>{channelLabel(j.snapshot.channel)} · {recordDetail(j) || recordLabel(j)}</Text></View><Text style={[styles.badge, (j.outcome === 'sent' || j.outcome === 'submitted') && styles.successBadge]}>{recordLabel(j)}</Text></View>)}</View>}
       </>}
       {tab === '设备' && !panel && <>
         <View style={styles.card}><View style={styles.sectionRow}><View style={{flex:1}}><Text style={styles.deviceName}>{savedLabel}</Text><Text style={styles.small}>{paired ? '已绑定 Beacon' : '尚未配对'}</Text></View><Pressable accessibilityRole="button" onPress={() => setPanel('connection')}><Text style={styles.link}>编辑</Text></Pressable></View>{row('平台连接', platformLabel, () => setPanel('connection'))}{row('执行状态', stateLabel, () => setPanel('permissions'))}{row('连接详情', connectedAt || '尚未通信', () => setPanel('connection'))}</View>
@@ -483,17 +479,17 @@ export default function App() {
         </>}
         {panel === 'notifications' && (paired ? <ReplyNotifications /> : <View style={styles.card}><Text style={styles.small}>请先绑定手机，再设置回复通知。</Text>{button('绑定手机', 'go-pair', () => setPanel('connection'), true)}</View>)}
         {panel === 'about' && <View style={styles.card}><Image source={require('./assets/brand/logo.png')} style={{width:80,height:52,alignSelf:'center'}} resizeMode="contain" accessibilityLabel="小当家" /><Text style={styles.heading}>Beacon 手机助手</Text><Text style={styles.small}>版本 {expo.version} · 手机执行终端</Text><Text style={styles.small}>请在对应 App 中登录本人的工作账号。网页确认后，助手通过 Thunderbird 或社媒 App 执行并回填结果。</Text>
-          <Text style={styles.small}>邮件回复请在邮件应用中查看。如果发送结果待核对，{mailReviewHint('原邮件应用')}</Text>
+          <Text style={styles.small}>「已提交发送」表示已将邮件交给 Thunderbird。实际投递由邮件服务处理。邮件回复请在邮件应用中查看。如果发送结果待核对，{mailReviewHint('原邮件应用')}</Text>
           <Text style={styles.copyright}>© {new Date().getFullYear()} 南京小当家文化咨询有限公司</Text></View>}
       </>}
       {tab === '记录' && <>
         <View style={styles.filters}>{['全部', '已完成', '需处理'].map(f => <Pressable accessibilityRole="button" accessibilityState={{selected:recordFilter === f}} key={f} onPress={() => setRecordFilter(f)} style={[styles.filter,recordFilter === f && styles.selectedFilter]}><Text style={[styles.filterText,recordFilter === f && {color:RED}]}>{f}</Text></Pressable>)}</View>
         <View style={styles.sectionRow}><Text style={styles.sectionLabel}>本机最近记录</Text><Text style={styles.caption}>{records.length} 条</Text></View>
         {records.length ? records.map(({raw,j}) => <View key={j.id} style={styles.card}>
-          <Pressable accessibilityRole="button" accessibilityState={{expanded:expandedRecord === j.id}} onPress={() => setExpandedRecord(expandedRecord === j.id ? undefined : j.id)} style={styles.recordHeader}>{platformBadge(j.snapshot?.channel || 'whatsapp')}<View style={{flex:1}}><Text style={styles.accountLabel}>{j.snapshot?.lead_name || '未命名客户'}</Text><Text style={styles.caption}>{channelLabel(j.snapshot?.channel)} · {isLegacyGmailDraft(j.snapshot) ? '旧版预填邮件' : ACTIONS[j.snapshot?.action || 'direct_message']}</Text></View><Text style={[styles.badge, ['sent','request_submitted'].includes(j.outcome || '') && styles.successBadge]}>{recordLabel(j)}</Text></Pressable>
+          <Pressable accessibilityRole="button" accessibilityState={{expanded:expandedRecord === j.id}} onPress={() => setExpandedRecord(expandedRecord === j.id ? undefined : j.id)} style={styles.recordHeader}>{platformBadge(j.snapshot?.channel || 'whatsapp')}<View style={{flex:1}}><Text style={styles.accountLabel}>{j.snapshot?.lead_name || '未命名客户'}</Text><Text style={styles.caption}>{channelLabel(j.snapshot?.channel)} · {isLegacyGmailDraft(j.snapshot) ? '旧版预填邮件' : ACTIONS[j.snapshot?.action || 'direct_message']}</Text></View><Text style={[styles.badge, ['sent','submitted','request_submitted'].includes(j.outcome || '') && styles.successBadge]}>{recordLabel(j)}</Text></Pressable>
           <View style={styles.sectionRow}><Text style={styles.caption}>{j.reported ? j.outcome === 'unknown' ? '已上传记录，实际结果以网页核对为准' : '已回填 Beacon' : '尚未回填'}</Text><Text style={styles.caption}>{j.updated_at ? '更新于 ' + new Date(j.updated_at).toLocaleString() : '历史时间未记录'}</Text></View>
           {expandedRecord === j.id && <>{isMailChannel(j.snapshot?.channel) && <Text selectable style={styles.small}>发件人：{mailHistorySender(j.snapshot, j.verified_sender)} · 主题：{j.snapshot.subject}</Text>}<Text selectable style={styles.small}>收件人：{j.snapshot?.target}</Text><Text style={styles.message}>{j.snapshot?.body}</Text>{!!recordDetail(j) && <Text style={styles.small}>{recordDetail(j)}</Text>}{!isMailChannel(j.snapshot?.channel) && j.navigation_history?.map((step, index) => <Text key={index} style={styles.caption}>{index + 1}. {step}</Text>)}
-        {isMailChannel(j.snapshot?.channel) && j.outcome === 'unknown' && needsAttention(j, reviews) && <Text style={styles.small}>{mailReviewHint(channelLabel(j.snapshot.channel))}</Text>}
+        {isMailChannel(j.snapshot?.channel) && j.outcome === 'unknown' && needsAttention(j, reviews) && <Text style={styles.small}>{mailReviewHint(channelLabel(j.snapshot.channel), j.reason_code)}</Text>}
         {j.snapshot?.channel === 'gmail' && j.outcome === 'needs_action' && <Text style={styles.small}>旧版邮件任务请先核对 Gmail 中的实际记录。确认未发送后，在网页重新预览并确认。</Text>}
         {j.reported && isSocialChannel(j.snapshot?.channel || 'whatsapp') && <>
           {button('打开目标应用处理', 'open-' + j.id, () => Executor.openTarget(raw), true)}

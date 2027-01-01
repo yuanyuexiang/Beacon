@@ -46,7 +46,7 @@ function TasksInner() {
   const context = loadedContext?.lead.id === leadId ? loadedContext : undefined;
   const conversations = context ? loadedConversations.filter(c => !!c.archived === archivedView) : [];
   const [contactId,setContactId] = useState<string>(), [drafts,setDrafts] = useState<Record<string,Draft>>({});
-  const [error,setError] = useState<string>(), [notice,setNotice] = useState<string>();
+  const [error,setError] = useState<string>(), [notice,setNotice] = useState<string | {task_id:string; message:string}>();
   const [busy,setBusy] = useState(false), [details,setDetails] = useState(false), [replyOpen,setReplyOpen] = useState(false);
   const [manual,setManual] = useState<ManualPreview>(), [confirmed,setConfirmed] = useState(false);
   const calling = manual?.channel === "phone";
@@ -104,6 +104,8 @@ function TasksInner() {
     return () => {active=false;clearInterval(timer);window.removeEventListener("focus",tick);};
   },[refresh,busy]);
   const conversation=conversations.find(c => c.id===contactId);
+  const noticeText = typeof notice === "string" ? notice
+    : notice && conversation?.messages.some(m => m.task_id === notice.task_id && m.status === "queued") ? notice.message : undefined;
   const selected=context?.contacts.find(c => c.id===contactId);
   useEffect(() => {
     if(!canWrite || document.hidden || !conversation?.read_through || !leadId) return;
@@ -156,7 +158,7 @@ function TasksInner() {
     {modalContext}
     <HeroBand kicker="COMMUNICATION" title="客户沟通" subtitle="按客户和联系方式查看消息，继续发送与跟进。" extra={<Space wrap><Link href={back}><Button readOnlySafe>返回名单</Button></Link><Button readOnlySafe onClick={() => refresh().catch(e => setError(e.message))}>刷新消息</Button><Button readOnlySafe onClick={() => api<Record<string,string>[]>("/api/suppressions").then(setSuppression).catch(e => setError(e.message))}>抑制名单</Button></Space>} />
     {error && <Alert type="error" showIcon message={error} closable onClose={() => setError(undefined)} style={{marginBottom:12}} />}
-    {notice && <Alert type="success" showIcon message={notice} closable onClose={() => setNotice(undefined)} style={{marginBottom:12}} />}
+    {noticeText && <Alert type="success" showIcon message={noticeText} closable onClose={() => setNotice(undefined)} style={{marginBottom:12}} />}
     <MobileReplies onChanged={refresh} />
     <Space wrap style={{marginBottom:16}}>
       <Select aria-label="工作状态筛选" allowClear placeholder="全部工作状态" value={focus} style={{width:156}} options={FOCUS} disabled={editing || busy} onChange={v => navigate({focus:v,lead:undefined,contact:undefined,task:undefined,page:"1"})} />
@@ -187,7 +189,7 @@ function TasksInner() {
             <div className="conversation-compose-heading"><b>{selected.channel === "phone" ? "准备电话联系" : "写新消息"}</b><Typography.Text type="secondary">{selected.channel === "phone" ? "确认前请核对电话号码和拨打话术" : "确认前请核对联系人和消息内容"}</Typography.Text></div>
             {!activeDraft && <Button type="primary" loading={busy} disabled={!canWrite} onClick={() => act(startDraft)}>{selected.channel === "phone" ? "准备拨打／继续草稿" : "写消息／继续草稿"}</Button>}
             {Object.entries(drafts).filter(([,d]) => d.lead_id === leadId).map(([id,d]) => <div key={d.id} style={{display:id===contactId ? "block" : "none"}}>
-              <MessageComposer draft={d} assignees={owners} returnTo={back} sender={identity.sender} optOut={identity.optOut} resolveIdentity={identity.resolve} lockedRecipient conversation onChange={value => setDrafts(old => ({...old,[id]:value}))} onWorkingChange={(key,active) => {if(active) working.current.add(key);else working.current.delete(key);setEditing(working.current.size>0);}} onResultChange={async result => {await refresh();if(result && result.status!=="manual") {setNotice(result.message);await startDraft();}}} />
+              <MessageComposer draft={d} assignees={owners} returnTo={back} sender={identity.sender} optOut={identity.optOut} resolveIdentity={identity.resolve} lockedRecipient conversation onChange={value => setDrafts(old => ({...old,[id]:value}))} onWorkingChange={(key,active) => {if(active) working.current.add(key);else working.current.delete(key);setEditing(working.current.size>0);}} onResultChange={async result => {await refresh();if(result && result.status!=="manual") {setNotice(result.status==="mobile_queued" ? result : result.message);await startDraft();}}} />
             </div>)}
           </div>}
         </>}

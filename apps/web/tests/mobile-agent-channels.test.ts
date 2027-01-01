@@ -3,7 +3,9 @@ import {
   CHANNELS, PHONE_PROTOCOL, SOCIAL_CHANNELS, channelLabel, channelRows, isLegacyGmailDraft,
   isMailChannel, isSocialChannel, isThunderbirdSend, mailHistorySender, senderMatches, socialAccounts,
 } from '../../mobile-agent/lib/channels';
-import { mailReview, needsAttention, recoveryStep, type ExecutionHold } from '../../mobile-agent/lib/execution-hold';
+import {
+  completedLocally, executionLabel, mailReview, needsAttention, recoveryStep, type ExecutionHold,
+} from '../../mobile-agent/lib/execution-hold';
 
 const identity = { address: 'seller@work.example' };
 const current = { channel: 'gmail', protocol: 5, sender: 'Gmail 当前登录账号', sender_mode: 'current_app' };
@@ -76,6 +78,33 @@ describe('手机助手渠道账号', () => {
     expect(recoveryStep(false, review)).toBeNull();
     expect(needsAttention(result, [])).toBe(false);
     expect(needsAttention({ ...result, outcome: 'sent' }, [])).toBe(false);
+  });
+
+  it('Thunderbird 提交后本机完成，未上传时仅补传，历史发送回执仍显示已发送', () => {
+    const result = {
+      id: 'submitted', phase: 'click_attempted', snapshot: thunderbird, outcome: 'submitted',
+      reason_code: 'thunderbird_submitted', reported: true,
+    };
+    expect(executionLabel(result)).toBe('已提交发送');
+    expect(completedLocally(result)).toBe(true);
+    expect(needsAttention(result)).toBe(false);
+    expect(needsAttention({ ...result, reported: false })).toBe(true);
+    expect(recoveryStep(false)).toBeNull();
+    for (const reason_code of ['thunderbird_sent_confirmed', 'thunderbird_sent_folder_confirmed']) {
+      expect(executionLabel({ ...result, outcome: 'sent', reason_code })).toBe('已发送');
+    }
+  });
+
+  it.each([
+    ['failed', 'thunderbird_send_failed', '发送失败'],
+    ['unknown', 'thunderbird_compose_open', '需要检查'],
+    ['unknown', 'thunderbird_interrupted', '结果待核对'],
+  ])('Thunderbird %s %s 需处理，状态为 %s', (outcome, reason_code, label) => {
+    const result = { id: 'job', phase: 'click_attempted', snapshot: thunderbird, outcome, reason_code, reported: true };
+    expect(executionLabel(result)).toBe(label);
+    expect(needsAttention(result)).toBe(true);
+    expect(completedLocally(result)).toBe(false);
+    if (outcome === 'unknown') expect(executionLabel(result, [])).toBe('结果见网页');
   });
 
   it('Thunderbird 确认发送后仅补传未上传的回执，未点击时保留需处理状态', () => {

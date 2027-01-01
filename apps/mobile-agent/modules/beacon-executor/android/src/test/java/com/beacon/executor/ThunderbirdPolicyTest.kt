@@ -57,7 +57,7 @@ class ThunderbirdPolicyTest {
     }
     assertFalse(PhoneMail.needsReview("claimed"))
     assertFalse(PhoneMail.needsReview("preparing"))
-    assertEquals("thunderbird_sent_confirmed", ExecutionResultPolicy.resultReason(ThunderbirdDraft.SENT, "sent", "已发送"))
+    assertEquals("thunderbird_sent_confirmed", ExecutionResultPolicy.resultReason("thunderbird_sent_confirmed", "sent", "已发送"))
     assertEquals("send_unconfirmed", ExecutionResultPolicy.resultReason(null, "unknown", "交接中断"))
   }
 
@@ -93,25 +93,7 @@ class ThunderbirdPolicyTest {
     assertFalse(PhoneMail.isMail("instagram"))
   }
 
-  @Test fun onlyFreshSuccessAfterUndoIntervalCanBeRecorded() {
-    val receipt = ThunderbirdReceipt(500)
-    for (value in listOf("发送中", "已发送邮件", "Sending…", "Sent mail", "Sent", "已发送")) {
-      receipt.observe(550, value)
-    }
-    receipt.observe(499, "Message sent")
-    receipt.observe(500 + ThunderbirdReceipt.WAIT_MS + 1, "Sent")
-    assertFalse(receipt.confirmed(9000, true, false))
-    receipt.observe(700, "邮件已发送。")
-    assertFalse(receipt.confirmed(750, true, false))
-    assertFalse(receipt.confirmed(9000, false, false))
-    assertFalse(receipt.confirmed(9000, true, true))
-    assertTrue(receipt.confirmed(9000, true, false))
-    for (bad in listOf("已撤销", "发送失败", "Queued", "Queued for sending", "已加入发送队列", "Undone", "已加入发件箱")) {
-      val conflict = ThunderbirdReceipt(500)
-      conflict.observe(600, "Message sent")
-      conflict.observe(850, bad)
-      assertFalse(conflict.confirmed(9000, true, false))
-    }
+  @Test fun timeoutBeforeTheClickIsDistinctFromUncertainSend() {
     assertTrue(PhoneMail.needsReview("mail_checked", SendUncertain("timeout")))
     assertFalse(PhoneMail.needsReview("mail_checked", UiTimeout(false)))
   }
