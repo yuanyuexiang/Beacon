@@ -115,7 +115,7 @@ class PhoneService : AccessibilityService() {
   }
   @Synchronized fun startAutomatic() {
     check(!autoEnabled) { "自动执行已开启" }
-    check(!running && Journal(this).unfinished().isEmpty()) { "请先核对未完成记录，再开启自动执行" }
+    check(!running && Journal(this).use { it.unfinished() }.isEmpty()) { "请先核对未完成记录，再开启自动执行" }
     check(!Vault(this).disconnected()) { "请先连接平台" }
     check(ConnectionService.unlocked(this)) { "请先解锁手机" }
     ConnectionService.start(this)
@@ -133,7 +133,7 @@ class PhoneService : AccessibilityService() {
             val completedJob = autoJob
             if (completedJob != null) {
               // Retry only persisted result uploads; never repeat the external action.
-              if (Journal(this).unfinished().isNotEmpty()) {
+              if (Journal(this).use { it.unfinished() }.isNotEmpty()) {
                 recover()
                 Thread.sleep(5000)
                 continue
@@ -146,7 +146,7 @@ class PhoneService : AccessibilityService() {
               autoJob = null
               autoError = ""
             }
-            if (AutomaticPolicy.canClaim(autoEnabled && generation == autoGeneration, unlocked, running, Journal(this).unfinished().isNotEmpty())) {
+            if (AutomaticPolicy.canClaim(autoEnabled && generation == autoGeneration, unlocked, running, Journal(this).use { it.unfinished() }.isNotEmpty())) {
               val response = try { request("/claim", JSONObject()) } catch (e: java.io.IOException) {
                 autoError = "网络暂时不可用，正在自动重连"
                 Thread.sleep(5000)
@@ -157,7 +157,7 @@ class PhoneService : AccessibilityService() {
               val next = response.optJSONObject("job")
               if (next != null) {
                 // Persist a claimed job even if pause arrived during the HTTP request. Never replay it automatically.
-                next.put("phase", "claimed"); Journal(this).save(next)
+                next.put("phase", "claimed"); Journal(this).use { it.save(next) }
                 if (!autoEnabled || generation != autoGeneration) break
                 autoJob = next.getString("id")
                 execute(next.toString())
@@ -184,85 +184,26 @@ class PhoneService : AccessibilityService() {
   private fun <T> sendStep(fn: () -> T): T = try { ui(fn) } catch (e: UiTimeout) {
     throw ExecutionResultPolicy.sendStepError(e)
   }
-  private fun mailWindow(window: Int? = null): GmailCompose {
-    check(!stopRequested && ConnectionService.unlocked(this)) { "执行暂停或手机已锁屏" }
-    val page = GmailCompose(rootInActiveWindow ?: error("无法读取写信页"))
-    check(window == null || page.window == window) { "Gmail 写信窗口已改变" }
-    return page
-  }
-
-  private fun newMail(): GmailCompose {
-    ui {
-      check(ConnectionService.unlocked(this)) { "请先解锁手机" }
-      check(runCatching { mailWindow() }.isFailure) { "请先退出当前写信页，核对草稿后重试" }
-      GmailCompose.open(this)
-    }
-    repeat(24) {
-      Thread.sleep(300)
-      val page = ui { runCatching { mailWindow() }.getOrNull() }
-      if (page != null) return page
-    }
-    throw NeedsPhoneAction("无法识别 Gmail 发件地址，请检查登录和无障碍权限")
-  }
-
-  private fun fillMail(window: Int, message: GmailMessage, confirmSender: (GmailFields) -> Unit) {
-    fun current() = mailWindow(window).also {
-      check(it.from.equals(message.sender, true)) { "Gmail 写信期间发件账号发生变化，请核对本人账号" }
-    }
-    // Gmail changes the hierarchy as focus moves. Wait for each observed state,
-    // never repeat a write, suggestion selection or send action.
-    fun <T> step(delay: Long = 350, act: (GmailCompose) -> T): T {
-      Thread.sleep(delay)
-      return ui { act(current()) }
-    }
-    // Gmail may expose From before the WebView editor. Each step checks the
-    // original window and sender again before attempting the first focus.
-    awaitGmailEditor { step { it.focusBodyIfReady() } }
-    step { it.checkEmptyBody(); it.expand() }
-    step { it.focusTo() }
-    // Confirm off the UI thread. The next step re-reads the window, From and
-    // blank draft after the network round trip, before writing the recipient.
-    confirmSender(step { it.read() })
-    step { it.fillTo(message) }
-    step(750) { it.confirmTo(message) }
-    step { it.focusSubject(message) }
-    step { it.fillSubject(message) }
-    step { it.focusBody() }
-    step { it.fillBody(message) }
-    step(600) { it.expand() }
-    Thread.sleep(450)
-    ui { current().verifiedButton(message) }
-  }
-
   private fun executeMail(j: JSONObject, snapshot: JSONObject) {
-    val policy = GmailSenderPolicy(snapshot.getInt("protocol"), snapshot.getString("engine"),
-      snapshot.getString("action"), snapshot.optString("sender_mode"), snapshot.getString("sender"),
-      if (snapshot.isNull("binding_revision")) null else snapshot.getString("binding_revision"))
-    progress(j, "opening")
-    val page = newMail()
-    val window = page.window
-    val message = GmailMessage(page.from, snapshot.getString("target"),
+    val draft = GmailDraft(snapshot.getInt("protocol"), snapshot.getString("engine"),
+      snapshot.getString("action"), snapshot.optString("sender_mode"), snapshot.getString("target"),
       snapshot.getString("subject"), snapshot.getString("body"))
-    progress(j, "composing")
-    fillMail(window, message) { draft ->
-      policy.verify(draft) { from ->
-        request("/jobs/${j.getString("id")}/gmail-sender", attempt(j).put("sender", from)).optString("sender")
-      }
-      j.put("verified_sender", draft.sender)
-      Journal(this).use { it.save(j) }
-    }
-    check(!stopRequested) { "工作已暂停" }
-    j.put("phase", "preflight"); Journal(this).use { it.save(j) }
+    val intent = GmailCompose.intent(draft)
+    GmailCompose.checkAvailable(this, intent)
+    progress(j, "opening")
+    check(!stopRequested && ConnectionService.unlocked(this)) { "工作已暂停或手机已锁屏" }
+    j.put("phase", "preflight")
+    Journal(this).use { it.save(j) }
     request("/jobs/${j.getString("id")}/start", attempt(j))
-    sendStep {
-      val button = mailWindow(window).verifiedButton(message)
-      j.put("phase", "click_attempted"); Journal(this).use { it.save(j) }
-      check(!stopRequested && button.refresh() && button.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
-        "无法确认 Gmail 发送动作"
-      }
+
+    // Do not let another task take the foreground while the user reviews the draft.
+    pauseReceiving()
+    ui {
+      check(!stopRequested && ConnectionService.unlocked(this)) { "交接前工作已暂停或手机已锁屏" }
+      startActivity(intent)
     }
-    // Neither a transient snackbar nor leaving compose proves delivery (Undo / offline outbox).
-    settle(j, "unknown", "已请求 Gmail 发送。请核对本人的已发送、发件箱和撤销状态，在网页记录结果，不会自动重发。")
+    j.put("phase", GmailDraft.HANDOFF).put("reason_code", GmailDraft.OPENED)
+    settle(j, "unknown", GmailDraft.INSTRUCTIONS)
   }
 
   fun inspectAccount(channel: String): String {
@@ -338,7 +279,7 @@ class PhoneService : AccessibilityService() {
             val item = detail.getJSONObject(i); "${item.optJSONArray("loc")}: ${item.optString("msg")}"
           }.take(300) else ""
         } catch (_: Exception) { "" }
-        error("回填／执行检查失败（HTTP $code）${if (diagnostic.isBlank()) "" else "：$diagnostic"}")
+        throw DeviceHttpError(code, "回填／执行检查失败（HTTP $code）${if (diagnostic.isBlank()) "" else "：$diagnostic"}")
       }
       return JSONObject(conn.inputStream.bufferedReader().use { it.readText() })
     } finally { conn.disconnect() }
@@ -368,20 +309,20 @@ class PhoneService : AccessibilityService() {
       if (allowed) screenshot()?.takeIf { it.length <= 900000 }?.let { j.put("screenshot", it) }
     }
     j.put("outcome", status).put("detail", detail).put("reported", false)
-    Journal(this).save(j)
+    Journal(this).use { it.save(j) }
     val payload = attempt(j).put("status", status).put("detail", detail).put("reason_code", j.getString("reason_code"))
     if (j.has("screenshot")) payload.put("screenshot", j.getString("screenshot"))
     request("/jobs/${j.getString("id")}/result", payload)
     j.remove("screenshot")
-    j.put("reported", true); Journal(this).save(j)
+    j.put("reported", true); Journal(this).use { it.save(j) }
   }
   @Synchronized fun execute(raw: String) {
     check(!running) { "已有执行中的任务" }
     val j = JSONObject(raw)
-    val pending = Journal(this).unfinished()
+    val pending = Journal(this).use { it.unfinished() }
     check(pending.size == 1 && pending[0].getString("id") == j.getString("id") && pending[0].optString("phase") == "claimed") { "本机已有执行日志，请先核对恢复，不会重复发送" }
     running = true; stopRequested = false
-    j.put("phase", "preparing"); Journal(this).save(j)
+    j.put("phase", "preparing"); Journal(this).use { it.save(j) }
     thread(name = "beacon-phone-execution") {
       var clickAttempted = false
       try {
@@ -390,10 +331,11 @@ class PhoneService : AccessibilityService() {
         if (platform == "gmail") {
           try { executeMail(j, snapshot) } catch (e: Exception) {
             if (j.has("outcome")) throw e
-            if (j.optString("phase") in setOf("preflight", "click_attempted"))
-              throw SendUncertain("发件步骤中断，请核对 Gmail 已发送、发件箱和草稿，不会自动重发")
-            val advice = if (j.has("verified_sender")) "未点击发送，请核对草稿" else "尚未填写客户资料，未发送邮件"
-            throw NeedsPhoneAction((e.message ?: "请检查 Gmail") + "。$advice")
+            if (GmailDraft.needsReview(j.optString("phase"), e)) {
+              pauseReceiving()
+              throw SendUncertain("未能确认 Gmail 写信页是否打开。助手不会点击发送，请检查手机后在网页核对结果。")
+            }
+            throw NeedsPhoneAction((e.message ?: "请检查 Gmail") + "。尚未向 Gmail 交接邮件")
           }
           return@thread
         }
@@ -433,13 +375,13 @@ class PhoneService : AccessibilityService() {
         check(!stopRequested)
         // Permission is checked first. Only the persisted final click boundary is uncertain on recovery.
         seedReplies(j, ui { PlatformAdapters.incoming(root(), snapshot) })
-    j.put("phase", "preflight"); Journal(this).save(j)
+    j.put("phase", "preflight"); Journal(this).use { it.save(j) }
         request("/jobs/${j.getString("id")}/start", attempt(j))
         sendStep {
           val r = root(); check(!stopRequested && target(r, j)) { "目标改变或已暂停" }
           check(nodes(r, "entry").singleOrNull()?.text?.toString() == body) { "消息已改变" }
           val sendButton = nodes(r, "send").singleOrNull() ?: error("未找到发送按钮")
-          j.put("phase", "click_attempted"); Journal(this).save(j); clickAttempted = true
+          j.put("phase", "click_attempted"); Journal(this).use { it.save(j) }; clickAttempted = true
           check(PlatformAdapters.click(sendButton)) { "发送点击未完成" }
         }
         var observed = false
@@ -522,7 +464,7 @@ class PhoneService : AccessibilityService() {
   }
   private fun progress(j: JSONObject, stage: String) {
     check(!stopRequested) { "执行已暂停" }
-    j.put("progress", stage); Journal(this).save(j)
+    j.put("progress", stage); Journal(this).use { it.save(j) }
     request("/jobs/${j.getString("id")}/progress", attempt(j).put("stage", stage))
   }
   private fun observation(): JSONObject = ui {
@@ -619,7 +561,7 @@ class PhoneService : AccessibilityService() {
     while (feedback.length() > 12) feedback.remove(0)
     history.put(summary)
     while (history.length() > 12) history.remove(0)
-    j.put("navigation_history", history); Journal(this).save(j)
+    j.put("navigation_history", history); Journal(this).use { it.save(j) }
     request("/jobs/${j.getString("id")}/progress", attempt(j).put("stage", "finding_entry").put("detail", outcome).put("navigation_history", history))
     return dispatched
   }
@@ -758,7 +700,7 @@ class PhoneService : AccessibilityService() {
       } else if (action == "send") {
         check(filled && !attempted) { "消息尚未填写或发送已尝试" }
         seedReplies(j, ui { PlatformAdapters.incoming(root(), snapshot) })
-        j.put("phase", "preflight"); Journal(this).save(j)
+        j.put("phase", "preflight"); Journal(this).use { it.save(j) }
         request("/jobs/${j.getString("id")}/start", attempt(j))
         sendStep {
           check(!stopRequested && observation().getString("screen_id") == id) { "页面已变化或执行已暂停" }
@@ -767,7 +709,7 @@ class PhoneService : AccessibilityService() {
           val node = PlatformAdapters.flatten(r).getOrNull(nodeId) ?: error("发送控件已变化")
           check(node.isEnabled && !node.isEditable && !node.isPassword) { "发送控件不可用" }
           // Persist BEFORE dispatch; never retry this action even when Android returns false.
-          j.put("phase", "click_attempted"); Journal(this).save(j); attempted = true
+          j.put("phase", "click_attempted"); Journal(this).use { it.save(j) }; attempted = true
           check(PlatformAdapters.click(node)) { "发送结果不确定" }
         }
       } else if (action == "tap") {
@@ -814,7 +756,7 @@ class PhoneService : AccessibilityService() {
       while (history.length() > 12) history.remove(0)
       feedback.put(JSONObject().put("action", action).put("target", entry?.optString("text").orEmpty().take(200)).put("dispatched", true).put("changed", changed).put("appeared", org.json.JSONArray(delta.first.map { it.take(200) })).put("disappeared", org.json.JSONArray(delta.second.map { it.take(200) })))
       while (feedback.length() > 12) feedback.remove(0)
-      j.put("navigation_history", history); Journal(this).save(j)
+      j.put("navigation_history", history); Journal(this).use { it.save(j) }
       request("/jobs/${j.getString("id")}/progress", attempt(j).put("stage", if (attempted) "verifying_send" else "finding_entry").put("detail", advice.optString("detail")).put("navigation_history", history))
     }
     settle(j, if (attempted) "unknown" else "needs_action", "本轮执行已结束，步骤和截图保留，可人工接管")
@@ -856,14 +798,14 @@ class PhoneService : AccessibilityService() {
     if (!sendReady) throw NeedsPhoneAction("消息已填入但未找到唯一发送按钮，请人工核对；系统未点击发送")
     check(!stopRequested) { "执行已暂停" }
     seedReplies(j, ui { PlatformAdapters.incoming(root(), snapshot) })
-    j.put("phase", "preflight"); Journal(this).save(j)
+    j.put("phase", "preflight"); Journal(this).use { it.save(j) }
     request("/jobs/${j.getString("id")}/start", attempt(j))
     sendStep {
       val r = root()
       check(!stopRequested && PlatformAdapters.header(r, snapshot) != null) { "目标改变或已暂停" }
       check(PlatformAdapters.input(r)?.text?.toString() == body) { "消息已改变" }
       val send = PlatformAdapters.sendButton(r) ?: error("发送按钮已变化")
-      j.put("phase", "click_attempted"); Journal(this).save(j)
+      j.put("phase", "click_attempted"); Journal(this).use { it.save(j) }
       if (PlatformAdapters.linkedinForm(r)) {
         // This Compose form rejects ACTION_CLICK. Dispatch ONE gesture as the primary
         // action; never fall back after an ambiguous click that might already submit.
@@ -914,8 +856,14 @@ class PhoneService : AccessibilityService() {
     running = true
     thread {
       try {
-        for (j in Journal(this).unfinished()) {
-          try { settle(j, j.optString("outcome", if (j.optString("phase") == "click_attempted" || j.optJSONObject("snapshot")?.optString("channel") == "gmail" && j.optString("phase") == "preflight") "unknown" else "failed"), j.optString("detail", "进程中断，请核对实际发送记录及草稿")) } catch (e: Exception) { autoError = e.message ?: "结果尚未回填，请稍后重试" }
+        for (j in Journal(this).use { it.unfinished() }) {
+          val phase = j.optString("phase")
+          val gmail = j.optJSONObject("snapshot")?.optString("channel") == "gmail"
+          val review = phase == "click_attempted" || gmail && GmailDraft.needsReview(phase)
+          val fallback = if (gmail && !review) "任务中断，尚未交接至 Gmail" else "进程中断，请核对实际发送记录及草稿"
+          try {
+            settle(j, j.optString("outcome", if (review) "unknown" else "failed"), j.optString("detail", fallback))
+          } catch (e: Exception) { autoError = e.message ?: "结果尚未回填，请稍后重试" }
         }
       } finally { running = false }
     }

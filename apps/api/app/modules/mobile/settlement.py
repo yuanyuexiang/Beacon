@@ -4,6 +4,7 @@ from typing import TYPE_CHECKING
 
 from fastapi import HTTPException
 
+from app.modules.mobile import mail
 from app.modules.mobile.models import Execution
 from app.modules.mobile.results import screenshot_jpeg
 from app.modules.sales import service
@@ -97,7 +98,10 @@ def reconcile(j: Execution, t: ManualTask, body: "Resolution", username: str) ->
         # 手机 Gmail 由确认人本人的设备执行，代为核对的人单独记在 resolution.by。
         sender = j.confirmed_by if j.snapshot.get("channel") == "gmail" else username
         t.status, t.sent_recorded_at, t.sent_by = TaskStatus.sent_manual, service.now(), sender
-        t.sent_at = j.started_at or j.finished_at
+        # 写信页打开的时间不能作为发件时间。人工发送没有服务商时间戳，按核对时间登记。
+        t.sent_at = (
+            t.sent_recorded_at if j.snapshot.get("engine") == mail.COMPOSE_ENGINE else j.started_at or j.finished_at
+        )
         t.status_reason = "人工核对手机发送结果：" + body.reason
     elif t.status == TaskStatus.paused and t.status_reason == "设备迟到结果与人工核对不一致，请再次核对":
         t.status_reason = "人工核对未发出，恢复前请复核联系条件"

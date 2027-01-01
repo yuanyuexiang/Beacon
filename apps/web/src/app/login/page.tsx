@@ -80,7 +80,7 @@ export default function LoginPage() {
             <Button type="primary" htmlType="submit" block loading={loading} style={{ height: 46, fontSize: 15, fontWeight: 600, boxShadow: "0 8px 20px rgba(207,1,14,0.25)" }}>登 录</Button>
           </Form>
           <div style={{ marginTop: 28, padding: "12px 14px", background: "#faf7f2", borderLeft: `3px solid ${GOLD}`, borderRadius: 4, fontSize: 12, color: "#6b6b6b", lineHeight: 1.7 }}>
-            Gmail 邮件经预览确认后发送；其他渠道由销售执行并回填。评分与排序不代表成交概率。
+            手机 Gmail 预填邮件后，请在手机核对并发送，再回网页记录结果。评分与排序不代表成交概率。
           </div>
           <div style={{ marginTop: 36, fontSize: 12, color: "#9a9a9a", textAlign: "center" }}>© 南京小当家文化咨询有限公司 · 销售线索工作台 验证版</div>
         </div>

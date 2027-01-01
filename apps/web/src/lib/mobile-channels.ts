@@ -19,6 +19,30 @@ export function pairingAddress(current: string, saved: string | null, origin: st
   return local ? saved || configured || '' : origin;
 }
 export type ExecutionPhone = { gmail?: {address: string; revision: string} | null; id: string; label: string; status: string; online?: boolean; capabilities?: { protocol?: number; installed?: string[]; accounts?: Record<string,string>; accessibility?: boolean; unlocked?: boolean | null } };
+export const GMAIL_PREFILL_ENGINE = 'gmail-compose-v3';
+export function supportsGmailPrefill(phone: ExecutionPhone): boolean {
+  return (phone.capabilities?.protocol ?? 1) >= 6;
+}
+
+// 历史任务按当次快照展示，不能根据手机当前版本判断是否已经打开了写信页。
+export function gmailDraftOpened(engine: string | undefined | null, status: string, reason?: string | null) {
+  return engine === GMAIL_PREFILL_ENGINE && status === 'unknown' && reason === 'gmail_draft_opened';
+}
+
+export function activeGmailPrefill(engine: string | undefined | null, status: string) {
+  return engine === GMAIL_PREFILL_ENGINE && ['queued', 'claimed', 'sending', 'unknown'].includes(status);
+}
+
+export function gmailPrefillStatus(engine: string | undefined | null, status: string, reason?: string | null) {
+  if (engine !== GMAIL_PREFILL_ENGINE) return;
+  if (status === 'sending') return '正在打开 Gmail';
+  if (status === 'failed' && reason === 'gmail_draft_opened') return '已核对 · 未发出';
+  if (gmailDraftOpened(engine, status, reason)) return '已交给 Gmail · 待核对';
+}
+
+export function canChooseGmailPhone(phone: ExecutionPhone, hasBinding: boolean) {
+  return !hasBinding || !!phone.gmail?.address || supportsGmailPrefill(phone);
+}
 function needsGmailUpgrade(phone: ExecutionPhone): boolean {
   const protocol = phone.capabilities?.protocol ?? 1;
   // 旧协议只能继续用已经核对过发件人的设备。
@@ -33,7 +57,9 @@ export function phoneAccounts(phone: ExecutionPhone & { account?: string | null 
     // Gmail 地址只取自服务端的执行核对记录，不接受心跳上报的账号昵称。
     const name = platform === 'gmail' ? phone.gmail?.address : names[platform];
     if (!name && !installed.includes(platform)) return [];
-    const account = platform === 'gmail' && needsGmailUpgrade(phone)
+    const account = platform === 'gmail' && supportsGmailPrefill(phone)
+      ? installed.includes('gmail') ? '在手机核对并发送' : '未安装'
+      : platform === 'gmail' && needsGmailUpgrade(phone)
       ? '请升级手机助手'
       : name || '使用 App 当前账号';
     return [{ platform, label, account }];
@@ -53,8 +79,8 @@ export function phoneUnavailableReason(phone: ExecutionPhone, platform?: string)
 
 export function executionPhoneId(phones: ExecutionPhone[], platform?: string, previous?: string): string | undefined {
   const visible = phones.filter(phone => phone.status !== 'revoked');
-  const checked = platform === 'gmail' ? visible.filter(phone => phone.gmail?.address) : [];
-  const eligible = checked.length ? checked : visible;
+  const hasBinding = visible.some(phone => phone.gmail?.address);
+  const eligible = platform === 'gmail' ? visible.filter(phone => canChooseGmailPhone(phone, hasBinding)) : visible;
   if (previous && eligible.some(phone => phone.id === previous)) return previous;
   const ready = eligible.filter(phone => !phoneUnavailableReason(phone, platform));
   if (ready.length === 1) return ready[0].id;

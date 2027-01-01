@@ -1,4 +1,4 @@
 <resources>
   <string name="beacon_accessibility_label">Beacon 手机执行</string>
-  <string name="beacon_accessibility_description">在你确认任务后，核对目标应用、账号和内容，填写并发送已确认的消息或邮件。使用 Gmail 时，先在写信页核对当前发件地址，不读取收件箱。可随时在 Beacon 手机助手暂停。</string>
+  <string name="beacon_accessibility_description">在你确认任务后，核对目标应用、账号和内容，填写并发送已确认的社媒消息。邮件仅打开 Gmail 写信页，由你核对并手动发送。可随时在 Beacon 手机助手暂停。</string>
 </resources>

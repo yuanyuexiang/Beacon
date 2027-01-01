@@ -4,9 +4,9 @@ import { expo } from './app.json';
 import Ionicons from '@expo/vector-icons/Ionicons';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { router, useLocalSearchParams } from 'expo-router';
-import { needsAttention, recoveryStep, type ExecutionHold, type LocalResult } from './lib/execution-hold';
+import { gmailDraftReview, needsAttention, recoveryStep, type ExecutionHold, type LocalResult } from './lib/execution-hold';
 import {
-  ACTIONS, CHANNELS, channelLabel, channelRows, gmailHistorySender, isSocialChannel, senderMatches, socialAccounts,
+  ACTIONS, CHANNELS, PHONE_PROTOCOL, channelLabel, channelRows, gmailHistorySender, isGmailDraft, isSocialChannel, senderMatches, socialAccounts,
   type GmailIdentity, type SenderSnapshot,
 } from './lib/channels';
 import PermissionGuide, { accessibilityLabel } from './PermissionGuide';
@@ -15,7 +15,10 @@ import PairingScanner from './PairingScanner';
 import { PairingTicket, pairingServer, parsePairingTicket } from './lib/pairing';
 import Executor, { PhoneStatus } from './modules/beacon-executor';
 
-type Job = { id: string; attempt: number; lease: string; snapshot: SenderSnapshot & { target: string; body: string; lead_name: string; action?: string; subject?: string } };
+type Job = { id: string; attempt: number; lease: string; snapshot: SenderSnapshot & { target: string; body: string; lead_name: string; subject?: string } };
+type JournalEntry = LocalResult & { navigation_history?: string[]; detail?: string; updated_at?: number; snapshot: Job['snapshot']; verified_sender?: string };
+const gmailInstruction = '请在 Gmail 核对发件账号、收件人、主题和正文，确认后手动点发送。';
+const gmailReviewHint = '请核对 Gmail 的已发送、发件箱和草稿，再到网页「我的手机」记录结果。请勿重复发送。';
 const RED = '#cf010e';
 async function request(url: string, options: RequestInit) {
   const controller = new AbortController();
@@ -135,14 +138,17 @@ export default function App() {
   }, [call]);
   const canRefresh = initialized && paired && connected && !connectionPaused && !status?.running;
   const idle = canRefresh && !status?.autoEnabled;
+  const gmailReviewId = gmailDraftReview(reviews)?.id;
   useEffect(() => {
     if (!canRefresh) return;
     const refresh = () => { void checkQueue().catch(() => { /* Keep the last known blocker until a successful check. */ }); };
     refresh();
     const sub = AppState.addEventListener('change', state => { if (state === 'active') refresh(); });
-    const timer = idle && hold?.id ? setInterval(refresh, 5000) : undefined;
+    const timer = (idle && hold?.id) || gmailReviewId ? setInterval(() => {
+      if (AppState.currentState === 'active') refresh();
+    }, 5000) : undefined;
     return () => { sub.remove(); if (timer) clearInterval(timer); };
-  }, [canRefresh, idle, hold?.id, checkQueue, status?.autoError, status?.journal]);
+  }, [canRefresh, idle, hold?.id, gmailReviewId, checkQueue, status?.autoError, status?.journal]);
   async function action(key: string, fn: () => Promise<void>) { if (busy) return; Keyboard.dismiss(); setBusy(key); setNotice(''); try { await fn(); inspect(); } catch (e) { const message = e instanceof Error ? e.message : String(e); setNotice(message.replace(/^[\s\S]*Caused by:\s*(?:java\.lang\.[A-Za-z]+Exception:\s*)?/, '')); if (key === 'pair') Alert.alert('未能配对', message); } finally { setBusy(''); } }
   const heartbeat = useCallback(async (active: boolean, phoneLabel = savedLabel) => {
     const device = Executor.status();
@@ -150,7 +156,7 @@ export default function App() {
       label: phoneLabel.trim() || device.deviceName, account,
       accounts: socialAccounts({ ...accounts, whatsapp: account }),
       installed: device.installed, ready: active, accessibility: device.accessibility, unlocked: device.unlocked,
-      app_version: expo.version, protocol: 5,
+      app_version: expo.version, protocol: PHONE_PROTOCOL,
     });
     if (Executor.connectionPaused()) return response;
     setConnected(true); setConnectionError(''); setConnectedAt(new Date().toLocaleTimeString());
@@ -204,14 +210,14 @@ export default function App() {
     setNotice('已解除绑定，可以扫描另一平台的配对码。');
   }
   function clearGmailIdentity(identity: GmailIdentity) {
-    Alert.alert('清除上次识别的发件账号？',
-      `将清除 ${identity.address} 的记录，并取消尚未开始的手机邮件。请先在 Gmail 切换至本人工作账号，再到网页重新预览、确认邮件。`,
+    Alert.alert('清除旧版发件账号记录？',
+      `将清除 ${identity.address} 的记录，并取消使用该记录的旧版待发任务。此操作不会切换或退出 Gmail 账号。`,
       [
         { text: '取消', style: 'cancel' },
         { text: '清除', style: 'destructive', onPress: () => void action('clear-gmail', async () => {
           await call('/gmail', { address: null, expected_revision: identity.revision });
           setGmail(undefined);
-          setNotice('已清除上次识别。下次执行邮件时会自动核对当前发件账号。');
+          setNotice('旧记录已清除。发送前请在 Gmail 核对本人工作账号。');
           await checkQueue().catch(() => { /* Status refresh will retry when the app returns to the foreground. */ });
         }) },
       ]);
@@ -240,7 +246,7 @@ export default function App() {
   const workState = status?.running ? '正在执行' : status?.autoEnabled && !status.unlocked ? '等待解锁' : executionReady ? status?.autoEnabled ? '自动执行中' : '已就绪' : checksPassed ? '可开始工作' : '待运行检查';
   const platformLabel = !paired ? '未绑定' : connectionPaused ? '已断开' : connected ? '已连接' : connectionError ? '连接中断' : '连接中';
   const row = (title: string, detail: string, onPress: () => void) => <Pressable accessibilityRole="button" onPress={onPress} style={styles.settingRow}><Text style={styles.rowTitle}>{title}</Text><Text style={styles.rowDetail}>{detail}</Text></Pressable>;
-  const entries: { raw: string; j: { id: string; phase: string; navigation_history?: string[]; outcome?: string; detail?: string; reported?: boolean; updated_at?: number; snapshot: Job['snapshot']; verified_sender?: string } }[] = (status?.history || []).flatMap(raw => { try { return [{ raw, j: JSON.parse(raw) }]; } catch { return []; } });
+  const entries: { raw: string; j: JournalEntry }[] = (status?.history || []).flatMap(raw => { try { return [{ raw, j: JSON.parse(raw) }]; } catch { return []; } });
   const completed = entries.filter(({j}) => ['sent', 'request_submitted', 'unavailable'].includes(j.outcome || '')).length;
   const unfinished = entries.find(({j}) => !j.reported)?.j;
   const autoError = status?.autoError || '';
@@ -248,14 +254,30 @@ export default function App() {
   const recovery = idle ? recoveryStep(!!unfinished, hold) : null;
   const interrupted = unfinished || entries.find(({j}) => j.id === hold?.id)?.j;
   const reviewCount = reviews?.length ?? entries.filter(({j}) => j.outcome === 'unknown' && j.reported).length;
-  const reviewRecord = entries.find(({j}) => j.reported && j.outcome === 'unknown' && needsAttention(j, reviews))?.j;
+  const reviewRecord = entries.find(({j}) => gmailReviewId ? j.id === gmailReviewId
+    : j.reported && j.outcome === 'unknown' && needsAttention(j, reviews))?.j;
   const needsAction = entries.filter(({j}) => needsAttention(j, reviews)).length;
   const records = entries.filter(({j}) => recordFilter === '全部' || (recordFilter === '已完成'
     ? j.reported && ['sent', 'request_submitted', 'unavailable'].includes(j.outcome || '')
     : needsAttention(j, reviews)));
   const stateLabel = recovery === 'report' ? '等待回填' : recovery ? '已暂停，查看任务页' : workState;
-  const recordLabel = (j: LocalResult) => j.outcome === 'unknown' && !needsAttention(j, reviews)
-    ? '结果见网页' : outcomeLabels[j.outcome || j.phase] || '处理中';
+  const composingGmail = isGmailDraft(job?.snapshot);
+  const hasGmail = status?.installed?.includes('gmail');
+  const workHint = gmailReviewId && connected ? executionReady ? '正在接收其他渠道任务，下一封邮件等待网页核对' : '请先处理当前邮件，再继续工作领取其他渠道任务'
+    : executionReady ? hasGmail ? '等待网页已确认的任务，Gmail 由本人点发送' : '等待网页已确认的任务，收到后自动执行'
+    : '开始后持续接收网页已确认的任务';
+  const recordLabel = (j: JournalEntry) => {
+    if (j.outcome === 'unknown' && !needsAttention(j, reviews)) return '结果见网页';
+    if (isGmailDraft(j.snapshot)) {
+      if (j.outcome === 'unknown' && j.reason_code === 'gmail_draft_opened') return '邮件待核对';
+      if (!j.outcome && j.phase === 'preflight') return '准备打开 Gmail';
+      if (!j.outcome && j.phase === 'gmail_handoff') return '正在打开 Gmail';
+    }
+    return outcomeLabels[j.outcome || j.phase] || '处理中';
+  };
+  const recordDetail = (j: JournalEntry) =>
+    isGmailDraft(j.snapshot) && j.outcome === 'unknown' && !needsAttention(j, reviews)
+      ? '请到网页查看这封邮件的实际结果' : j.detail;
   const legacyHint = '当前服务器仍要求先核对，请在网页「客户沟通」筛选「结果待核对」，核实实际收发情况后记录结果。升级服务器后可继续处理其他消息。';
   const platformBadge = (platform: string) => platform === 'gmail'
     ? <View style={[styles.platformIcon, { backgroundColor: '#fff0ee' }]}><Ionicons name="mail-outline" size={22} color="#bb4338" /></View>
@@ -311,7 +333,7 @@ export default function App() {
             <Text style={styles.workTitle}>{busy === 'work' ? '检查中' : status?.running ? '正在执行' : executionReady ? '工作中' : !paired ? '绑定手机' : status?.autoEnabled ? (!connected ? '等待连接' : !status?.unlocked ? '等待解锁' : '等待就绪') : !connected ? '重新连接' : needsAccess ? '检查权限' : hasWorked ? '继续工作' : '开始工作'}</Text>
             <Text style={styles.workSubtitle}>{status?.autoEnabled ? '点击暂停领取' : !paired ? '扫码或输入配对码' : !connected ? '恢复连接后开始工作' : needsAccess ? accessibilityLabel(status) : '连接 · 检查 · 接收任务'}</Text>
           </Pressable>
-          <Text style={styles.workHint}>{status?.running ? '正在处理当前任务，请保持屏幕解锁' : executionReady ? '等待网页已确认的任务，收到后自动执行' : status?.autoEnabled ? (!connected ? '工作模式保持开启，网络恢复后自动接收任务' : !status?.unlocked ? '工作模式保持开启，解锁后自动继续' : '工作模式保持开启，请处理下方运行检查') : needsAccess ? '查看无障碍服务状态和受限设置说明' : '开始后持续接收网页已确认的任务'}</Text>
+          <Text style={styles.workHint}>{status?.running ? '正在处理当前任务，请保持屏幕解锁' : status?.autoEnabled && !executionReady ? (!connected ? '工作模式保持开启，网络恢复后自动接收任务' : !status?.unlocked ? '工作模式保持开启，解锁后自动继续' : '工作模式保持开启，请处理下方运行检查') : needsAccess ? '查看无障碍服务状态和受限设置说明' : workHint}</Text>
         </View>}
         {reviewCount > 0 && !legacyHold && <View style={styles.card}>
           <View style={styles.sectionRow}>
@@ -320,7 +342,11 @@ export default function App() {
               <Text style={styles.link}>刷新</Text>
             </Pressable>
           </View>
-          <Text style={styles.small}>{reviews === undefined ? '请到网页「客户沟通」查看实际状态。' : '不影响其他任务。请核实实际收发情况，再到网页「我的手机」记录结果。'}请勿重发原消息。</Text>
+          {gmailReviewId ? <>
+            <Text style={styles.accountLabel}>Gmail · {reviewRecord?.snapshot?.lead_name || '邮件待核对'}</Text>
+            <Text style={styles.small}>助手只预填邮件，发送需要本人操作。{gmailReviewHint}</Text>
+            <Text style={styles.caption}>记录结果后才能领取下一封邮件。其他渠道可继续工作。</Text>
+          </> : <Text style={styles.small}>{reviews === undefined ? '请到网页「客户沟通」查看实际状态。' : '请核实实际收发情况，再到网页「我的手机」记录结果。'}请勿重发原消息。</Text>}
           {reviewRecord && button('查看待核对记录', 'review-record', () => {
             setExpandedRecord(reviewRecord.id); setRecordFilter('需处理'); setTab('记录');
           }, true)}
@@ -344,16 +370,35 @@ export default function App() {
         {!recovery && <>
         <View style={styles.sectionRow}><Text style={styles.sectionLabel}>当前任务</Text><Text style={styles.caption}>{stateLabel}</Text></View>
         <View style={styles.card}>
-          {job ? <><View style={styles.sectionRow}><Text style={styles.sectionLabel}>{channelLabel(job.snapshot.channel)} · {ACTIONS[job.snapshot.action || "direct_message"]}</Text><Text style={styles.badge}>待确认</Text></View><Text style={styles.deviceName}>{job.snapshot.lead_name}</Text><Text>本方：{job.snapshot.sender}</Text><Text>发送至：{job.snapshot.target}</Text>{job.snapshot.subject && <Text>主题：{job.snapshot.subject}</Text>}<Text style={styles.message}>{job.snapshot.body}</Text>
-            {button('确认执行这条消息', 'execute', () => {
-              if (!ready || !senderMatches(job.snapshot, account, accounts, gmail)) throw new Error('请先核对本方账号并开启执行');
-              Alert.alert('确认手机执行', `本方账号 ${job.snapshot.sender}\n发送至 ${job.snapshot.target}${job.snapshot.subject ? '\n主题 ' + job.snapshot.subject : ''}\n\n${job.snapshot.body}`, [{ text: '返回', style: 'cancel' }, { text: '执行', onPress: () => { try { Executor.execute(JSON.stringify(job)); setJob(undefined); setNotice('正在目标应用执行，请保持手机解锁。返回此页查看结果；需要处理时会保留消息。'); } catch (e) { setNotice(String(e)); } } }]);
-            })}</> : <><Text>{status?.running ? '正在执行，请保持解锁' : '暂无正在处理的任务'}</Text>{!status?.running && executionReady && !status?.autoEnabled && button('领取已确认任务', 'claim', async () => { if (!ready) throw new Error('请先完成运行检查'); await heartbeat(true); const data = await call('/claim', {}); if (!data.job) { setNotice(data.blocked || '暂时没有已确认任务'); return; } Executor.stage(JSON.stringify(data.job)); setJob(data.job); })}</>}
-          {!job && !status?.running && <Text style={styles.small}>{pending ? `网页已确认 ${pending} 条任务，等待领取` : '网页确认消息后，手机自动领取并执行，无需逐条操作。'}</Text>}
+          {job ? <>
+            <View style={styles.sectionRow}><Text style={styles.sectionLabel}>{channelLabel(job.snapshot.channel)} · {composingGmail ? '预填邮件' : ACTIONS[job.snapshot.action || 'direct_message']}</Text><Text style={styles.badge}>待确认</Text></View>
+            <Text style={styles.deviceName}>{job.snapshot.lead_name}</Text>
+            {composingGmail ? <Text style={styles.small}>{gmailInstruction}</Text> : <Text>本方：{job.snapshot.sender}</Text>}
+            <Text>发送至：{job.snapshot.target}</Text>
+            {job.snapshot.subject && <Text>主题：{job.snapshot.subject}</Text>}
+            <Text style={styles.message}>{job.snapshot.body}</Text>
+            {job.snapshot.channel === 'gmail' && !composingGmail
+              ? <Text style={styles.notice}>旧版邮件任务无法继续，请回网页重新预览并确认。</Text>
+              : button(composingGmail ? '打开 Gmail 写信页' : '确认执行这条消息', 'execute', () => {
+                if (!ready || !senderMatches(job.snapshot, account, accounts)) throw new Error('请先核对本方账号并开启执行');
+                const from = composingGmail ? gmailInstruction : `本方账号 ${job.snapshot.sender}`;
+                Alert.alert(composingGmail ? '确认预填邮件' : '确认手机执行', `${from}\n发送至 ${job.snapshot.target}${job.snapshot.subject ? '\n主题 ' + job.snapshot.subject : ''}\n\n${job.snapshot.body}`, [
+                  { text: '返回', style: 'cancel' },
+                  { text: composingGmail ? '打开 Gmail' : '执行', onPress: () => {
+                    try {
+                      Executor.execute(JSON.stringify(job));
+                      setJob(undefined);
+                      setNotice(composingGmail ? '' : '正在目标应用执行，请保持手机解锁。返回此页查看结果，需要处理时会保留消息。');
+                    } catch (e) { setNotice(String(e)); }
+                  } },
+                ]);
+              })}
+          </> : <><Text>{status?.running ? '正在执行，请保持解锁' : '暂无正在处理的任务'}</Text>{!status?.running && executionReady && !status?.autoEnabled && button('领取已确认任务', 'claim', async () => { if (!ready) throw new Error('请先完成运行检查'); await heartbeat(true); const data = await call('/claim', {}); if (!data.job) { setNotice(data.blocked || data.waiting || '暂时没有已确认任务'); return; } Executor.stage(JSON.stringify(data.job)); setJob(data.job); })}</>}
+          {!job && !status?.running && <Text style={styles.small}>{pending ? `网页已确认 ${pending} 条任务，等待领取` : hasGmail ? '网页确认后，手机会自动领取任务。Gmail 打开写信页后暂停领取，请核对邮件并手动点发送。' : '网页确认消息后，手机自动领取并执行，无需逐条操作。'}</Text>}
 
         </View>
         </>}
-        {!!entries.length && <View style={styles.card}><View style={styles.sectionRow}><Text style={styles.heading}>最近结果</Text><Pressable accessibilityRole="button" onPress={() => setTab('记录')}><Text style={styles.link}>全部记录</Text></Pressable></View>{entries.slice(0, 3).map(({j}, index) => <View key={j.id + index} style={styles.resultRow}><View style={{flex:1}}><Text style={styles.accountLabel}>{j.snapshot.lead_name}</Text><Text style={styles.caption}>{channelLabel(j.snapshot.channel)} · {j.detail || recordLabel(j)}</Text></View><Text style={[styles.badge, j.outcome === 'sent' && styles.successBadge]}>{recordLabel(j)}</Text></View>)}</View>}
+        {!!entries.length && <View style={styles.card}><View style={styles.sectionRow}><Text style={styles.heading}>最近结果</Text><Pressable accessibilityRole="button" onPress={() => setTab('记录')}><Text style={styles.link}>全部记录</Text></Pressable></View>{entries.slice(0, 3).map(({j}, index) => <View key={j.id + index} style={styles.resultRow}><View style={{flex:1}}><Text style={styles.accountLabel}>{j.snapshot.lead_name}</Text><Text style={styles.caption}>{channelLabel(j.snapshot.channel)} · {recordDetail(j) || recordLabel(j)}</Text></View><Text style={[styles.badge, j.outcome === 'sent' && styles.successBadge]}>{recordLabel(j)}</Text></View>)}</View>}
       </>}
       {tab === '设备' && !panel && <>
         <View style={styles.card}><View style={styles.sectionRow}><View style={{flex:1}}><Text style={styles.deviceName}>{savedLabel}</Text><Text style={styles.small}>{paired ? '已绑定 Beacon' : '尚未配对'}</Text></View><Pressable accessibilityRole="button" onPress={() => setPanel('connection')}><Text style={styles.link}>编辑</Text></Pressable></View>{row('平台连接', platformLabel, () => setPanel('connection'))}{row('执行状态', stateLabel, () => setPanel('permissions'))}{row('连接详情', connectedAt || '尚未通信', () => setPanel('connection'))}</View>
@@ -410,13 +455,13 @@ export default function App() {
         <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>{CHANNELS.map(c => <Pressable key={c.id} onPress={() => setSelectedChannel(c.id)} style={{ padding: 9, borderRadius: 8, backgroundColor: selectedChannel === c.id ? '#fff0f0' : '#f5f5f5' }}><Text style={{ color: selectedChannel === c.id ? RED : '#333' }}>{c.label}</Text></Pressable>)}</View>
         <Text>{status?.installed?.includes(selectedChannel) ? '✓ 已安装' : '○ 未检测到应用'} · {channelLabel(selectedChannel)}</Text>
         {selectedChannel === 'gmail' && <>
-          <Text style={styles.small}>{status?.installed?.includes('gmail')
-            ? '使用 App 当前账号。执行邮件时会核对写信页的发件地址。'
+          <Text style={styles.small}>{hasGmail
+            ? `助手只预填邮件。${gmailInstruction}`
             : '请先安装 Gmail 并登录本人的工作账号。'}</Text>
           {gmail && <>
-            <Text selectable style={styles.accountLabel}>上次核对 · {gmail.address}</Text>
-            <Text style={styles.small}>如需换号，请先在 Gmail 中切换账号，再清除上次识别。</Text>
-            {button('清除上次识别', 'forget-gmail', () => clearGmailIdentity(gmail), true)}
+            <Text selectable style={styles.accountLabel}>旧版账号记录 · {gmail.address}</Text>
+            <Text style={styles.small}>旧记录仅供参考。如需更换发件账号，请在 Gmail 中切换。</Text>
+            {button('清除旧版账号记录', 'forget-gmail', () => clearGmailIdentity(gmail), true)}
           </>}
         </>}
         {isSocialChannel(selectedChannel) && <>
@@ -454,16 +499,20 @@ export default function App() {
           </View>
         </>}
         {panel === 'notifications' && (paired ? <ReplyNotifications /> : <View style={styles.card}><Text style={styles.small}>请先绑定手机，再设置回复通知。</Text>{button('绑定手机', 'go-pair', () => setPanel('connection'), true)}</View>)}
-        {panel === 'about' && <View style={styles.card}><Image source={require('./assets/brand/logo.png')} style={{width:80,height:52,alignSelf:'center'}} resizeMode="contain" accessibilityLabel="小当家" /><Text style={styles.heading}>Beacon 手机助手</Text><Text style={styles.small}>版本 {expo.version} · 手机执行终端</Text><Text style={styles.small}>消息在网页准备并确认，手机核对目标后执行并回填结果。</Text><Text style={styles.small}>账号在对应 App 中登录。社媒账号可选填名称。Gmail 发件地址来自写信页，邮件回复请在 Gmail 中查看。</Text><Text style={styles.copyright}>© {new Date().getFullYear()} 南京小当家文化咨询有限公司</Text></View>}
+        {panel === 'about' && <View style={styles.card}><Image source={require('./assets/brand/logo.png')} style={{width:80,height:52,alignSelf:'center'}} resizeMode="contain" accessibilityLabel="小当家" /><Text style={styles.heading}>Beacon 手机助手</Text><Text style={styles.small}>版本 {expo.version} · 手机执行终端</Text><Text style={styles.small}>请在对应 App 中登录本人的工作账号。网页确认后，手机执行社媒任务并回填结果。</Text>
+          <Text style={styles.small}>手机会打开 Gmail 并预填邮件，随后暂停领取任务。{gmailInstruction}</Text>
+          <Text style={styles.small}>{gmailReviewHint}处理后回任务页点「继续工作」。邮件回复请在 Gmail 查看。</Text>
+          <Text style={styles.copyright}>© {new Date().getFullYear()} 南京小当家文化咨询有限公司</Text></View>}
       </>}
       {tab === '记录' && <>
         <View style={styles.filters}>{['全部', '已完成', '需处理'].map(f => <Pressable accessibilityRole="button" accessibilityState={{selected:recordFilter === f}} key={f} onPress={() => setRecordFilter(f)} style={[styles.filter,recordFilter === f && styles.selectedFilter]}><Text style={[styles.filterText,recordFilter === f && {color:RED}]}>{f}</Text></Pressable>)}</View>
         <View style={styles.sectionRow}><Text style={styles.sectionLabel}>本机最近记录</Text><Text style={styles.caption}>{records.length} 条</Text></View>
         {records.length ? records.map(({raw,j}) => <View key={j.id} style={styles.card}>
-          <Pressable accessibilityRole="button" accessibilityState={{expanded:expandedRecord === j.id}} onPress={() => setExpandedRecord(expandedRecord === j.id ? undefined : j.id)} style={styles.recordHeader}>{platformBadge(j.snapshot?.channel || 'whatsapp')}<View style={{flex:1}}><Text style={styles.accountLabel}>{j.snapshot?.lead_name || '未命名客户'}</Text><Text style={styles.caption}>{channelLabel(j.snapshot?.channel)} · {ACTIONS[j.snapshot?.action || 'direct_message']}</Text></View><Text style={[styles.badge, ['sent','request_submitted'].includes(j.outcome || '') && styles.successBadge]}>{recordLabel(j)}</Text></Pressable>
+          <Pressable accessibilityRole="button" accessibilityState={{expanded:expandedRecord === j.id}} onPress={() => setExpandedRecord(expandedRecord === j.id ? undefined : j.id)} style={styles.recordHeader}>{platformBadge(j.snapshot?.channel || 'whatsapp')}<View style={{flex:1}}><Text style={styles.accountLabel}>{j.snapshot?.lead_name || '未命名客户'}</Text><Text style={styles.caption}>{channelLabel(j.snapshot?.channel)} · {isGmailDraft(j.snapshot) ? '预填邮件' : ACTIONS[j.snapshot?.action || 'direct_message']}</Text></View><Text style={[styles.badge, ['sent','request_submitted'].includes(j.outcome || '') && styles.successBadge]}>{recordLabel(j)}</Text></Pressable>
           <View style={styles.sectionRow}><Text style={styles.caption}>{j.reported ? j.outcome === 'unknown' ? '已上传记录，实际结果以网页核对为准' : '已回填 Beacon' : '尚未回填'}</Text><Text style={styles.caption}>{j.updated_at ? '更新于 ' + new Date(j.updated_at).toLocaleString() : '历史时间未记录'}</Text></View>
-          {expandedRecord === j.id && <>{j.snapshot?.channel === 'gmail' && <Text selectable style={styles.small}>发件人：{gmailHistorySender(j.snapshot, j.verified_sender)} · 主题：{j.snapshot.subject}</Text>}<Text selectable style={styles.small}>收件人：{j.snapshot?.target}</Text><Text style={styles.message}>{j.snapshot?.body}</Text>{!!j.detail && <Text style={styles.small}>{j.detail}</Text>}{j.navigation_history?.map((step, index) => <Text key={index} style={styles.caption}>{index + 1}. {step}</Text>)}
-        {j.snapshot?.channel === 'gmail' && <Text style={styles.small}>在本人 Gmail 核对已发送、发件箱和草稿，在网页客户沟通中记录结果和回复。</Text>}
+          {expandedRecord === j.id && <>{j.snapshot?.channel === 'gmail' && <Text selectable style={styles.small}>发件人：{gmailHistorySender(j.snapshot, j.verified_sender)} · 主题：{j.snapshot.subject}</Text>}<Text selectable style={styles.small}>收件人：{j.snapshot?.target}</Text><Text style={styles.message}>{j.snapshot?.body}</Text>{!!recordDetail(j) && <Text style={styles.small}>{recordDetail(j)}</Text>}{j.navigation_history?.map((step, index) => <Text key={index} style={styles.caption}>{index + 1}. {step}</Text>)}
+        {j.snapshot?.channel === 'gmail' && j.outcome === 'unknown' && needsAttention(j, reviews) && <Text style={styles.small}>{gmailReviewHint}</Text>}
+        {j.snapshot?.channel === 'gmail' && j.outcome === 'needs_action' && !isGmailDraft(j.snapshot) && <Text style={styles.small}>旧版邮件任务请先核对 Gmail 中的实际记录。确认未发送后，在网页重新预览并确认。</Text>}
         {j.reported && j.snapshot?.channel !== 'gmail' && <>
           {button('打开目标应用处理', 'open-' + j.id, () => Executor.openTarget(raw), true)}
           {j.outcome !== 'unknown' && button('复制本次消息', 'copy-' + j.id, () => { Executor.copyMessage(j.snapshot.body); setNotice('已复制消息。请核对目标后人工处理，并在网页记录实际结果。'); }, true)}

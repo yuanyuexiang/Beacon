@@ -33,7 +33,7 @@ pnpm --filter beacon-mobile android
 
 ## Android 正式签名
 
-当前版本为 1.0.8，构建号 9，沿用 1.0.1 的正式证书。更新时同步 `app.json` 的 `expo.version`、`expo.android.versionCode` 和 `package.json` 的版本。前台展示及心跳读取应用配置，后台服务读取已安装应用的版本。先更新支持协议 5 的后端和网页，再更新手机。新手机仍会按原发件地址执行已确认的协议 4 邮件。
+当前版本为 1.0.9，构建号 10，沿用 1.0.1 的正式证书。更新时同步 `app.json` 的 `expo.version`、`expo.android.versionCode` 和 `package.json` 的版本。前台展示及心跳读取应用配置，后台服务读取已安装应用的版本。先更新支持协议 6 的后端和网页，再升级手机。协议 4、5 尚未执行的邮件需重新预览。
 
 - 生成目录 `android/` 不提交。Expo 插件 [withReleaseSigning.js](plugins/withReleaseSigning.js) 在 prebuild 时移除 Release 的模板调试签名并应用 [签名配置](plugins/android-release.gradle)。缺少正式密钥或口令时 Release 构建失败。
 - 本机 PKCS#12 密钥库为 `~/.config/beacon/android-release/beacon-release.p12`，别名为 `beacon-release`。macOS 钥匙串中的服务为 `com.beacon.mobile.android.release`，账户同别名。其他受控构建环境可通过 `BEACON_ANDROID_STORE_PASSWORD` 提供口令。密钥库与口令须分别安全备份，后续更新复用同一证书。不要将密钥或口令放进项目、日志或安装包。
@@ -70,11 +70,9 @@ python3 scripts/inspect_mobile_apk.py --expect universal apps/mobile-agent/andro
 
 ## 手机 Gmail
 
-配对后，在「设备 → 渠道账号」查看 Gmail 和其他已安装 App。销售人员先在 Gmail 切换到本人的工作账号，正常开始工作即可。第一次执行网页已确认的邮件时，助手在空白写信页自动核对发件地址。无需暂停、手填账号或生成测试草稿。只在需要换号时进入 Gmail 这一行，查看上次核对的地址并选择「清除上次识别」。操作会取消尚未开始的手机邮件，需重新确认。
+协议 6 通过本人绑定的设备领取确认过的单封邮件。选好工作邮箱后，在网页点「交给手机预填」。助手通过最终检查后暂停领取，用 `ACTION_SENDTO` 打开 `com.google.android.gm`。收件人、主题和正文走独立参数，使用新文档窗口，避免唤起旧草稿。用户在 Gmail 核对并手动点击发送。
 
-1.0.8 在首次聚焦正文时，每隔 350 毫秒检查一次，最多 8 次。仅当正文区域或可编辑控件尚未出现时继续等待。窗口或发件人变化、存在多个编辑框、聚焦失败或超时均会停止。填写收件人、主题、正文和点击发送都不在重试范围内。
-
-Android 只在相同写信窗口核对指定发件人、唯一收件人、空抄送和密送、主题和完整正文。提交动作沿用手机任务租约和本地中断日志。Gmail 页面不上传截图，不接入 AI 导航和通知回填。发件后核对见[操作手册](../../docs/操作手册.md#手机-gmail-发信)。本地回归和真机草稿测试不代表真实发件验收。
+助手不读取 Gmail 写信控件，不自动点击发送，不采集 Gmail 截图或通知。请求交接后记录 `unknown` 和 `gmail_draft_opened`，只表明已发起写信请求。中断恢复仅补传结果。本人核实并在网页记录结果后，回手机点「继续工作」。同一设备后续邮件须等待核对，其他渠道可以继续。操作见[操作手册](../../docs/操作手册.md#手机-gmail-发信)。
 
 ## 手机执行中断与结果核对
 

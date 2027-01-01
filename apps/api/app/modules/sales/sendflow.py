@@ -297,12 +297,18 @@ def confirm(
                 status="queued",
             )
             db.add(job)
+            message = "已交给手机。开启自动执行后，手机会领取并执行；结果将回到本门店，当前尚未确认发送"
+            if actual.get("engine") == mail.COMPOSE_ENGINE:
+                message = "已加入手机队列。"
+                if mail.awaiting_review(db, device):
+                    message += mail.DRAFT_WAITING + "。"
+                message += mail.DRAFT_INSTRUCTIONS
             db.commit()
             return {
                 "task_id": str(task.id),
                 "job_id": str(job.id),
                 "status": "mobile_queued",
-                "message": "已交给手机。开启自动执行后，手机会领取并执行；结果将回到本门店，当前尚未确认发送",
+                "message": message,
             }
         db.commit()
         if d.execution_mode == "mobile":

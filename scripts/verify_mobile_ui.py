@@ -34,6 +34,31 @@ async def main():
             assert route.request.post_data_json == {"sent": False, "reason": "已核实聊天中没有发出"}
             device["reviews"] = device["reviews"][1:]
             data = dict(status="failed", snapshot=dict(target="mock", body="Mock only"))
+        elif path == "/api/mobile/tasks/mail":
+            data = dict(
+                id="mail",
+                status="unknown",
+                reason_code=device["reviews"][-1]["reason_code"],
+                hold=device["reviews"][-1],
+                snapshot=dict(
+                    target="mock@example.org",
+                    channel="gmail",
+                    lead_name="Mock Mail",
+                    body="Mock only",
+                    subject="Test",
+                    action="send_email",
+                    engine="gmail-compose-v3",
+                    sender_mode="manual_confirm",
+                ),
+            )
+        elif path == "/api/mobile/tasks/mail/resolve":
+            assert route.request.post_data_json == {"sent": False, "reason": "草稿已丢弃，未发送"}
+            device["reviews"].pop()
+            data = dict(
+                status="failed",
+                reason_code="gmail_draft_opened",
+                snapshot=dict(engine="gmail-compose-v3", channel="gmail", target="mock@example.org", body="Mock only"),
+            )
         elif path == "/api/mobile/devices": data = [] if device.get("removed") else [device]
         elif path == "/api/mobile/devices/mock-device" and route.request.method == "DELETE":
             device["removed"] = True
@@ -97,6 +122,40 @@ async def main():
         await expect(address).to_have_value("http://192.168.3.103:8000")
         await expect(page.get_by_role("button", name="刷新手机", exact=True)).not_to_have_class("ant-btn-loading")
         await page.screenshot(path=str(out / f"devices-{role}-desktop.png"), full_page=True)
+        device["capabilities"]["protocol"] = 6
+        device["reviews"].append(
+            dict(
+                id="mail",
+                task_id="mail",
+                status="unknown",
+                channel="gmail",
+                lead_name="Mock Mail",
+                wait_seconds=75,
+                engine="gmail-compose-v3",
+                gmail_review_required=True,
+                reason_code=None,
+            )
+        )
+        await page.get_by_role("button", name="刷新手机", exact=True).click()
+        await expect(page.get_by_text("Gmail · 在手机核对并发送", exact=True)).to_be_visible()
+        await expect(page.get_by_text("这台手机的后续邮件会等待", exact=False)).to_be_visible()
+        await page.get_by_role("button", name="查看并核对").last.click()
+        drawer = page.get_by_role("dialog", name="Gmail 手机执行", exact=True)
+        await expect(drawer).to_contain_text("结果待核对")
+        await expect(drawer).to_contain_text("这台手机的后续 Gmail 任务会等待")
+        await expect(drawer).not_to_contain_text("已交给 Gmail")
+        await expect(drawer).not_to_contain_text("其他任务可继续")
+        await expect(drawer).to_contain_text("75 秒后")
+        await drawer.get_by_placeholder("填写核对情况（至少 4 个字）").fill("草稿已丢弃，未发送")
+        await expect(drawer.get_by_role("button", name="确认未发出", exact=True)).to_be_disabled()
+        device["reviews"][-1].update(reason_code="gmail_draft_opened", wait_seconds=0)
+        await expect(drawer).to_contain_text("已交给 Gmail · 待核对", timeout=9000)
+        await expect(drawer).to_contain_text("已发送、发件箱和草稿")
+        await expect(drawer.get_by_text("已发送", exact=True)).to_have_count(0)
+        await drawer.get_by_role("button", name="确认未发出", exact=True).click()
+        await expect(page.get_by_text("已保存核对结果。请回手机助手点「继续工作」。", exact=True)).to_be_visible()
+        await expect(drawer).to_have_count(0)
+        assert calls.count("/api/mobile/tasks/mail/resolve") == 1
         await page.get_by_role("button", name="解除绑定", exact=True).click()
         await expect(page.get_by_text("已解除", exact=True)).to_be_visible()
         await page.set_viewport_size(dict(width=900, height=1000))

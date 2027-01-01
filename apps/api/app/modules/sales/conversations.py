@@ -15,6 +15,7 @@ from app.core.db import get_db
 from app.core.models import AuditLog, Operator
 from app.modules.content.models import ContentPiece
 from app.modules.gmail.models import EmailDelivery
+from app.modules.mobile import mail
 from app.modules.mobile.models import Execution
 from app.modules.outreach.models import Conversation, OutreachDelivery
 from app.modules.sales import service, workbench
@@ -147,9 +148,13 @@ def project(db: Session, lead_id: uuid.UUID, operator: str, *, include_deleted: 
             body, subject = email.payload.get("body", body), email.payload.get("subject", subject)
         if social and active_social:
             body = social.payload.get("text", body)
-        if key in phone_rows and task.execution_mode == "mobile":
-            body = phone_rows[key].snapshot.get("body", body)
-            subject = phone_rows[key].snapshot.get("subject", subject)
+        phone = phone_rows.get(key) if task.execution_mode == "mobile" else None
+        mobile_sender = None
+        if phone:
+            body = phone.snapshot.get("body", body)
+            subject = phone.snapshot.get("subject", subject)
+            if phone.snapshot.get("channel") == "gmail" and phone.snapshot.get("engine") != mail.COMPOSE_ENGINE:
+                mobile_sender = (phone.result or {}).get("verified_sender") or phone.snapshot.get("sender")
         rows[contact_key]["messages"].append(
             {
                 "id": "task:" + key,
@@ -162,13 +167,9 @@ def project(db: Session, lead_id: uuid.UUID, operator: str, *, include_deleted: 
                 "subject": subject,
                 "status": latest["status"] if latest else task.status.value,
                 "source": task.execution_mode,
-                "mobile_sender": (
-                    (phone_rows[key].result or {}).get("verified_sender") or phone_rows[key].snapshot.get("sender")
-                )
-                if task.execution_mode == "mobile"
-                and key in phone_rows
-                and phone_rows[key].snapshot.get("channel") == "gmail"
-                else None,
+                "mobile_sender": mobile_sender,
+                "mobile_engine": phone.snapshot.get("engine") if phone else None,
+                "mobile_reason_code": (phone.result or {}).get("reason_code") if phone else None,
                 "error": (latest or {}).get("error") or task.status_reason,
                 "deliveries": records,
             }

@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { executionPhoneId, phoneAccounts, phoneStatusLabel, mobilePlatform, MOBILE_ACTIONS, defaultExecutionMode, phoneUnavailableReason } from '../src/lib/mobile-channels';
+import { executionPhoneId, gmailPrefillStatus, phoneAccounts, phoneStatusLabel, mobilePlatform, MOBILE_ACTIONS, defaultExecutionMode, phoneUnavailableReason } from '../src/lib/mobile-channels';
 it('explains connected but paused phones without requiring a recorded Facebook name', () => {
   const phone = {id:'phone',label:'Xiaomi',online:true,status:'paired',capabilities:{protocol:2,installed:['facebook'],accessibility:true}};
   expect(phoneUnavailableReason(phone,'facebook')).toContain('待开启执行');
@@ -82,4 +82,33 @@ it('retains an explicit phone choice and never switches to another sender when t
   expect(executionPhoneId([{...first,gmail:checked,online:false}, second], 'gmail')).toBe(first.id);
   expect(executionPhoneId([{...first,gmail:checked,online:false}, second], 'instagram')).toBe(second.id);
   expect(executionPhoneId([{...first,status:'revoked'}, second], 'gmail')).toBe(second.id);
+});
+
+it('lets a protocol 6 phone prefill Gmail even if a legacy mailbox belongs to another phone', () => {
+  const phone = {id:'new', label:'Phone', online:true, status:'ready',
+    capabilities:{protocol:6, installed:['gmail'], accessibility:true}};
+  const legacy = {...phone, id:'old', online:false, gmail:{address:'legacy@example.org',revision:'rev'},
+    capabilities:{...phone.capabilities, protocol:5}};
+  expect(executionPhoneId([legacy, phone], 'gmail')).toBe('new');
+  expect(executionPhoneId([legacy, phone], 'gmail', 'new')).toBe('new');
+  expect(phoneAccounts({...phone, gmail:legacy.gmail})).toEqual([
+    {platform:'gmail',label:'Gmail',account:'在手机核对并发送'},
+  ]);
+  expect(phoneUnavailableReason({...phone, capabilities:{...phone.capabilities, accessibility:false}}, 'gmail')).toContain('无障碍');
+  expect(phoneUnavailableReason({...phone, capabilities:{...phone.capabilities, installed:[]}}, 'gmail')).toContain('未安装');
+});
+
+it('only shows an opened draft for an acknowledged handoff awaiting review', () => {
+  const engine = 'gmail-compose-v3';
+  const reason = 'gmail_draft_opened';
+  expect(gmailPrefillStatus(engine, 'sending')).toBe('正在打开 Gmail');
+  expect(gmailPrefillStatus(engine, 'unknown', reason)).toBe('已交给 Gmail · 待核对');
+  expect(gmailPrefillStatus(engine, 'unknown', 'execution_error')).toBeUndefined();
+  expect(gmailPrefillStatus(engine, 'unknown', null)).toBeUndefined();
+  expect(gmailPrefillStatus('gmail-compose-v2', 'unknown', reason)).toBeUndefined();
+  expect(gmailPrefillStatus(engine, 'failed', reason)).toBe('已核对 · 未发出');
+  expect(gmailPrefillStatus(engine, 'failed', 'execution_error')).toBeUndefined();
+  for (const status of ['sent','needs_action','cancelled']) {
+    expect(gmailPrefillStatus(engine, status, reason)).toBeUndefined();
+  }
 });

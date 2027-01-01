@@ -1,10 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import {
-  CHANNELS, SOCIAL_CHANNELS, channelLabel, channelRows, gmailHistorySender, isSocialChannel, senderMatches, socialAccounts,
+  CHANNELS, PHONE_PROTOCOL, SOCIAL_CHANNELS, channelLabel, channelRows, gmailHistorySender, isGmailDraft, isSocialChannel, senderMatches, socialAccounts,
 } from '../../mobile-agent/lib/channels';
+import { gmailDraftReview, needsAttention, recoveryStep, type ExecutionHold } from '../../mobile-agent/lib/execution-hold';
 
 const identity = { address: 'seller@work.example', revision: 'revision-1' };
 const current = { channel: 'gmail', protocol: 5, sender: 'Gmail 当前登录账号', sender_mode: 'current_app' };
+const draft = { ...current, protocol: 6, engine: 'gmail-compose-v3', action: 'send_email', sender_mode: 'manual_confirm' };
 
 describe('手机助手渠道账号', () => {
   it('Gmail 与其他已安装 App 同列，未登记发件人也能直接看到', () => {
@@ -33,18 +35,39 @@ describe('手机助手渠道账号', () => {
       .toEqual({ whatsapp: '+44123456789', x: 'user' });
   });
 
-  it('协议 5 将 Gmail 当前发件人交给手机原生核对，协议 4 仍需原邮箱', () => {
-    expect(senderMatches(current, '', {})).toBe(true);
-    expect(senderMatches({ ...current, sender: identity.address }, '', {}, identity)).toBe(true);
-    expect(senderMatches({ ...current, sender_mode: undefined }, '', {}, identity)).toBe(false);
-    expect(senderMatches({ ...current, protocol: 3 }, '', {})).toBe(false);
-    const legacy = { channel: 'gmail', protocol: 4, sender: identity.address };
-    expect(senderMatches(legacy, '', {}, identity)).toBe(true);
-    expect(senderMatches(legacy, '', { gmail: identity.address })).toBe(false);
-    expect(senderMatches(legacy, '', {}, { ...identity, address: 'other@work.example' })).toBe(false);
+  it('新版手机只接收本人手动发送的 Gmail 预填任务，旧任务必须重新确认', () => {
+    expect(PHONE_PROTOCOL).toBe(6);
+    expect(isGmailDraft(draft)).toBe(true);
+    expect(senderMatches(draft, '', {})).toBe(true);
+    for (const unsupported of [
+      current, { ...current, protocol: 4, sender: identity.address },
+      { ...draft, protocol: 5 }, { ...draft, engine: 'gmail-compose-v2' },
+      { ...draft, action: 'direct_message' }, { ...draft, sender_mode: 'current_app' }, { ...draft, sender_mode: undefined },
+    ]) {
+      expect(isGmailDraft(unsupported)).toBe(false);
+      expect(senderMatches(unsupported, '', { gmail: identity.address })).toBe(false);
+    }
+  });
+
+  it('交接给 Gmail 后仍待核对，允许继续领取社媒任务，网页核实后移出待核对', () => {
+    const review: ExecutionHold = {
+      id: 'draft', task_id: 'task', status: 'unknown', wait_seconds: 0, channel: 'gmail', reason_code: 'gmail_draft_opened',
+    };
+    const result = { id: review.id, phase: 'gmail_handoff', outcome: 'unknown', reported: true };
+    expect(gmailDraftReview([review])).toBe(review);
+    expect(gmailDraftReview([{ ...review, reason_code: 'send_unconfirmed' }])?.id).toBe(review.id);
+    expect(gmailDraftReview([{ ...review, status: 'claimed' }])).toBeUndefined();
+    expect(gmailDraftReview([{ ...review, channel: 'whatsapp' }])).toBeUndefined();
+    expect(gmailDraftReview([])).toBeUndefined();
+    expect(needsAttention(result, [review])).toBe(true);
+    expect(recoveryStep(false, review)).toBeNull();
+    expect(needsAttention(result, [])).toBe(false);
+    expect(needsAttention({ ...result, reported: false }, [])).toBe(true);
   });
 
   it('记录使用任务实际核对的邮箱，不将账号占位文字当成发件人', () => {
+    expect(gmailHistorySender(draft)).toBe('以 Gmail 实际发件账号为准');
+    expect(gmailHistorySender(draft, identity.address)).toBe('以 Gmail 实际发件账号为准');
     expect(gmailHistorySender(current, identity.address)).toBe(identity.address);
     expect(gmailHistorySender(current)).toBe('未核对');
     expect(gmailHistorySender({ channel: 'gmail', protocol: 4, sender: identity.address })).toBe(identity.address);

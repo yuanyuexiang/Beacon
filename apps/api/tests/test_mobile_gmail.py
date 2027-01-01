@@ -444,3 +444,228 @@ def test_current_gmail_queue_keeps_other_previews_but_not_changed_content(client
     assert not mail.matches(live, {**live, "sender": "another@example.org"})
     assert not mail.matches(live, {**live, "binding_revision": "changed"})
     assert not mail.matches(live, frozen)
+
+
+COMPOSE = {**CURRENT, "protocol": 6, "app_version": "1.0.9", "installed": ["gmail", "whatsapp"]}
+OPENED = {"status": "unknown", "reason_code": "gmail_draft_opened"}
+
+
+def queue_compose(client, path, device):
+    choice = {"device_id": device, "action": "send_email"}
+    preview = client.post(path + "/preview", json=choice).json()
+    assert not preview["issues"], preview
+    assert preview["payload"]["from"] == "Gmail 当前登录账号"
+    p = preview["payload"]["mobile_context"]["payload"]
+    assert p["protocol"] == 6 and p["engine"] == "gmail-compose-v3" and p["sender_mode"] == "manual_confirm"
+    assert p["sender"] == "Gmail 当前登录账号" and "binding_revision" not in p
+    assert p["action"] == "send_email" and p["target"] == "info@example.com" and p["subject"] and p["body"]
+    args = {**choice, "preview_hash": preview["preview_hash"], "confirmed": True}
+    response = client.post(path + "/confirm", json=args)
+    assert response.status_code == 200, response.text
+    assert "手动点击发送" in response.json()["message"]
+    assert client.post(path + "/confirm", json=args).json()["status"] == "existing"
+    return response.json()
+
+
+def compose_job(client, db, monkeypatch, *, existing=False):
+    draft, calls = setup(client, db, monkeypatch, "mobile")
+    h, device = phone(client)
+    if existing:
+        assert bind(client, h).status_code == 200
+    assert client.post(DEVICE + "/heartbeat", headers=h, json=COMPOSE).status_code == 200
+    result = queue_compose(client, f"/api/communication/drafts/{draft['id']}", device)
+    job = client.post(DEVICE + "/claim", headers=h).json()["job"]
+    assert job and job["id"] == result["job_id"] and not calls
+    assert job["snapshot"]["engine"] == "gmail-compose-v3" and job["snapshot"]["subject"] == "Menu enquiry"
+    return h, DEVICE + "/jobs/" + job["id"], {"attempt": job["attempt"], "lease": job["lease"]}, job
+
+
+@pytest.mark.parametrize("existing", [False, True])
+@pytest.mark.parametrize("sent", [True, False])
+def test_compose_requires_manual_result_without_assuming_sender(client, db, monkeypatch, existing, sent):
+    h, url, attempt, job = compose_job(client, db, monkeypatch, existing=existing)
+    task_url = "/api/mobile/tasks/" + job["task_id"]
+    opened = {**attempt, **OPENED, "detail": "不可信的发件人或发送结果"}
+    assert verify(client, h, url, attempt).status_code == 409
+    assert client.post(url + "/result", headers=h, json=opened).status_code == 422
+    assert client.post(url + "/start", headers=h, json=attempt).status_code == 200
+    assert client.post(url + "/start", headers=h, json=attempt).status_code == 409
+    for invalid in [{"status": "sent"}, {"status": "needs_action"}, {"screenshot": "abc"}, {"reason_code": "sent"}]:
+        assert client.post(url + "/result", headers=h, json={**opened, **invalid}).status_code == 422
+    for _ in range(2):
+        response = client.post(url + "/result", headers=h, json=opened)
+        assert response.status_code == 200, response.text
+        assert response.json()["status"] == "unknown" and response.json()["verified_sender"] is None
+    info = client.get(task_url).json()
+    assert info["reason_code"] == OPENED["reason_code"] and info["hold"]["wait_seconds"] == 0
+    assert "手动点击发送" in info["error"] and "不可信" not in info["error"]
+    assert db.scalar(select(GmailBinding.address)) == (SENDER if existing else None)
+    assert not db.scalar(select(ManualTask.sent_at)) and not db.scalar(select(EmailDelivery.id))
+    assert not client.post(DEVICE + "/claim", headers=h).json()["job"]
+    state = client.post(DEVICE + "/state", headers=h).json()
+    assert info["hold"].pop("gmail_review_required") is True
+    assert state["hold"] is None and state["reviews"] == [
+        {**info["hold"], "channel": "gmail", "reason_code": "gmail_draft_opened"}
+    ]
+    [review] = client.get("/api/mobile/devices").json()[0]["reviews"]
+    assert review["engine"] == "gmail-compose-v3" and review["reason_code"] == "gmail_draft_opened"
+    conversation = client.get("/api/communication/conversations/" + job["snapshot"]["lead_id"]).json()
+    [message] = [m for c in conversation["items"] for m in c["messages"] if m["id"] == "task:" + job["task_id"]]
+    assert message["mobile_sender"] is None and message["mobile_engine"] == "gmail-compose-v3"
+    assert message["mobile_reason_code"] == "gmail_draft_opened" and message["status"] == "unknown"
+    resolution = {"sent": sent, "reason": "已在手机人工核对"}
+    assert client.post(task_url + "/resolve", json=resolution).status_code == 200
+    assert client.post(url + "/result", headers=h, json=opened).json()["status"] == ("sent" if sent else "failed")
+    assert not client.post(DEVICE + "/state", headers=h).json()["reviews"]
+    assert not client.post(DEVICE + "/claim", headers=h).json()["job"]
+    db.expire_all()
+    t = db.scalar(select(ManualTask))
+    assert bool(t.sent_at) == sent and t.sent_at == t.sent_recorded_at
+    assert not db.scalar(select(EmailDelivery.id))
+
+
+def test_compose_generic_unknown_keeps_lease_and_cannot_be_relabelled(client, db, monkeypatch):
+    h, url, attempt, job = compose_job(client, db, monkeypatch)
+    assert client.post(url + "/start", headers=h, json=attempt).status_code == 200
+    unknown = {**attempt, "status": "unknown", "reason_code": "send_unconfirmed"}
+    assert client.post(url + "/result", headers=h, json=unknown).json()["hold"]["wait_seconds"] > 0
+    assert client.post(url + "/result", headers=h, json={**attempt, **OPENED}).status_code == 409
+    resolution = {"sent": False, "reason": "没有打开写信页"}
+    assert client.post("/api/mobile/tasks/" + job["task_id"] + "/resolve", json=resolution).status_code == 409
+
+
+def test_compose_ignores_other_phones_legacy_binding_but_needs_own_ready_device(client, db, monkeypatch):
+    path, _, _, calls = ready(client, db, monkeypatch)
+    h, device = phone(client)
+    choice = {"device_id": device, "action": "send_email"}
+    invalid_states: list[dict] = [{"accessibility": False}, {"installed": []}, {"ready": False}]
+    for invalid in invalid_states:
+        assert client.post(DEVICE + "/heartbeat", headers=h, json={**COMPOSE, **invalid}).status_code == 200
+        assert client.post(path + "/preview", json=choice).json()["issues"]
+    other = session(person(db, "other", "member"))
+    theirs, foreign = phone(other)
+    assert other.post(DEVICE + "/heartbeat", headers=theirs, json=COMPOSE).status_code == 200
+    assert client.post(path + "/preview", json={**choice, "device_id": foreign}).json()["issues"]
+    assert client.post(DEVICE + "/heartbeat", headers=h, json=COMPOSE).status_code == 200
+    queue_compose(client, path, device)
+    assert not other.post(DEVICE + "/claim", headers=theirs).json()["job"]
+    assert client.post(DEVICE + "/claim", headers=h).json()["job"]["snapshot"]["sender"] == "Gmail 当前登录账号"
+    assert db.scalar(select(GmailBinding.address)) == SENDER and not calls
+
+
+def test_legacy_gmail_cannot_report_compose_handoff(client, db, monkeypatch):
+    h, url, attempt, job = current_job(client, db, monkeypatch)
+    assert verify(client, h, url, attempt).status_code == 200
+    assert client.post(url + "/start", headers=h, json=attempt).status_code == 200
+    assert client.post(DEVICE + "/heartbeat", headers=h, json=COMPOSE).status_code == 200
+    assert client.post(url + "/result", headers=h, json={**attempt, **OPENED}).status_code == 422
+    response = client.post(url + "/result", headers=h, json={**attempt, "status": "unknown"})
+    assert response.json()["hold"]["wait_seconds"] > 0 and response.json()["id"] == job["id"]
+
+
+@pytest.mark.parametrize("old", [HEARTBEAT, CURRENT])
+def test_compose_upgrade_invalidates_old_preview_and_queue(client, db, monkeypatch, old):
+    path, h, choice, calls = ready(client, db, monkeypatch)
+    assert client.post(DEVICE + "/heartbeat", headers=h, json=old).status_code == 200
+    stale = client.post(path + "/preview", json=choice).json()
+    assert client.post(DEVICE + "/heartbeat", headers=h, json=COMPOSE).status_code == 200
+    args = {**choice, "preview_hash": stale["preview_hash"], "confirmed": True}
+    assert client.post(path + "/confirm", json=args).status_code == 409
+    assert client.post(DEVICE + "/heartbeat", headers=h, json=old).status_code == 200
+    queue(client, path, choice)
+    assert client.post(DEVICE + "/heartbeat", headers=h, json=COMPOSE).status_code == 200
+    assert not client.post(DEVICE + "/claim", headers=h).json()["job"]
+    job = db.scalar(select(Execution))
+    assert job.status == "cancelled" and "重新预览" in job.error and not calls
+
+
+@pytest.mark.parametrize("reason", ["cancel", "downgrade", "reassign", "suppression"])
+def test_compose_rechecks_before_opening(client, db, monkeypatch, reason):
+    from app.modules.sales import service
+    from app.modules.sales.models import Suppression, SuppressionScope
+
+    h, url, attempt, job = compose_job(client, db, monkeypatch)
+    if reason == "cancel":
+        assert client.post("/api/mobile/tasks/" + job["task_id"] + "/cancel").json()["status"] == "cancelled"
+    elif reason == "downgrade":
+        connect_current(client, h)
+    elif reason == "reassign":
+        person(db, "other", "member")
+        db.scalar(select(Lead)).assigned_to = "other"
+        db.commit()
+    else:
+        db.add(
+            Suppression(
+                lead_id=job["snapshot"]["lead_id"], scope=SuppressionScope.lead, reason="stop", created_at=service.now()
+            )
+        )
+        db.commit()
+    assert client.post(url + "/start", headers=h, json=attempt).status_code == 409
+    assert not db.scalar(select(Execution.started_at))
+    rejected = client.post(url + "/result", headers=h, json={**attempt, "status": "needs_action"})
+    if reason in {"cancel", "downgrade"}:
+        assert rejected.json()["status"] == "cancelled"
+        late = client.post(url + "/result", headers=h, json={**attempt, "status": "unknown"})
+        assert late.json()["status"] == "cancelled"
+    else:
+        assert rejected.json()["status"] == "needs_action"
+    assert not client.post(DEVICE + "/state", headers=h).json()["reviews"]
+
+
+@pytest.mark.parametrize("report", ["gmail_draft_opened", "send_unconfirmed", None])
+def test_compose_started_defers_only_gmail_on_same_device(client, db, monkeypatch, report):
+    from app.modules.mobile.mail import duplicate
+    from tests.test_communication import prepare
+    from tests.test_sales import _elig
+
+    h, url, attempt, job = compose_job(client, db, monkeypatch)
+    assert client.post(url + "/start", headers=h, json=attempt).status_code == 200
+    if report:
+        result = {**attempt, "status": "unknown", "reason_code": report}
+        assert client.post(url + "/result", headers=h, json=result).status_code == 200
+    else:
+        # 进程在 /start 后退出，写信页可能已经打开，但没有任何回执。
+        db.get(Execution, job["id"]).lease_until = datetime.now(UTC) - timedelta(seconds=1)
+        db.commit()
+    [review] = client.post(DEVICE + "/state", headers=h).json()["reviews"]
+    assert review["channel"] == "gmail" and review.get("reason_code") == report
+    [web] = client.get("/api/mobile/devices").json()[0]["reviews"]
+    assert web["gmail_review_required"] and web["reason_code"] == report
+    task_url = "/api/mobile/tasks/" + job["task_id"]
+    assert client.get(task_url).json()["hold"]["gmail_review_required"]
+    assert not client.post(DEVICE + "/claim", headers=h).json()["job"]
+    draft = prepare(client, job["snapshot"]["lead_id"], purpose="message", execution_mode="mobile")["draft"]
+    path = f"/api/communication/drafts/{draft['id']}"
+    body = job["snapshot"]["body"]
+    assert duplicate(db, "info@example.com", body)
+    body = "Could you share a link to the menu?\n\n" + "\n\n".join(body.split("\n\n")[-2:])
+    edit = {"content_id": None, "subject": "Question", "body_text": body}
+    revised = client.put(path + "/message", json=edit)
+    assert revised.status_code == 200, revised.text
+    choice = {"device_id": job["device_id"], "action": "send_email"}
+    next_mail = queue_compose(client, path, job["device_id"])
+    assert "上一封 Gmail" in next_mail["message"]
+    waiting = client.post(DEVICE + "/claim", headers=h).json()
+    assert waiting["job"] is None and "上一封 Gmail" in waiting["waiting"]
+    lead = job["snapshot"]["lead_id"]
+    number = _elig(client, lead, channel="whatsapp", contact_ref="+447700900567").json()
+    social = prepare(
+        client, lead, channel="whatsapp", eligibility_id=number["id"], execution_mode="mobile", purpose="message"
+    )["draft"]
+    path = f"/api/communication/drafts/{social['id']}"
+    assert client.put(path + "/message", json=edit).status_code == 200
+    choice["action"] = "direct_message"
+    preview = client.post(path + "/preview", json=choice).json()
+    assert not preview["issues"], preview
+    queued = client.post(path + "/confirm", json={**choice, "preview_hash": preview["preview_hash"], "confirmed": True})
+    assert queued.status_code == 200, queued.text
+    claimed = client.post(DEVICE + "/claim", headers=h).json()["job"]
+    assert claimed["id"] == queued.json()["job_id"] and claimed["snapshot"]["channel"] == "whatsapp"
+    assert client.post("/api/mobile/tasks/" + claimed["task_id"] + "/cancel").status_code == 200
+    resolution = {"sent": False, "reason": "已核实写信页未发送"}
+    if report == "send_unconfirmed":
+        assert client.post(task_url + "/resolve", json=resolution).status_code == 409
+        db.get(Execution, job["id"]).lease_until = datetime.now(UTC) - timedelta(seconds=1)
+        db.commit()
+    assert client.post(task_url + "/resolve", json=resolution).status_code == 200
+    assert client.post(DEVICE + "/claim", headers=h).json()["job"]["id"] == next_mail["job_id"]

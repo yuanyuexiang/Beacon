@@ -56,6 +56,7 @@ async def main():
         "execution_mode": "social",
         "status": "pending",
     }
+    tasks = [legacy_task]
     legacy_delivery = {"id": "legacy-meta-delivery", "source": "meta", "status": "unknown"}
     legacy_message = {
         "id": "legacy-meta-message",
@@ -80,7 +81,7 @@ async def main():
 
     def context():
         c = f.context()
-        c.update(contacts=contacts, tasks=[legacy_task], drafts=[], contents=[])
+        c.update(contacts=contacts, tasks=tasks, drafts=[], contents=[])
         c["lead"]["name"] = "Test Cafe"
         c["progress"] = {"status": "waiting_reply"}
         return c
@@ -480,6 +481,42 @@ async def main():
         await page.locator(".ant-modal-confirm").get_by_role("button",name="恢复会话",exact=True).click()
         await expect(page.get_by_text("会话已恢复",exact=True)).to_be_visible()
         assert not archived
+        # A phone prefill is reviewed in-place. No second send or generic task cancellation.
+        tasks.append(
+            {
+                "id": "phone-gmail",
+                "lead_id": f.ID,
+                "channel": "email",
+                "eligibility_id": "email1",
+                "execution_mode": "mobile",
+                "status": "pending",
+            }
+        )
+        messages["email1"].append(
+            {
+                "id": "mail-handoff",
+                "task_id": "phone-gmail",
+                "channel": "email",
+                "direction": "outbound",
+                "at": "2027-01-01T08:00:00Z",
+                "arrived_at": "2027-01-01T08:00:00Z",
+                "body": "Prefilled only",
+                "status": "unknown",
+                "source": "mobile",
+                "mobile_engine": "gmail-compose-v3",
+                "mobile_reason_code": "gmail_draft_opened",
+                "mobile_sender": None,
+                "deliveries": [],
+            }
+        )
+        await page.goto(
+            os.environ.get("BEACON_UI_BASE", "http://localhost:3001") + f"/tasks?lead={f.ID}&contact=email1"
+        )
+        handoff = page.locator(".conversation-message").filter(has_text="Prefilled only")
+        await expect(handoff).to_contain_text("已交给 Gmail · 待核对")
+        await expect(handoff.get_by_role("button", name="手机执行／查看结果")).to_be_visible()
+        await expect(handoff).not_to_contain_text("结束此消息")
+        await expect(handoff).not_to_contain_text("已发送")
         assert not errors, errors
         assert len([x for x in writes if x[0].endswith("/confirm")]) == 1
         assert [body for path, body in writes if path.endswith("/resolve")] == [{

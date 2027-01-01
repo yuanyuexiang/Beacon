@@ -62,7 +62,7 @@ class Heartbeat(Input):
     accessibility: bool = False
     unlocked: bool | None = None
     app_version: str = Field(max_length=64)
-    protocol: Literal[1, 2, 3, 4, 5] = 1
+    protocol: Literal[1, 2, 3, 4, 5, 6] = 1
 
 
 class QueueIn(Input):
@@ -91,6 +91,7 @@ class ResultIn(AttemptIn):
             "target_unverified",
             "entry_not_found",
             "send_unconfirmed",
+            "gmail_draft_opened",
             "execution_error",
             "sent",
             "request_submitted",
@@ -145,7 +146,7 @@ IN_PROGRESS = ("claimed", "sending")
 UNSETTLED = (*IN_PROGRESS, "unknown")
 
 
-def execution_hold(j: Execution) -> dict | None:
+def execution_hold(j: Execution, *, web: bool = False) -> dict | None:
     """Project the same recovery state for a phone and its owner, even when the phone is offline."""
     if j.status not in UNSETTLED:
         return None
@@ -154,12 +155,15 @@ def execution_hold(j: Execution) -> dict | None:
     # A cancellation requested during a send isn't an acknowledgement that the phone stopped.
     if remaining and j.status == "unknown" and j.started_at and not j.finished_at:
         status = "sending"
-    return {
+    item = {
         "id": str(j.id),
         "task_id": str(j.task_id),
         "status": status,
         "wait_seconds": remaining,
     }
+    if web and status == "unknown" and j.started_at and j.snapshot.get("engine") == mail.COMPOSE_ENGINE:
+        item["gmail_review_required"] = True
+    return item
 
 
 def device_activity(db: Session, ids: list[uuid.UUID], *, web: bool = False) -> dict[uuid.UUID, dict]:
@@ -175,18 +179,24 @@ def device_activity(db: Session, ids: list[uuid.UUID], *, web: bool = False) -> 
     ]
     if web:
         columns.append(Execution.snapshot)
-    for j in db.scalars(
-        select(Execution)
+    for j, engine, reason in db.execute(
+        select(Execution, Execution.snapshot["engine"].astext, Execution.result["reason_code"].astext)
         .options(load_only(*columns))
         .where(Execution.device_id.in_(ids), Execution.status.in_(UNSETTLED))
         .order_by(Execution.created_at, Execution.id)
     ):
-        item = execution_hold(j)
+        item = execution_hold(j, web=web)
         if not item:
             continue
         if web:
             item["channel"] = j.snapshot.get("channel", "whatsapp")
             item["lead_name"] = j.snapshot.get("lead_name", "")
+            if item["channel"] == "gmail":
+                item.update(engine=engine, reason_code=reason)
+        elif engine == mail.COMPOSE_ENGINE and j.started_at:
+            item["channel"] = "gmail"
+            if reason:
+                item["reason_code"] = reason
         activity = result[j.device_id]
         if item["status"] == "unknown":
             activity["reviews"].append(item)
@@ -228,7 +238,7 @@ def public_job(j: Execution) -> dict:
         "task_id": str(j.task_id),
         "device_id": str(j.device_id),
         "status": j.status,
-        "hold": execution_hold(j),
+        "hold": execution_hold(j, web=True),
         "snapshot": j.snapshot,
         **(
             {"verified_sender": (j.result or {}).get("verified_sender")} if j.snapshot.get("channel") == "gmail" else {}
@@ -377,13 +387,19 @@ def heartbeat(body: Heartbeat, d: Device = Depends(device_auth), db: Session = D
             destination("whatsapp", accounts["whatsapp"])
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from None
-    # Changing any sender invalidates not-yet-started confirmations.
+    # 协议 6 由本人在 Gmail 点击发送，不可沿用此前确认的自动发送任务，降级亦然。
+    was_compose = (d.capabilities or {}).get("protocol", 1) >= mail.COMPOSE_PROTOCOL
+    compose_changed = was_compose != (body.protocol >= mail.COMPOSE_PROTOCOL)
     old_accounts = (d.capabilities or {}).get("accounts", {"whatsapp": d.account})
-    if d.account and d.account != body.account or body.protocol >= 2 and old_accounts != accounts:
+    accounts_changed = (d.account and d.account != body.account) or (body.protocol >= 2 and old_accounts != accounts)
+    if compose_changed or accounts_changed:
         for j in db.scalars(
             select(Execution).where(Execution.device_id == d.id, Execution.status.in_(["queued", "claimed"]))
         ):
-            if j.snapshot.get("channel") != "gmail":
+            if j.snapshot.get("channel") == "gmail":
+                if compose_changed:
+                    j.status, j.error = "cancelled", "手机 Gmail 执行方式已变更，请重新预览并确认邮件"
+            elif accounts_changed:
                 j.status, j.error = "cancelled", "本方账号改变，请重新确认"
     if body.label and body.label.strip():
         d.label = body.label.strip()
@@ -665,12 +681,19 @@ def claim(d: Device = Depends(device_auth), db: Session = Depends(get_db)):
     if (d.capabilities or {}).get("unlocked") is False:
         db.commit()
         return {"job": None, "waiting": "等待手机解锁"}
-    j = db.scalar(
+    queued = (
         select(Execution)
         .where(Execution.device_id == d.id, Execution.status == "queued")
         .order_by(Execution.created_at)
         .limit(1)
     )
+    j = db.scalar(queued)
+    # 一台设备同时只交接一封写信页。跳过排队邮件，不让它挡住其他渠道。
+    if j and j.snapshot.get("channel") == "gmail" and mail.awaiting_review(db, d):
+        j = db.scalar(queued.where(Execution.snapshot["channel"].astext.is_distinct_from("gmail")))
+        if not j:
+            db.commit()
+            return {"job": None, "waiting": mail.DRAFT_WAITING}
     if not j:
         db.commit()
         return {"job": None}
@@ -716,6 +739,9 @@ def claimed_payload(db: Session, d: Device, j: Execution) -> dict:
     db.refresh(j)
     if j.status != "claimed" or not j.lease_until or j.lease_until < service.now():
         raise HTTPException(409, "执行已过期或已开始，不能再次发送")
+    # 上一封的交接回执可能在本次领取后才补传。
+    if j.snapshot.get("channel") == "gmail" and mail.awaiting_review(db, d):
+        raise HTTPException(409, mail.DRAFT_WAITING)
     if not mail.matches(j.snapshot, payload):
         raise HTTPException(409, "发送快照已变化")
     return payload
@@ -730,7 +756,7 @@ def gmail_sender(
     identity: uuid.UUID, body: GmailSenderIn, d: Device = Depends(device_auth), db: Session = Depends(get_db)
 ):
     j = attempt(db, identity, d, body)
-    if not mail.current_app(d) or j.snapshot.get("engine") != mail.CURRENT_ENGINE:
+    if d.capabilities.get("protocol") != 5 or j.snapshot.get("engine") != mail.CURRENT_ENGINE:
         raise HTTPException(409, "当前任务不支持 Gmail 发件账号核对")
     mail.lock_deliveries(db)
     claimed_payload(db, d, j)
@@ -756,12 +782,31 @@ def result(identity: uuid.UUID, body: ResultIn, d: Device = Depends(device_auth)
 
     t = task_for(db, j.task_id)
     db.refresh(t, with_for_update=True)
+    if body.reason_code == mail.DRAFT_OPENED:
+        if (
+            j.snapshot.get("channel") != "gmail"
+            or j.snapshot.get("engine") != mail.COMPOSE_ENGINE
+            or body.status != "unknown"
+            or not j.started_at
+        ):
+            raise HTTPException(422, "仅允许通过开始检查的手机 Gmail 预填任务报告已打开写信页")
+        body = body.model_copy(update={"detail": "已请求打开 Gmail 写信页。" + mail.DRAFT_INSTRUCTIONS})
     if j.snapshot.get("channel") == "gmail":
-        if body.screenshot or body.status not in {"unknown", "failed", "needs_action"}:
+        if (
+            body.screenshot
+            or body.status not in {"unknown", "failed", "needs_action"}
+            or body.reason_code in {"sent", "request_submitted"}
+        ):
             raise HTTPException(422, "手机邮件需在工作台核实结果，不接受设备直接标记已发送或上传截图")
         if j.started_at and body.status in {"failed", "needs_action"}:
             raise HTTPException(409, "已进入发件阶段，需核对原邮件")
+        if not j.started_at and j.status == "cancelled":
+            # /start 已明确拒绝，允许手机结束本地日志，迟到的回执不能重开已取消的邮件。
+            return public_job(j)
     apply_result(j, t, body, d.owner)
+    if body.reason_code == mail.DRAFT_OPENED and j.status == "unknown":
+        # 本次执行已交给本人，手机助手没有后续发送动作，可立即手工核对。保留凭据支持幂等重传。
+        j.lease_until = None
     db.commit()
     return public_job(j)
 
@@ -902,7 +947,9 @@ def execution_progress(
         "composing": "正在填写消息",
         "verifying_send": "正在核对发送结果",
     }
-    if j.snapshot.get("channel") == "gmail":
+    if j.snapshot.get("engine") == mail.COMPOSE_ENGINE:
+        stages.update(opening="正在打开手机 Gmail，请本人核对后发送", composing="正在准备 Gmail 写信内容")
+    elif j.snapshot.get("channel") == "gmail":
         stages.update(opening="正在打开 Gmail 写信页", composing="正在核对发件地址和邮件内容")
     j.error = stages[body.stage] + (f"：{body.detail}" if body.detail else "")
     j.result = {**(j.result or {}), "progress": j.error, "stage": body.stage}

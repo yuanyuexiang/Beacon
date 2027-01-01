@@ -1,6 +1,7 @@
 "use client";
 import { Button, Collapse, Empty, Select, Space, Tag, Typography } from "antd";
 import { ContactConversation, ConversationMessage, MESSAGE_STATES } from "@/lib/conversations";
+import { activeGmailPrefill, GMAIL_PREFILL_ENGINE, gmailPrefillStatus } from "@/lib/mobile-channels";
 import { Contact } from "@/lib/communication";
 import { channelLabel } from "@/lib/format";
 import { ReactNode, useEffect, useRef } from "react";
@@ -27,14 +28,16 @@ export default function ConversationTimeline({ conversation, contacts, actions, 
     {conversation.messages.map(m => <article className={`conversation-message ${m.direction}`} key={m.id}>
       <div className="conversation-message-meta">{m.direction === "outbound" ? (["sent", "sent_manual", "sent_email", "sent_social"].includes(m.status) ? "我们发出" : "本次触达") : m.direction === "note" ? "备注" : "客户回复"} · {new Date(m.at).toLocaleString("zh-CN")}</div>
       <div className="conversation-bubble">
-        {m.mobile_sender && <Typography.Paragraph type="secondary" style={{overflowWrap:"anywhere",marginBottom:4}}>手机 Gmail · {m.mobile_sender}</Typography.Paragraph>}
+        {m.mobile_engine !== GMAIL_PREFILL_ENGINE && m.mobile_sender && <Typography.Paragraph type="secondary" style={{overflowWrap:"anywhere",marginBottom:4}}>手机 Gmail · {m.mobile_sender}</Typography.Paragraph>}
         {m.subject && <Typography.Paragraph strong style={{marginBottom:8}}>{m.subject}</Typography.Paragraph>}
         <div style={{whiteSpace:"pre-wrap",overflowWrap:"anywhere"}}>{m.body}</div>
         {m.headers_only && <Typography.Paragraph type="secondary" style={{marginTop:8,marginBottom:0}}>仅同步了邮件头，尚未读取回复正文。</Typography.Paragraph>}
-        <Space wrap style={{marginTop:10}}><Tag color={m.direction === "inbound" ? "green" : ["failed","blocked","unknown","needs_user"].includes(m.status) ? "orange" : undefined}>{MESSAGE_STATES[m.status] || m.status}</Tag><Typography.Text type="secondary">{sources[m.source] || (m.source.startsWith("mobile") ? "手机回填" : m.source)}</Typography.Text></Space>
+        <Space wrap style={{marginTop:10}}><Tag color={m.direction === "inbound" ? "green" : ["failed","blocked","unknown","needs_user"].includes(m.status) ? "orange" : undefined}>{gmailPrefillStatus(m.mobile_engine, m.status, m.mobile_reason_code) || MESSAGE_STATES[m.status] || m.status}</Tag><Typography.Text type="secondary">{m.mobile_engine === GMAIL_PREFILL_ENGINE ? "手机 Gmail" : sources[m.source] || (m.source.startsWith("mobile") ? "手机回填" : m.source)}</Typography.Text></Space>
         {!readOnly && m.can_delete && onDelete && <Button danger type="text" size="small" onClick={() => onDelete(m)}>删除记录</Button>}
         {m.error && <Typography.Paragraph type="warning" style={{marginTop:8,marginBottom:0}}>{m.error}</Typography.Paragraph>}
-        {m.task_id && <Collapse ghost size="small" items={[{key:"execution",label:"执行详情／截图",children:actions(m)}]} />}
+        {m.task_id && (activeGmailPrefill(m.mobile_engine, m.status)
+          ? <div style={{marginTop:8}}>{actions(m)}</div>
+          : <Collapse ghost size="small" items={[{key:"execution",label:m.mobile_engine === GMAIL_PREFILL_ENGINE ? "Gmail 执行详情" : "执行详情／截图",children:actions(m)}]} />)}
         {conversation.id === "unlinked" && m.event_id && <div style={{marginTop:12}}><Select disabled={readOnly} aria-label="关联回复联系方式" placeholder="选择对应联系方式" style={{width:"100%"}} options={contacts.filter(c => c.channel === m.channel).map(c => ({value:c.id,label:`${channelLabel(c.channel,c.contact_ref)} · ${c.contact_ref}`}))} onChange={value => onLink(m.event_id!,value)} /></div>}
       </div>
     </article>)}

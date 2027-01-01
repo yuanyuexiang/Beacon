@@ -17,6 +17,13 @@ from app.modules.sales.models import ManualTask
 MAIL_ACTION = "send_email"
 ENGINE = "gmail-compose-v1"
 CURRENT_ENGINE = "gmail-compose-v2"
+COMPOSE_ENGINE = "gmail-compose-v3"
+COMPOSE_PROTOCOL = 6
+DRAFT_OPENED = "gmail_draft_opened"
+DRAFT_INSTRUCTIONS = (
+    "请在手机 Gmail 核对发件账号、收件人、主题和正文，需要发送时手动点击发送，再回网页核对结果。已发出请勿重发。"
+)
+DRAFT_WAITING = "请先在网页核对上一封 Gmail 邮件，再处理下一封"
 CURRENT_SENDER = "Gmail 当前登录账号"
 OWN_DEVICE_REQUIRED = "请为手机 Gmail 选择本人绑定的设备"
 # Single, plain address only. No mailto parameters, display names or recipient lists.
@@ -45,6 +52,17 @@ def binding(db: Session, owner: str | None) -> GmailBinding | None:
 
 def current_app(d: Device) -> bool:
     return (d.capabilities or {}).get("protocol", 1) >= 5
+
+
+def awaiting_review(db: Session, d: Device) -> bool:
+    # /start 成功后，即使手机在打开写信页和上传回执之间中断，也不能让下一封覆盖它。
+    pending = select(Execution.id).where(
+        Execution.device_id == d.id,
+        Execution.status == "unknown",
+        Execution.snapshot["engine"].astext == COMPOSE_ENGINE,
+        Execution.started_at.is_not(None),
+    )
+    return bool(db.scalar(select(pending.exists())))
 
 
 def _can_use(db: Session, b: GmailBinding, d: Device) -> bool:
@@ -102,6 +120,7 @@ def bind(db: Session, d: Device, sender: str | None) -> dict:
                 select(Execution).where(
                     Execution.device_id.in_([previous.device_id, d.id] if sender is None else [previous.device_id]),
                     Execution.snapshot["channel"].astext == "gmail",
+                    Execution.snapshot["engine"].astext.is_distinct_from(COMPOSE_ENGINE),
                     Execution.status.in_(("queued", "claimed", "sending", "unknown")),
                 )
             )
@@ -171,7 +190,9 @@ def payload(
 ) -> dict:
     if device.owner != actor:
         raise HTTPException(409, OWN_DEVICE_REQUIRED)
-    b = binding(db, actor)
+    # 协议 6 只把邮件交给本人的 Gmail，由本人核对发件人。旧设备识别的地址不能证明当前账号。
+    compose = device.capabilities.get("protocol", 1) >= COMPOSE_PROTOCOL
+    b = None if compose else binding(db, actor)
     use_current = current_app(device)
     if action != MAIL_ACTION:
         raise HTTPException(409, "请使用发送邮件动作")
@@ -190,12 +211,15 @@ def payload(
     target = address(recipient)
     if duplicate(db, target, body, task_id):
         raise HTTPException(409, "该邮箱有相同的在途或待核对邮件，请先核实原邮件")
+    mode: dict = {"protocol": 4, "engine": ENGINE}
+    if compose:
+        mode = {"protocol": COMPOSE_PROTOCOL, "engine": COMPOSE_ENGINE, "sender_mode": "manual_confirm"}
+    elif use_current:
+        mode = {"protocol": 5, "engine": CURRENT_ENGINE, "sender_mode": "current_app"}
     return {
         "channel": "gmail",
         "action": MAIL_ACTION,
-        "engine": CURRENT_ENGINE if use_current else ENGINE,
-        "protocol": 5 if use_current else 4,
-        **({"sender_mode": "current_app"} if use_current else {}),
+        **mode,
         "sender": b.address if b else CURRENT_SENDER,
         **({"binding_revision": str(b.revision)} if b else {}),
         "target": recipient,
