@@ -19,6 +19,10 @@ ENGINE = "gmail-compose-v1"
 CURRENT_ENGINE = "gmail-compose-v2"
 COMPOSE_ENGINE = "gmail-compose-v3"
 COMPOSE_PROTOCOL = 6
+APP_ENGINE = "gmail-app-v4"
+APP_PROTOCOL = 7
+APP_SENT = "gmail_sent_confirmed"
+APP_NOT_CLICKED = "gmail_not_clicked"
 DRAFT_OPENED = "gmail_draft_opened"
 DRAFT_INSTRUCTIONS = (
     "请在手机 Gmail 核对发件账号、收件人、主题和正文，需要发送时手动点击发送，再回网页核对结果。已发出请勿重发。"
@@ -54,7 +58,14 @@ def current_app(d: Device) -> bool:
     return (d.capabilities or {}).get("protocol", 1) >= 5
 
 
+def pauses_for_review(d: Device | None) -> bool:
+    # 只有协议 6 要为本人保留写信页。升级后保留历史记录和相同收件人、正文的防重检查。
+    return bool(d and d.capabilities.get("protocol") == COMPOSE_PROTOCOL)
+
+
 def awaiting_review(db: Session, d: Device) -> bool:
+    if not pauses_for_review(d):
+        return False
     # /start 成功后，即使手机在打开写信页和上传回执之间中断，也不能让下一封覆盖它。
     pending = select(Execution.id).where(
         Execution.device_id == d.id,
@@ -121,6 +132,7 @@ def bind(db: Session, d: Device, sender: str | None) -> dict:
                     Execution.device_id.in_([previous.device_id, d.id] if sender is None else [previous.device_id]),
                     Execution.snapshot["channel"].astext == "gmail",
                     Execution.snapshot["engine"].astext.is_distinct_from(COMPOSE_ENGINE),
+                    Execution.snapshot["engine"].astext.is_distinct_from(APP_ENGINE),
                     Execution.status.in_(("queued", "claimed", "sending", "unknown")),
                 )
             )
@@ -190,13 +202,13 @@ def payload(
 ) -> dict:
     if device.owner != actor:
         raise HTTPException(409, OWN_DEVICE_REQUIRED)
-    # 协议 6 只把邮件交给本人的 Gmail，由本人核对发件人。旧设备识别的地址不能证明当前账号。
-    compose = device.capabilities.get("protocol", 1) >= COMPOSE_PROTOCOL
-    b = None if compose else binding(db, actor)
+    # 6 为手动发送，7 为手机自动发送。两者均使用 Gmail 当前账号，不读取或套用历史绑定。
+    protocol = device.capabilities.get("protocol", 1)
+    b = None if protocol in (COMPOSE_PROTOCOL, APP_PROTOCOL) else binding(db, actor)
     use_current = current_app(device)
     if action != MAIL_ACTION:
         raise HTTPException(409, "请使用发送邮件动作")
-    if not use_current and (not b or device.capabilities.get("protocol", 1) < 4):
+    if not use_current and (not b or protocol < 4):
         raise HTTPException(409, "请更新手机助手，使用 Gmail 当前登录账号")
     if b and not _can_use(db, b, device):
         raise HTTPException(409, "请使用上次发件的手机，或在原手机的 Gmail 渠道清除上次识别")
@@ -212,7 +224,9 @@ def payload(
     if duplicate(db, target, body, task_id):
         raise HTTPException(409, "该邮箱有相同的在途或待核对邮件，请先核实原邮件")
     mode: dict = {"protocol": 4, "engine": ENGINE}
-    if compose:
+    if protocol == APP_PROTOCOL:
+        mode = {"protocol": APP_PROTOCOL, "engine": APP_ENGINE, "sender_mode": "current_app"}
+    elif protocol == COMPOSE_PROTOCOL:
         mode = {"protocol": COMPOSE_PROTOCOL, "engine": COMPOSE_ENGINE, "sender_mode": "manual_confirm"}
     elif use_current:
         mode = {"protocol": 5, "engine": CURRENT_ENGINE, "sender_mode": "current_app"}

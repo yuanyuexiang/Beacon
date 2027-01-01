@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { executionPhoneId, gmailPrefillStatus, phoneAccounts, phoneStatusLabel, mobilePlatform, MOBILE_ACTIONS, defaultExecutionMode, phoneUnavailableReason } from '../src/lib/mobile-channels';
+import { activeGmailExecution, executionPhoneId, gmailPrefillStatus, mobileQueueMessage, supportsGmailAppSend, supportsGmailPrefill, phoneAccounts, phoneStatusLabel, mobilePlatform, MOBILE_ACTIONS, defaultExecutionMode, phoneUnavailableReason } from '../src/lib/mobile-channels';
 it('explains connected but paused phones without requiring a recorded Facebook name', () => {
   const phone = {id:'phone',label:'Xiaomi',online:true,status:'paired',capabilities:{protocol:2,installed:['facebook'],accessibility:true}};
   expect(phoneUnavailableReason(phone,'facebook')).toContain('待开启执行');
@@ -111,4 +111,38 @@ it('only shows an opened draft for an acknowledged handoff awaiting review', () 
   for (const status of ['sent','needs_action','cancelled']) {
     expect(gmailPrefillStatus(engine, status, reason)).toBeUndefined();
   }
+});
+
+it('uses the current Gmail app account on protocol 7 without applying a former sender binding', () => {
+  const phone = {id:'new', label:'New phone', online:true, status:'ready',
+    capabilities:{protocol:7, installed:['gmail','facebook'], accessibility:true, accounts:{gmail:'untrusted'}}};
+  const old = {...phone, id:'old', online:false, gmail:{address:'old@example.org',revision:'previous'},
+    capabilities:{...phone.capabilities,protocol:5}};
+  expect(executionPhoneId([old,phone], 'gmail')).toBe('new');
+  expect(supportsGmailAppSend(phone)).toBe(true);
+  expect(supportsGmailPrefill(phone)).toBe(false);
+  expect(phoneAccounts({...phone,gmail:old.gmail})).toEqual([
+    {platform:'gmail',label:'Gmail',account:'使用 App 当前账号'},
+    {platform:'facebook',label:'Facebook',account:'使用 App 当前账号'},
+  ]);
+  expect(phoneUnavailableReason({...phone,capabilities:{...phone.capabilities,accessibility:false}},'gmail')).toContain('无障碍');
+  expect(activeGmailExecution('gmail-app-v4','unknown')).toBe(true);
+  expect(activeGmailExecution('gmail-app-v4','sent')).toBe(false);
+  expect(gmailPrefillStatus('gmail-app-v4','unknown','gmail_draft_opened')).toBeUndefined();
+});
+
+it('describes queued work according to the target device and confirmed task version', () => {
+  const phone = {id:'mine', label:'My phone', online:true, status:'ready',
+    capabilities:{protocol:7, installed:['gmail','instagram'], accessibility:true}};
+  const engine = 'gmail-app-v4';
+  const queued = mobileQueueMessage(phone,'gmail',engine);
+  expect(queued).toEqual(mobileQueueMessage(phone,'instagram'));
+  expect(queued).toContain('自动执行');
+  expect(queued).not.toMatch(/开启|手动|预填/);
+  expect(mobileQueueMessage({...phone,online:false},'gmail',engine)).toContain('离线');
+  expect(mobileQueueMessage({...phone,status:'paired'},'gmail',engine)).toContain('待开启执行');
+  expect(mobileQueueMessage({...phone,capabilities:{...phone.capabilities,unlocked:false}},'gmail',engine)).toContain('等待手机解锁');
+  const oldPhone = {...phone,capabilities:{...phone.capabilities,protocol:6}};
+  expect(mobileQueueMessage(oldPhone,'gmail','gmail-compose-v3')).toContain('手动发送');
+  expect(mobileQueueMessage(phone,'gmail','gmail-compose-v3')).toContain('升级后不会自动发送');
 });

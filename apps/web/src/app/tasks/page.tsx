@@ -10,7 +10,7 @@ import { useOutreachIdentity } from "@/lib/useOutreachIdentity";
 import { Assignee, CHANNELS, CommunicationTask, Draft, LeadContext, Prepared, PROGRESS, Progress, safeReturnTo } from "@/lib/communication";
 import { ContactConversation, ConversationMessage } from "@/lib/conversations";
 import { channelLabel } from "@/lib/format";
-import { activeGmailPrefill, defaultExecutionMode, mobilePlatform } from "@/lib/mobile-channels";
+import { activeGmailExecution, defaultExecutionMode, mobilePlatform } from "@/lib/mobile-channels";
 import { HeroBand } from "@/components/ui";
 import Button from "@/components/AccessButton";
 import { UserIdentity } from "@/components/UserAvatar";
@@ -140,7 +140,7 @@ function TasksInner() {
   const taskActions=(m:ConversationMessage) => {
     const task=context?.tasks.find(t => t.id===m.task_id);if(!task || !context) return null;
     const contact=context.contacts.find(c => c.id===task.eligibility_id);
-    if (activeGmailPrefill(m.mobile_engine, m.status)) {
+    if (activeGmailExecution(m.mobile_engine, m.status)) {
       return <MobileTask taskId={task.id} platform="gmail" onChanged={refresh} onResolved={setNotice} />;
     }
     return <Space wrap>

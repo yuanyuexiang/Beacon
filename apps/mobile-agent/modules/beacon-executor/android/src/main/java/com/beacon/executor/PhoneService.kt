@@ -8,11 +8,13 @@ import android.view.WindowManager
 import java.io.ByteArrayOutputStream
 import java.util.concurrent.CompletableFuture
 import android.accessibilityservice.AccessibilityService
+import android.accessibilityservice.AccessibilityServiceInfo
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import org.json.JSONObject
@@ -44,7 +46,22 @@ class PhoneService : AccessibilityService() {
   }
   private var replyCheckPending = false
   private val replyStable = mutableMapOf<String, Int>()
+  // Collected on the main looper only, during the short interval after the single send click.
+  private var mailReceipt: GmailReceipt? = null
   override fun onAccessibilityEvent(event: AccessibilityEvent?) {
+    if (event?.packageName?.toString() == GmailCompose.PACKAGE) {
+      val receipt = mailReceipt ?: return
+      if (event.eventType == AccessibilityEvent.TYPE_VIEW_CLICKED &&
+        event.source?.viewIdResourceName == "${GmailCompose.PACKAGE}:id/snackbar_action") {
+        receipt.observe(event.eventTime, "undoing")
+      }
+      if (event.eventType == AccessibilityEvent.TYPE_NOTIFICATION_STATE_CHANGED &&
+        event.className?.toString() == "android.widget.Toast" && event.parcelableData == null) {
+        event.text.singleOrNull()?.let { receipt.observe(event.eventTime, it.toString()) }
+      }
+      return
+    }
+    if (event?.eventType == AccessibilityEvent.TYPE_NOTIFICATION_STATE_CHANGED) return
     if (replyCheckPending || running || event?.packageName?.toString() !in PlatformAdapters.packages.values.flatten()) return
     replyCheckPending = true
     main.postDelayed({
@@ -184,26 +201,166 @@ class PhoneService : AccessibilityService() {
   private fun <T> sendStep(fn: () -> T): T = try { ui(fn) } catch (e: UiTimeout) {
     throw ExecutionResultPolicy.sendStepError(e)
   }
+  private fun mailWindow(expected: Int): GmailCompose {
+    check(!stopRequested && ConnectionService.unlocked(this)) { "工作已暂停或手机已锁屏" }
+    val page = GmailCompose(rootInActiveWindow ?: error("无法读取 Gmail 写信页"))
+    check(page.window == expected) { "Gmail 写信窗口已变化" }
+    return page
+  }
+
+  private fun openMail(draft: GmailDraft): Int {
+    val intent = GmailCompose.intent(draft)
+    GmailCompose.checkAvailable(this, intent)
+    val previous = ui {
+      check(!stopRequested && ConnectionService.unlocked(this)) { "工作已暂停或手机已锁屏" }
+      val old = rootInActiveWindow?.windowId
+      startActivity(intent)
+      old
+    }
+    repeat(24) {
+      Thread.sleep(300)
+      val window = ui {
+        check(!stopRequested && ConnectionService.unlocked(this)) { "工作已暂停或手机已锁屏" }
+        val root = rootInActiveWindow
+        if (root != null && previous != root.windowId && GmailCompose.composing(root)) root.windowId else null
+      }
+      if (window != null) return window
+    }
+    throw NeedsPhoneAction("未识别到新的 Gmail 写信页，请检查登录和无障碍服务")
+  }
+
+  private fun prepareMail(window: Int, draft: GmailDraft) {
+    var expanded = false
+    var last = "写信页未就绪"
+    // Wait for the native recipient chip and WebView. Never launch twice or toggle Cc twice.
+    repeat(12) {
+      Thread.sleep(300)
+      val ready = ui {
+        check(!stopRequested && ConnectionService.unlocked(this)) { "工作已暂停或手机已锁屏" }
+        val root = rootInActiveWindow ?: return@ui false
+        check(root.windowId == window) { "Gmail 写信窗口已变化" }
+        try {
+          val page = GmailCompose(root)
+          if (!page.expanded) {
+            if (!expanded && page.canExpand) {
+              expanded = true
+              page.expand()
+            }
+            false
+          } else {
+            page.verifiedButton(draft)
+            true
+          }
+        } catch (e: IllegalStateException) {
+          last = e.message ?: last
+          false
+        }
+      }
+      if (ready) return
+    }
+    throw NeedsPhoneAction(last)
+  }
+
+  private fun observeMailResult(receipt: GmailReceipt, window: Int): Boolean {
+    val deadline = SystemClock.uptimeMillis() + GmailReceipt.WAIT_MS
+    try {
+      while (true) {
+        Thread.sleep(250)
+        val result = ui {
+          val now = SystemClock.uptimeMillis()
+          val root = rootInActiveWindow
+          val undo = root != null && GmailCompose.observeStatus(root, receipt, now)
+          if (now < deadline) null else receipt.confirmed(now,
+            root != null && root.packageName?.toString() in setOf(GmailCompose.PACKAGE, packageName) &&
+              !GmailCompose.composing(root) && windows.none { it.id == window } && ConnectionService.unlocked(this), undo)
+        }
+        if (result != null) return result
+      }
+    } finally { main.post { if (mailReceipt === receipt) mailReceipt = null } }
+  }
+
+  // Read-only adb diagnostic for the *actual service* (UiAutomation may expose more).
+  // Output only field availability, never text, addresses, account names or screenshots.
+  override fun dump(fd: java.io.FileDescriptor, writer: java.io.PrintWriter, args: Array<out String>?) {
+    if (args?.singleOrNull() != "gmail-controls") return super.dump(fd, writer, args)
+    if (running || autoEnabled || !ConnectionService.unlocked(this)) {
+      writer.println("busy or locked")
+      return
+    }
+    val info = serviceInfo
+    val flags = info.flags
+    try {
+      info.flags = flags or AccessibilityServiceInfo.FLAG_INCLUDE_NOT_IMPORTANT_VIEWS
+      serviceInfo = info
+      val root = rootInActiveWindow
+      if (root == null || root.packageName?.toString() != GmailCompose.PACKAGE) {
+        writer.println("no Gmail window")
+        return
+      }
+      writer.println(GmailCompose.controls(root))
+    } finally {
+      info.flags = flags
+      serviceInfo = info
+    }
+  }
+
   private fun executeMail(j: JSONObject, snapshot: JSONObject) {
+    // Gmail's field containers are absent from the compact hierarchy. Keep the
+    // other channels' accessibility tree and event filters unchanged.
+    val original = ui {
+      val info = serviceInfo
+      val backup = info.flags to info.eventTypes
+      info.flags = info.flags or AccessibilityServiceInfo.FLAG_INCLUDE_NOT_IMPORTANT_VIEWS
+      info.eventTypes = info.eventTypes or AccessibilityEvent.TYPE_NOTIFICATION_STATE_CHANGED or AccessibilityEvent.TYPE_VIEW_CLICKED
+      serviceInfo = info
+      backup
+    }
+    try { sendMail(j, snapshot) } finally {
+      main.post {
+        mailReceipt = null
+        if (instance === this) {
+          val info = serviceInfo
+          info.flags = original.first
+          info.eventTypes = original.second
+          serviceInfo = info
+        }
+      }
+    }
+  }
+
+  private fun sendMail(j: JSONObject, snapshot: JSONObject) {
     val draft = GmailDraft(snapshot.getInt("protocol"), snapshot.getString("engine"),
       snapshot.getString("action"), snapshot.optString("sender_mode"), snapshot.getString("target"),
       snapshot.getString("subject"), snapshot.getString("body"))
-    val intent = GmailCompose.intent(draft)
-    GmailCompose.checkAvailable(this, intent)
     progress(j, "opening")
-    check(!stopRequested && ConnectionService.unlocked(this)) { "工作已暂停或手机已锁屏" }
+    val window = openMail(draft)
+    progress(j, "composing")
+    prepareMail(window, draft)
+    check(!stopRequested) { "工作已暂停" }
     j.put("phase", "preflight")
     Journal(this).use { it.save(j) }
     request("/jobs/${j.getString("id")}/start", attempt(j))
-
-    // Do not let another task take the foreground while the user reviews the draft.
-    pauseReceiving()
-    ui {
-      check(!stopRequested && ConnectionService.unlocked(this)) { "交接前工作已暂停或手机已锁屏" }
-      startActivity(intent)
+    j.put("phase", "mail_checked")
+    val clickDeadline = SystemClock.elapsedRealtime() + 5000L
+    val receipt = sendStep {
+      val page = mailWindow(window)
+      check(!page.hasStatus) { "Gmail 仍显示上一次操作的提示" }
+      try {
+        page.sendOnce(draft) {
+          check(!stopRequested && ConnectionService.unlocked(this)) { "执行已暂停或手机已锁屏" }
+          j.put("phase", "click_attempted")
+          Journal(this).use { it.save(j) }
+          check(!stopRequested && SystemClock.elapsedRealtime() < clickDeadline && ConnectionService.unlocked(this)) {
+            "已暂停或核对超时"
+          }
+          mailReceipt = GmailReceipt(SystemClock.uptimeMillis())
+        }
+      } catch (e: Exception) { mailReceipt = null; throw e }
+      checkNotNull(mailReceipt)
     }
-    j.put("phase", GmailDraft.HANDOFF).put("reason_code", GmailDraft.OPENED)
-    settle(j, "unknown", GmailDraft.INSTRUCTIONS)
+    if (!observeMailResult(receipt, window)) throw SendUncertain("未收到 Gmail 明确发送结果，请核对已发送和发件箱，切勿重发")
+    j.put("reason_code", GmailDraft.SENT)
+    settle(j, "sent", "Gmail 已显示发送成功")
   }
 
   fun inspectAccount(channel: String): String {
@@ -331,11 +488,13 @@ class PhoneService : AccessibilityService() {
         if (platform == "gmail") {
           try { executeMail(j, snapshot) } catch (e: Exception) {
             if (j.has("outcome")) throw e
-            if (GmailDraft.needsReview(j.optString("phase"), e)) {
-              pauseReceiving()
-              throw SendUncertain("未能确认 Gmail 写信页是否打开。助手不会点击发送，请检查手机后在网页核对结果。")
+            val phase = j.optString("phase")
+            if (GmailDraft.needsReview(phase, e)) {
+              throw SendUncertain("未确认 Gmail 发送结果，请核对已发送、发件箱和草稿。不会自动重发。")
             }
-            throw NeedsPhoneAction((e.message ?: "请检查 Gmail") + "。尚未向 Gmail 交接邮件")
+            val detail = (e.message ?: "请检查 Gmail") + "。未点击发送，请核对草稿"
+            if (phase == "mail_checked") throw ExecutionFailure(GmailDraft.NOT_CLICKED, "needs_action", detail)
+            throw NeedsPhoneAction(detail)
           }
           return@thread
         }
@@ -400,7 +559,7 @@ class PhoneService : AccessibilityService() {
         }
       } finally {
         try { if (platform != "gmail") captureImmediateReplies(j) } catch (_: Exception) { /* Reply queue retries independently of sending. */ }
-        try { if (platform != "gmail") returnToBeacon(j) } catch (_: Exception) { /* Saved result remains authoritative. */ }
+        try { if (platform != "gmail" || j.optString("outcome") == "sent") returnToBeacon(j) } catch (_: Exception) { /* Saved result remains authoritative. */ }
         running = false
       }
     }
@@ -454,9 +613,10 @@ class PhoneService : AccessibilityService() {
         .setContentIntent(open).setAutoCancel(true).build())
     } catch (_: Exception) { /* Notification permission may be disabled. */ }
     ui {
-      val r = rootInActiveWindow
-      val targetForeground = r?.packageName?.toString() in (PlatformAdapters.packages[platform] ?: emptyList())
-      val passwordVisible = r?.let { PlatformAdapters.flatten(it).any { node -> node.isPassword } } ?: true
+      val r = rootInActiveWindow ?: return@ui
+      val targetForeground = r.packageName?.toString() in PlatformAdapters.installedApps[platform].orEmpty()
+      if (!targetForeground) return@ui
+      val passwordVisible = PlatformAdapters.flatten(r).any { node -> node.isPassword }
       if (TaskReturnPolicy.shouldReturn(j.optString("outcome"), ConnectionService.unlocked(this), targetForeground, passwordVisible)) {
         try { startActivity(intent) } catch (_: Exception) { /* Result notification remains available. */ }
       }
@@ -860,7 +1020,7 @@ class PhoneService : AccessibilityService() {
           val phase = j.optString("phase")
           val gmail = j.optJSONObject("snapshot")?.optString("channel") == "gmail"
           val review = phase == "click_attempted" || gmail && GmailDraft.needsReview(phase)
-          val fallback = if (gmail && !review) "任务中断，尚未交接至 Gmail" else "进程中断，请核对实际发送记录及草稿"
+          val fallback = if (gmail && !review) "任务中断，未点击发送，请核对 Gmail 草稿" else "进程中断，请核对实际发送记录及草稿"
           try {
             settle(j, j.optString("outcome", if (review) "unknown" else "failed"), j.optString("detail", fallback))
           } catch (e: Exception) { autoError = e.message ?: "结果尚未回填，请稍后重试" }

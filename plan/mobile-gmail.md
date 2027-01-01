@@ -1,5 +1,50 @@
 # 手机 Gmail 发送实施计划
 
+## 手机助手 1.0.10（构建号 11，协议 7）　2027-01-01
+
+**网页逐封确认，手机 Gmail 自动发送。** 先在 Gmail 中选好工作账号，再回手机助手点「开始工作」。Gmail 和其他手机渠道共用领取队列。助手不读取或绑定实际发件地址，执行期间请避免切换账号。网页中的「Gmail 当前登录账号」只说明账号来源，不能作为实际邮箱地址的证明。
+
+**验收状态**　这里记录源码实现与验收标准。协议 7 的正式安装包在目标机上经普通无障碍服务完成网页确认、领取、发送、确认结果和回填的完整链路仍待独立验收。旧版实测范围见文末折叠记录。
+
+### 发送条件与执行顺序
+
+1. **确认**　沿用现有门店访问权限和本人设备绑定。网页核对一名收件人、主题和纯文本正文。选择手机 Gmail 时，[确认流程](../apps/api/app/modules/sales/sendflow.py)生成手机任务。[邮件快照](../apps/api/app/modules/mobile/mail.py)使用 `protocol=7`、`channel=gmail`、`engine=gmail-app-v4`、`action=send_email` 和 `sender_mode=current_app`。不自动切换到公共邮箱或 Gmail 接口。
+2. **打开写信页**　[手机执行器](../apps/mobile-agent/modules/beacon-executor/android/src/main/java/com/beacon/executor/PhoneService.kt)使用 Android `ACTION_SENDTO` 打开 `com.google.android.gm` 的新写信窗口，分别传入收件地址、主题和正文。仅处理本次确认的邮件，既有草稿不作为发送目标。
+3. **核对**　[写信页适配](../apps/mobile-agent/modules/beacon-executor/android/src/main/java/com/beacon/executor/GmailCompose.kt)核对唯一收件地址、空抄送与密送、主题、完整正文及唯一可用的发送按钮。检测到额外附件、引用内容、自动签名造成的正文变化，或无法核对必要控件时停止。邮件任务不启用 AI 页面导航，不截图，不采集其他邮件或自动回复。
+4. **发送**　[手机接口](../apps/api/app/modules/mobile/routes.py)在领取和 `/start` 时复查任务状态、设备、权限、联系条件和确认快照。手机在同一写信窗口再次检查，点击前先将 `click_attempted` 写入本机日志。一次确认最多点击一次。正常完成后自动领取下一条，无需逐封回手机确认。
+
+### 执行结果与恢复
+
+| 观察结果 | 如何记录与处理 |
+| --- | --- |
+| 发送前检查未通过，确定未点击 | 显示具体原因。已通过 `/start` 但最终检查阻止点击时，回填 `needs_action / gmail_not_clicked`。先查看原任务和 Gmail 草稿。 |
+| 观察到本次明确的发送成功提示 | [回执规则](../apps/mobile-agent/modules/beacon-executor/android/src/main/java/com/beacon/executor/GmailPolicy.kt)还要求写信页已关闭、观察期结束、撤销入口已消失且未发现冲突。回填 `sent / gmail_sent_confirmed`。仅表示 Gmail 显示发送成功，未验证投递或已读。 |
+| 点击状态不明、仅见写信页关闭、无法取得可靠回执 | 记录 `unknown / send_unconfirmed`。查看实际账号的已发送、发件箱和草稿，结果明确后到网页「我的手机」登记。存在排队、撤销或网络异常时先保留待核对，切勿重发。 |
+| 上传失败或进程中断 | 仅补传本机结果。若无法判定发送前复查是否完成，或已记录点击尝试却没有可靠结果，按未知处理。恢复不会重新打开写信页或再次点击。 |
+
+[服务端结算](../apps/api/app/modules/mobile/settlement.py)按确认时的快照校验回执。已回填的未知结果只需单独核对，协议 7 可继续处理其他任务，包括同一设备上有协议 6 历史待核对记录的情形。同一收件人、相同正文的在途或待核对邮件仍执行防重检查。回复由本人在 Gmail 查收。
+
+### 升级与兼容
+
+- 先更新支持协议 7 的 API 和网页，再用同签名的 1.0.10 覆盖安装。核对原配对、设备上线和心跳版本。已有迁移 `d187a0010001` 的环境无需为本次变更新增迁移。构建与签名见[手机助手说明](../apps/mobile-agent/README.md#android-正式签名)。
+- 设备仍使用协议 6 时保留手动发送流程。切换到协议 7 时，排队或已领取但尚未开始的旧邮件取消，需按新方式重新预览确认。协议 4、5、6 的确认不会直接转为协议 7 自动发送。旧版已开始的任务保留原结果和核对方式。
+- 升级前先处理本机尚未上传的执行结果。回退前确认目标 API 支持仍在使用的手机协议，避免设备心跳和结果上传失败。不得以回退为由重放原发送动作。
+
+### 如何验收协议 7
+
+| 场景 | 通过标准 |
+| --- | --- |
+| 隔离测试 | 覆盖协议升级、快照变更、拒收、重复确认、旧回执、未知结果、重启和重复上传。检查新邮件不因其他旧版待核对记录暂停，原邮件不重复发送。参见[接口测试](../apps/api/tests/test_mobile_gmail.py)、[渠道测试](../apps/web/tests/mobile-agent-channels.test.ts)和[原生规则测试](../apps/mobile-agent/modules/beacon-executor/android/src/test/java/com/beacon/executor/GmailPolicyTest.kt)。 |
+| 目标机只读检查 | 在 Xiaomi 14 Pro（Android 17）上单独运行正式助手，确认普通无障碍服务确实已连接。使用虚构测试数据检查冷启动、已有草稿和展开抄送后的控件可见性。若 Gmail 保护必要字段，助手应在点击前停止。 |
+| 获授权后的实发验收 | 仅使用明确指定的测试收件人、主题和原文。逐项核实已发送、收件结果、网页状态及下一条任务能否继续。单独覆盖撤销、排队、断网和故障恢复。不得使用历史客户邮件测试。 |
+
+USB 界面工具可读取的节点可能与普通无障碍服务不同，UiAutomation 还可能干扰助手绑定。显示更多布局节点无法保证受保护的字段可读。模拟测试、签名校验、USB 写信页检查、人工点击发送各自只覆盖对应步骤。核验记录不包含私人邮箱、正文、凭据或收件箱截图。
+
+操作见[手机 Gmail 发信](../docs/操作手册.md#手机-gmail-发信)。进度与决策见[任务清单](tasks.md)和[决策记录](decisions.md)。
+
+<details>
+<summary>1.0.9（构建号 10，协议 6）手动发送方案和实测记录</summary>
+
 ## 手机助手 1.0.9（协议 6）　2027-01-01
 
 Xiaomi 14 Pro 上的 Gmail 对写信控件标记了敏感属性。通过 USB 能读取部分内容，不保证正式助手也能读取发件人。继续等待正文框无法解决这个问题。新版保留本人手机和网页逐封确认，由用户在 Gmail 完成核对和发送。使用步骤见[操作手册](../docs/操作手册.md#手机-gmail-发信)。
@@ -8,6 +53,8 @@ Xiaomi 14 Pro 上的 Gmail 对写信控件标记了敏感属性。通过 USB 能
 - **交接**　[手机邮件服务](../apps/api/app/modules/mobile/mail.py)使用 `gmail-compose-v3` 和 `manual_confirm`。网页预览显示「Gmail 当前登录账号」。设备领取后经 `/start` 复查，暂停接单。[执行器](../apps/mobile-agent/modules/beacon-executor/android/src/main/java/com/beacon/executor/GmailCompose.kt)仅向 Gmail 发起新写信请求，收件人、主题、正文由独立参数传入。助手不读取发件地址、不截图、不点击发送。
 - **结果**　交接请求返回后上报 `unknown / gmail_draft_opened`，允许用户立即核对。明确拒绝开始时不打开 Gmail。若交接中断、没有可靠回执，则按未知结果处理，保留原保护期，不补发。已开始且结果待核对的邮件阻止本机后续 Gmail 任务，其他渠道可继续。登记已发送时取人工核对时间，不虚构实际发件账号、投递时间和 Gmail 消息编号。
 - **验证范围**　原生写信实测覆盖已有草稿、单个收件人、中文、多行、特殊字符和空抄送／密送。经用户明确授权，仅通过手机 Gmail 向指定测试邮箱发送一封，自发自收，在已发送与收件箱核对同一封邮件。正式构建的写信请求另做实机参数断言。网页、接口和异常恢复使用模拟与隔离测试，不重试历史客户邮件。
+
+</details>
 
 <details>
 <summary>协议 4、5 历史方案与实测记录（仅供旧版参考）</summary>

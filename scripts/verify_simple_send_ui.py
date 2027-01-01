@@ -33,8 +33,15 @@ async def main():
     original = f.draft
     mobile = False
     protocol = 4
-    handoff = {"engine": "gmail-compose-v3", "sender_mode": "manual_confirm", "protocol": 6}
-    current_job = {"status": "unknown", "reason_code": None, "hold": {"status": "unknown", "wait_seconds": 75}}
+    mail_engines = {
+        6: {"engine": "gmail-compose-v3", "sender_mode": "manual_confirm", "protocol": 6},
+        7: {"engine": "gmail-app-v4", "sender_mode": "current_app", "protocol": 7},
+    }
+    current_job = {
+        "status": "unknown",
+        "reason_code": None,
+        "hold": {"status": "unknown", "wait_seconds": 75, "gmail_review_required": True},
+    }
     mailbox = {"address": "alice@example.org", "revision": "r1"}
     f.draft = lambda: {**original(), "execution_mode": "mobile" if mobile else "gmail"}
     base = os.environ.get("BEACON_UI_URL", "http://localhost:3000").rstrip("/")
@@ -69,6 +76,19 @@ async def main():
                 if mobile
                 else []
             )
+            if protocol == 7:
+                # An older draft still needs review but no longer blocks new messages on the upgraded device.
+                value[0]["reviews"] = [
+                    {
+                        "id": "legacy-job",
+                        "task_id": "legacy-mail",
+                        "channel": "gmail",
+                        "engine": "gmail-compose-v3",
+                        "status": "unknown",
+                        "wait_seconds": 0,
+                        "reason_code": "gmail_draft_opened",
+                    }
+                ]
             if mobile and (protocol == 5 or mailbox):
                 value.insert(
                     0,
@@ -94,10 +114,11 @@ async def main():
                 actions.append("resolve")
             value = {
                 "id": "job",
-                **(current_job if protocol == 6 else {"status": "unknown"}),
-                "verified_sender": None if protocol == 6 else "verified@example.org",
+                "device_id": "mine",
+                **(current_job if protocol >= 6 else {"status": "unknown"}),
+                "verified_sender": None if protocol >= 6 else "verified@example.org",
                 "snapshot": {
-                    **(handoff if protocol == 6 else {}),
+                    **mail_engines.get(protocol, {}),
                     "channel": "gmail",
                     "lead_name": "Test Cafe",
                     "sender": "Gmail 当前登录账号",
@@ -132,7 +153,7 @@ async def main():
             }
             if mobile:
                 assert body == {"device_id": "mine", "action": "send_email"}
-                sender = mailbox["address"] if mailbox else "Gmail 当前登录账号"
+                sender = mailbox["address"] if mailbox and protocol < 6 else "Gmail 当前登录账号"
                 value["payload"].update(
                     mode="mobile",
                     mobile_context={
@@ -140,9 +161,9 @@ async def main():
                         "device_label": "My phone",
                         "payload": {
                             "sender": sender,
-                            **({"binding_revision": mailbox["revision"]} if mailbox else {}),
+                            **({"binding_revision": mailbox["revision"]} if mailbox and protocol < 6 else {}),
                             **({"sender_mode": "current_app"} if protocol == 5 else {}),
-                            **(handoff if protocol == 6 else {}),
+                            **mail_engines.get(protocol, {}),
                             "action": "send_email",
                         },
                     },
@@ -160,7 +181,10 @@ async def main():
                 assert body["device_id"] == "mine" and body["action"] == "send_email"
                 value.update(
                     status="mobile_queued",
-                    message="请在手机 Gmail 手动发送" if protocol == 6 else "已交给本人手机 Gmail",
+                    message={
+                        6: "请在手机 Gmail 手动发送",
+                        7: "已加入手机队列，等待手机 Gmail 自动发送。请在本门店查看执行结果。",
+                    }.get(protocol, "已交给本人手机 Gmail"),
                 )
             actions.append("confirm")
         else:
@@ -288,7 +312,10 @@ async def main():
         await expect(drawer).to_contain_text("预填邮件，手机手动发送")
         await expect(drawer).to_contain_text("75 秒后")
         # Simulate a delayed receipt. Opening the composer is not delivery.
-        current_job.update(reason_code="gmail_draft_opened", hold={"status": "unknown", "wait_seconds": 0})
+        current_job.update(
+            reason_code="gmail_draft_opened",
+            hold={"status": "unknown", "wait_seconds": 0, "gmail_review_required": True},
+        )
         await expect(drawer).to_contain_text("已交给 Gmail · 待核对")
         await expect(drawer).to_contain_text("已发送、发件箱和草稿")
         await expect(drawer).to_contain_text("继续工作")
@@ -303,11 +330,41 @@ async def main():
         await expect(drawer).not_to_contain_text("已交给 Gmail · 待核对")
         await expect(page.get_by_text("已保存核对结果。请回手机助手点「继续工作」。", exact=True)).to_be_visible()
         assert actions == ["preview", "confirm", "resolve"]
+        protocol = 7
+        actions.clear()
+        mailbox = {"address": "legacy@example.org", "revision": "old"}
+        current_job.update(status="queued", reason_code=None, hold=None)
+        await page.reload()
+        await expect(page.get_by_text("网页确认后，手机自动发送并回填结果。", exact=False)).to_be_visible()
+        await page.get_by_role("button", name="预览手机触达", exact=True).click()
+        automatic = page.get_by_role("dialog", name="确认手机触达", exact=True)
+        await expect(automatic).to_contain_text("发件账号：Gmail 当前登录账号")
+        await expect(automatic).to_contain_text("执行手机：My phone · 发送邮件")
+        await expect(automatic).to_contain_text("手机会自动发送这封邮件并回填结果")
+        await expect(automatic).not_to_contain_text(re.compile("手动|预填|自动核对|记住发件地址|legacy@"))
+        send = automatic.get_by_role("button", name="确认并交给手机", exact=True)
+        await expect(send).to_be_disabled()
+        await automatic.get_by_role("checkbox").check()
+        await expect(send).to_be_enabled()
+        await page.screenshot(path="data/devchecks/mobile-gmail-app-preview.png", animations="disabled")
+        await send.click()
+        await expect(page.get_by_text("等待手机 Gmail 自动发送", exact=False)).to_be_visible()
+        await page.get_by_role("button", name="手机执行／查看结果", exact=True).click()
+        await expect(drawer).to_contain_text("等待手机领取")
+        await expect(drawer).to_contain_text("手机将自动执行并回填结果")
+        await expect(drawer).not_to_contain_text(re.compile("开启|手动|预填|继续工作|已发送|上一封|后续邮件会等待"))
+        current_job.update(status="sent", reason_code="gmail_sent_confirmed")
+        await expect(drawer.get_by_text("已发送", exact=True)).to_be_visible()
+        await expect(drawer).to_contain_text("手机已确认 Gmail 发送成功")
+        await expect(drawer.get_by_role("button", name="确认已发出")).to_have_count(0)
+        await expect(page.get_by_text("等待手机 Gmail 自动发送", exact=False)).to_have_count(0)
+        await page.screenshot(path="data/devchecks/mobile-gmail-app-sent.png")
+        assert actions == ["preview", "confirm"]
         assert not errors and not f.errors, (errors, f.errors)
         await browser.close()
     print(
         "PASS: autosave, explicit legacy API, protocol 4 compatibility, current Gmail account, "
-        "verified sender, protocol 6 prefill, delayed handoff and verified result; mocked only"
+        "verified sender, protocol 6 prefill, delayed handoff, protocol 7 app confirmation and receipt; mocked only"
     )
 
 

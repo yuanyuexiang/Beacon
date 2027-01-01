@@ -1,8 +1,8 @@
 "use client";
 import { afterCommit } from "@/lib/after-commit";
 import {
-  canTakeOver, GMAIL_PREFILL_ENGINE, gmailDraftOpened, gmailPrefillStatus, MOBILE_ACTIONS, MOBILE_LABELS,
-  pairingAddress, pairingServer, phoneAccounts, phoneStatusLabel, resultHelp,
+  canTakeOver, GMAIL_APP_ENGINE, GMAIL_PREFILL_ENGINE, gmailDraftOpened, gmailPrefillStatus, MOBILE_ACTIONS, MOBILE_LABELS,
+  mobileQueueMessage, pairingAddress, pairingServer, phoneAccounts, phoneStatusLabel, resultHelp,
 } from "@/lib/mobile-channels";
 import { Alert, Button, Card, Drawer, Empty, Image, Input, Modal, Popconfirm, QRCode, Select, Space, Table, Tag, Typography } from "antd";
 import { useCallback, useEffect, useState } from "react";
@@ -11,7 +11,7 @@ import { useOperator } from "@/lib/auth";
 
 type Hold = { gmail_review_required?: boolean; engine?: string; reason_code?: string | null; id: string; task_id: string; status: "claimed" | "sending" | "unknown"; wait_seconds: number; channel?: string; lead_name?: string };
 type Device = { gmail?: {address:string; revision:string} | null; reviews?: Hold[]; hold?: Hold | null; id: string; label: string; account: string | null; status: string; online?: boolean; last_seen_at: string | null; capabilities?: { protocol?: number; accounts?: Record<string, string>; installed?: string[]; unlocked?: boolean | null } };
-type Job = { verified_sender?: string | null; hold?: Hold | null; engine?: string; agent_history?: {step:number;action:string;detail:string;model?:string}[]; alternate_contact?: {channel:string;label:string;source:string;target?:string | null}; reason_code?: string; screenshot_url?: string | null; navigation_history?: string[]; id: string; status: string; error: string | null; finished_at: string | null; snapshot: { engine?: string; subject?: string; channel?: string; action?: string; target: string; sender: string; body: string; lead_name: string } };
+type Job = { device_id?: string; verified_sender?: string | null; hold?: Hold | null; engine?: string; agent_history?: {step:number;action:string;detail:string;model?:string}[]; alternate_contact?: {channel:string;label:string;source:string;target?:string | null}; reason_code?: string; screenshot_url?: string | null; navigation_history?: string[]; id: string; status: string; error: string | null; finished_at: string | null; snapshot: { engine?: string; subject?: string; channel?: string; action?: string; target: string; sender: string; body: string; lead_name: string } };
 const labels: Record<string, string> = { paired: "待运行检查", ready: "已就绪", revoked: "已解除", queued: "等待手机领取", claimed: "手机正在准备", sending: "发送中", sent: "已发送", unknown: "结果待核对", failed: "执行失败", cancelled: "已取消", needs_action: "需要手机处理", unavailable: "已完成 · 不可联系", request_submitted: "请求已提交，等待接受" };
 
 export default function MobileDevices() {
@@ -35,7 +35,7 @@ export default function MobileDevices() {
   try { address = pairingServer(server); } catch { /* Wait for the reachable address. */ }
   async function action(key: string, fn: () => Promise<void>) { setBusy(old => ({ ...old, [key]: true })); try { await fn(); setError(undefined); } catch (e) { setError(String(e)); } finally { setBusy(old => ({ ...old, [key]: false })); } }
   return <Card title="手机设备" extra={<Button loading={busy.refresh} onClick={() => action("refresh", refresh)}>刷新手机</Button>}>
-    <Typography.Paragraph>绑定后，让手机保持联网和解锁，并在 Beacon 开启执行。设备显示「在线 · 执行就绪」后即可领取已确认的任务。</Typography.Paragraph>
+    <Typography.Paragraph>设备显示「在线 · 执行就绪」后会自动领取已确认的任务。请让手机保持联网和解锁。</Typography.Paragraph>
     {error && <Alert type="error" message={error} />}
     {resolved && <Alert type="success" showIcon closable onClose={() => setResolved(undefined)} message={resolved} />}
     {devices.map(d => {
@@ -44,9 +44,11 @@ export default function MobileDevices() {
       return <Alert key={d.id} type="warning" showIcon style={{ marginBottom: 12 }}
         message={`${d.label} · ${reviews.length} 条消息待核对`}
         description={<>
-          {reviews.some(item => item.gmail_review_required || gmailDraftOpened(item.engine, item.status, item.reason_code))
+          {reviews.some(item => item.gmail_review_required)
             ? <div>请核对手机 Gmail 的已发送、发件箱和草稿。核对前，这台手机的后续邮件会等待，其他渠道可继续工作。</div>
-            : <div>其他任务可以继续执行。请核实实际聊天，避免重复发送原消息。</div>}
+            : reviews.some(item => item.channel === "gmail")
+              ? <div>请核对手机 Gmail 的已发送、发件箱和草稿，核实前请勿重发。其他任务可以继续执行。</div>
+              : <div>其他任务可以继续执行。请核实实际聊天，避免重复发送原消息。</div>}
           <div style={{ maxHeight: 210, overflowY: "auto" }}>
             {reviews.map(item => <div key={item.id} style={{ display: "flex", gap: 12, flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", marginTop: 8 }}>
               <span>{item.lead_name || "客户"} · {MOBILE_LABELS[item.channel || "whatsapp"] || item.channel}</span>
@@ -56,7 +58,11 @@ export default function MobileDevices() {
           </div>
         </>} />;
     })}
-    <Typography.Paragraph type="secondary">在本人手机上登录 Gmail、WhatsApp 等对应应用。网页逐条确认后，手机助手会打开相应应用。1.0.9 起，Gmail 邮件由你在手机核对并发送，再回网页记录结果。选择人工触达时，请自行发送并记录结果。</Typography.Paragraph>
+    <Typography.Paragraph type="secondary">
+      请在手机上的 Gmail、WhatsApp 等应用中选好工作账号。网页确认后，手机助手会自动执行并回填结果。
+      {devices.some(d => d.status !== "revoked" && d.capabilities?.protocol === 6) &&
+        "1.0.9 版 Gmail 任务仅预填，仍需手动发送和登记。升级至 1.0.10 后可自动发送新邮件。"}
+    </Typography.Paragraph>
     {writable && <Button type="primary" loading={busy.pair} onClick={() => action("pair", async () => setPairing(await api("/api/mobile/pairing", json({}))))}>绑定新手机</Button>}
     {pairing && <Card size="small" style={{ marginTop: 12 }} title="用 Beacon 手机助手扫码配对">
       <Space align="start" wrap size="large">
@@ -85,8 +91,9 @@ export default function MobileDevices() {
   </Card>;
 }
 
-export function MobileTask({ taskId, onChanged, platform = "whatsapp", fromDevice, onResolved }: {
+export function MobileTask({ taskId, onChanged, platform = "whatsapp", fromDevice, onResolved, onStatus }: {
   taskId: string; onChanged: () => void; platform?: string; fromDevice?: boolean; onResolved?: (message?: string) => void;
+  onStatus?: (message: string) => void;
 }) {
   const { me } = useOperator();
   const writable = !!me && ["admin", "director", "member"].includes(me.role);
@@ -107,10 +114,18 @@ export function MobileTask({ taskId, onChanged, platform = "whatsapp", fromDevic
   const review = job?.hold?.status === "unknown" || job?.status === "unknown";
   const wait = job?.hold?.wait_seconds ?? 0;
   const prefill = job?.snapshot.engine === GMAIL_PREFILL_ENGINE;
+  const gmailApp = job?.snapshot.engine === GMAIL_APP_ENGINE;
+  const sentByGmail = gmailApp && job.status === "sent" && job.reason_code === "gmail_sent_confirmed";
+  const queuedPhone = devices.find(d => d.id === job?.device_id);
+  const previousGmail = platform === "gmail" && queuedPhone?.reviews?.some(item => item.gmail_review_required);
+  useEffect(() => {
+    if (!gmailApp || !onStatus || job.status === "queued") return;
+    onStatus(review ? "结果待核对，请先检查手机 Gmail，切勿重发。" : `手机 Gmail · ${labels[job.status] || job.status}`);
+  }, [gmailApp, job?.status, onStatus, review]);
   const prefillLabel = job && gmailPrefillStatus(job.snapshot.engine, review ? "unknown" : job.status, job.reason_code);
   const opened = job && gmailDraftOpened(job.snapshot.engine, job.status, job.reason_code);
-  // /start 后回执丢失也需要核对，但只有明确的交接回执才能说明请求已交给 Gmail。
-  const gmailWaiting = opened || job?.hold?.gmail_review_required;
+  // 历史任务是否已交给 Gmail 取决于回执，是否阻塞新邮件只取决于当前设备的服务端状态。
+  const gmailWaiting = job?.hold?.gmail_review_required === true;
   const refresh = useCallback(async () => { setJob(await api<Job | null>(`/api/mobile/tasks/${taskId}`)); }, [taskId]);
   const loadDevices = useCallback(async () => {
     if (fromDevice) return;
@@ -133,13 +148,15 @@ export function MobileTask({ taskId, onChanged, platform = "whatsapp", fromDevic
       {error && <Alert type="error" showIcon message={error} style={{ marginBottom: 16 }} />}
       {job ? <><Tag color={job.status === "sent" ? "green" : review || job.status === "failed" ? "orange" : "blue"}>{prefillLabel || (review ? labels.unknown : labels[job.status] || job.status)}</Tag>
         {opened && <Typography.Paragraph style={{marginTop:12}}>
-          <strong>请先在手机处理这封邮件。</strong>核对 Gmail 写信页的发件账号、收件人、主题和正文，再手动点「发送」。如已操作，请直接核对结果，切勿重发。
+          {gmailWaiting
+            ? <><strong>请先在手机处理这封邮件。</strong>核对 Gmail 写信页的发件账号、收件人、主题和正文，再手动点「发送」。如已操作，请直接核对结果，切勿重发。</>
+            : "这封旧版邮件仅预填，未自动发送。请核对当时的实际发送结果，核实前请勿重发。"}
         </Typography.Paragraph>}
-        {job.error && !opened && <p>{job.error}</p>}
-        {job.engine === "ai-agent-v1" && <Tag color="blue">AI 执行</Tag>}{!!job.agent_history?.length && <details><summary>AI 执行过程 · {job.agent_history.length} 步</summary><ol>{job.agent_history.map(step => <li key={step.step}>{step.detail} <Typography.Text type="secondary">{step.model}</Typography.Text></li>)}</ol></details>}{job.alternate_contact && <Alert style={{marginTop:12}} type="info" showIcon message={`发现其他联系入口：${MOBILE_LABELS[job.alternate_contact.channel] || job.alternate_contact.channel}`} description={<span>本次未跨渠道发送。{writable && <Button size="small" onClick={() => { setAlternateValue(job.alternate_contact?.target || ""); setTransfer(true); }}>转用此渠道</Button>} <a href={job.alternate_contact.source} target="_blank" rel="noreferrer">打开来源页面</a>，可在客户资料中补充该联系方式后准备消息。</span>} />}{!!job.navigation_history?.length && <details><summary>查看执行步骤</summary><ol>{job.navigation_history.map((step, index) => <li key={index}>{step}</li>)}</ol></details>}{job.finished_at && <p>更新时间：{new Date(job.finished_at).toLocaleString("zh-CN")}</p>}<p>动作：{prefill ? "预填邮件，手机手动发送" : MOBILE_ACTIONS[job.snapshot.channel || platform]?.find(a => a.value === job.snapshot.action)?.label || "发送消息"}</p><p>客户：{job.snapshot.lead_name}</p>{job.snapshot.channel === "gmail" && <><p>发件人：{prefill ? "以手机 Gmail 写信页为准" : job.verified_sender || job.snapshot.sender}</p><p>主题：{job.snapshot.subject}</p></>}<p>收件人：{job.snapshot.target}</p><p style={{ whiteSpace: "pre-wrap" }}>{job.snapshot.body}</p>
-        {job.status === "queued" && <Alert type="info" showIcon message={prefill
-          ? "等待手机领取。请在手机助手开启工作并保持解锁，打开 Gmail 后手动核对并发送。若有上一封邮件待核对，请先记录结果。"
-          : "已交给手机，等待自动执行。请在手机任务页开启“自动执行”并保持解锁；执行结果会自动回填。"} />}
+        {sentByGmail && <p>手机已确认 Gmail 发送成功。</p>}
+        {job.error && !opened && !sentByGmail && <p>{job.error}</p>}
+        {job.engine === "ai-agent-v1" && <Tag color="blue">AI 执行</Tag>}{!!job.agent_history?.length && <details><summary>AI 执行过程 · {job.agent_history.length} 步</summary><ol>{job.agent_history.map(step => <li key={step.step}>{step.detail} <Typography.Text type="secondary">{step.model}</Typography.Text></li>)}</ol></details>}{job.alternate_contact && <Alert style={{marginTop:12}} type="info" showIcon message={`发现其他联系入口：${MOBILE_LABELS[job.alternate_contact.channel] || job.alternate_contact.channel}`} description={<span>本次未跨渠道发送。{writable && <Button size="small" onClick={() => { setAlternateValue(job.alternate_contact?.target || ""); setTransfer(true); }}>转用此渠道</Button>} <a href={job.alternate_contact.source} target="_blank" rel="noreferrer">打开来源页面</a>，可在客户资料中补充该联系方式后准备消息。</span>} />}{!!job.navigation_history?.length && <details><summary>查看执行步骤</summary><ol>{job.navigation_history.map((step, index) => <li key={index}>{step}</li>)}</ol></details>}{job.finished_at && <p>更新时间：{new Date(job.finished_at).toLocaleString("zh-CN")}</p>}<p>动作：{prefill ? "预填邮件，手机手动发送" : MOBILE_ACTIONS[job.snapshot.channel || platform]?.find(a => a.value === job.snapshot.action)?.label || "发送消息"}</p><p>客户：{job.snapshot.lead_name}</p>{job.snapshot.channel === "gmail" && <><p>发件人：{prefill ? "以手机 Gmail 写信页为准" : gmailApp ? "Gmail 当前登录账号" : job.verified_sender || job.snapshot.sender}</p><p>主题：{job.snapshot.subject}</p></>}<p>收件人：{job.snapshot.target}</p><p style={{ whiteSpace: "pre-wrap" }}>{job.snapshot.body}</p>
+        {job.status === "queued" && <Alert type="info" showIcon
+          message={previousGmail ? "请先在网页核对上一封旧版 Gmail 邮件，再处理下一封。" : mobileQueueMessage(queuedPhone, platform, job.snapshot.engine)} />}
         {platform !== "gmail" && job.reason_code && resultHelp[job.reason_code] && <Alert style={{ marginBottom: 12 }} type={job.status === "unknown" ? "warning" : "info"} showIcon message={resultHelp[job.reason_code]} />}
         {platform !== "gmail" && job.finished_at && <details style={{ margin: "12px 0" }}><summary>查看执行截图{!job.screenshot_url && "（未获取）"}</summary>{job.screenshot_url ? <><p>任务结束时的手机页面，点击可放大。</p><Image src={job.screenshot_url} alt="手机执行结果截图" width={240} style={{ maxWidth: "100%" }} /></> : <p>本次未获取截图：可能是旧版记录、系统禁止截屏或已离开目标应用。文字结果仍保留。</p>}</details>}
         {writable && !review && ["queued", "claimed", "sending"].includes(job.status) && <Button danger loading={busy.cancel} onClick={() => act("cancel", async () => { setJob(await api(`/api/mobile/tasks/${taskId}/cancel`, json({}))); onChanged(); })}>停止本次执行</Button>}
@@ -151,7 +168,7 @@ export function MobileTask({ taskId, onChanged, platform = "whatsapp", fromDevic
           await onChanged(); setOpen(false);
         })}><Button style={{marginTop:12}} loading={busy.manual}>改为人工执行</Button></Popconfirm>}
         {writable && review && <>
-          <Alert type="warning" showIcon message={prefill
+          <Alert type="warning" showIcon message={prefill || gmailApp
             ? "请检查实际发件账号的已发送、发件箱和草稿。仍在排队、撤销中或离线时，请保留待核对，切勿重发。"
             : platform === "gmail" ? "请核对本人 Gmail 已发送和发件箱。排队、撤销中或离线时请保留待核对，切勿重发。" : "请核实这条消息的实际聊天记录，再选择结果。"}
             description={<>
@@ -167,7 +184,7 @@ export function MobileTask({ taskId, onChanged, platform = "whatsapp", fromDevic
             onClick={() => act(String(sent), async () => {
               setJob(await api<Job>(`/api/mobile/tasks/${taskId}/resolve`, json({ sent, reason: reason.trim() })));
               setReason("");
-              onResolved?.(gmailWaiting ? "已保存核对结果。请回手机助手点「继续工作」。" : undefined);
+              onResolved?.(gmailWaiting ? "已保存核对结果。请回手机助手点「继续工作」。" : prefill ? "已保存旧版邮件的核对结果。" : undefined);
               onChanged();
             })}>{sent ? "确认已发出" : "确认未发出"}</Button>)}</Space>
         </>}
@@ -175,7 +192,7 @@ export function MobileTask({ taskId, onChanged, platform = "whatsapp", fromDevic
         <p>选择你绑定的手机，预览完整消息后确认。手机上仍会核对目标，防止用错会话。</p>
         <Select aria-label="手机联系动作" style={{ width: "100%", marginBottom: 12 }} value={contactAction} options={MOBILE_ACTIONS[platform] || []} onChange={v => { setContactAction(v); setPreview(undefined); }} />
         <Select placeholder="选择已就绪手机" style={{ width: "100%" }} value={device} onChange={v => { setDevice(v); setPreview(undefined); }} options={devices.filter(d => d.status !== "revoked").map(d => ({ value: d.id, disabled: !supports(d), label: `${d.label} · ${d.capabilities?.accounts?.[platform] || (platform !== "whatsapp" ? "App 当前登录账号" : d.account || "App 当前登录账号")} · ${!d.online ? "离线" : labels[d.status] || d.status}` }))} />
-        {!devices.some(supports) && <Alert style={{ marginTop: 12 }} type="info" message="请先在手机点击“开启自动执行”，保持对应应用已安装并登录。" />}
+        {!devices.some(supports) && <Alert style={{ marginTop: 12 }} type="info" message="暂无可用手机。请检查设备连接、应用安装和登录状态。" />}
         <p><a href="/devices">管理手机与配对</a></p>
         <Button disabled={!device || !writable} loading={busy.preview} onClick={() => act("preview", async () => setPreview(await api(`/api/mobile/tasks/${taskId}/preview`, json({ device_id: device, preview_hash: "0".repeat(64), action: contactAction }))))}>预览消息</Button>
         {preview && <Card title="确认本次发送" style={{ marginTop: 16 }}><p>本方账号：{preview.payload.sender}</p><p>收件人：{preview.payload.target}</p><p style={{ whiteSpace: "pre-wrap" }}>{preview.payload.body}</p><Button type="primary" disabled={!writable} loading={busy.confirm} onClick={() => act("confirm", async () => { setJob(await api(`/api/mobile/tasks/${taskId}/confirm`, json({ device_id: device, preview_hash: preview.preview_hash, action: contactAction }))); setPreview(undefined); onChanged(); })}>确认交给手机执行</Button></Card>}

@@ -10,7 +10,7 @@ export const CHANNELS = [
 ];
 export const channelLabel = (channel = 'whatsapp') => CHANNELS.find(c => c.id === channel)?.label || channel;
 
-// Gmail 由本人在写信页核对发件人，不接受昵称或主页记录，也不采集通知。
+// Gmail 使用 App 当前账号，不保存本方账号备注，也不采集邮件通知。
 export const SOCIAL_CHANNELS = CHANNELS.filter(c => c.id !== 'gmail');
 export const isSocialChannel = (channel: string) => SOCIAL_CHANNELS.some(c => c.id === channel);
 export function socialAccounts(accounts: Record<string, string>) {
@@ -19,10 +19,16 @@ export function socialAccounts(accounts: Record<string, string>) {
 
 export type GmailIdentity = { address: string; revision: string };
 export type SenderSnapshot = { channel?: string; protocol?: number; sender: string; sender_mode?: string; engine?: string; action?: string };
-export const PHONE_PROTOCOL = 6;
+export const PHONE_PROTOCOL = 7;
 
-export function isGmailDraft(snapshot?: SenderSnapshot) {
+export function isGmailAppSend(snapshot?: SenderSnapshot) {
   return snapshot?.channel === 'gmail' && snapshot.protocol === PHONE_PROTOCOL &&
+    snapshot.engine === 'gmail-app-v4' && snapshot.action === 'send_email' && snapshot.sender_mode === 'current_app';
+}
+
+// 协议 6 仅用于展示历史预填记录，绝不能转成自动发送。
+export function isLegacyGmailDraft(snapshot?: SenderSnapshot) {
+  return snapshot?.channel === 'gmail' && snapshot.protocol === 6 &&
     snapshot.engine === 'gmail-compose-v3' && snapshot.action === 'send_email' && snapshot.sender_mode === 'manual_confirm';
 }
 
@@ -38,13 +44,14 @@ export function channelRows(installed: string[], whatsapp: string, accounts: Rec
 
 export function senderMatches(snapshot: SenderSnapshot, whatsapp: string, accounts: Record<string, string>) {
   // 旧邮件确认的是另一种执行方式，升级后须回网页重新预览。
-  if (snapshot.channel === 'gmail') return isGmailDraft(snapshot);
+  if (snapshot.channel === 'gmail') return isGmailAppSend(snapshot);
   if (snapshot.sender_mode === 'current_app') return true;
   return snapshot.sender === (!snapshot.channel || snapshot.channel === 'whatsapp' ? whatsapp : accounts[snapshot.channel]);
 }
 
 export function gmailHistorySender(snapshot: SenderSnapshot, verifiedSender?: string) {
-  if (isGmailDraft(snapshot)) return '以 Gmail 实际发件账号为准';
+  if (isGmailAppSend(snapshot)) return 'Gmail 当前登录账号';
+  if (isLegacyGmailDraft(snapshot)) return '以 Gmail 实际发件账号为准';
   if (verifiedSender) return verifiedSender;
   return snapshot.sender_mode === 'current_app' ? '未核对' : snapshot.sender;
 }

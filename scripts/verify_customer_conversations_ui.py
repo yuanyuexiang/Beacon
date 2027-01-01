@@ -505,18 +505,46 @@ async def main():
                 "source": "mobile",
                 "mobile_engine": "gmail-compose-v3",
                 "mobile_reason_code": "gmail_draft_opened",
+                "error": "旧版提示，请处理后回手机继续工作。",
                 "mobile_sender": None,
                 "deliveries": [],
             }
         )
+        for status, reason in [("sent", "gmail_sent_confirmed"), ("unknown", "execution_error")]:
+            task_id = f"gmail-app-{status}"
+            tasks.append({**tasks[-1], "id": task_id, "status": "sent_manual" if status == "sent" else "pending"})
+            messages["email1"].append(
+                {
+                    **messages["email1"][-1],
+                    "id": task_id,
+                    "task_id": task_id,
+                    "body": f"Gmail App {status}",
+                    "status": status,
+                    "mobile_engine": "gmail-app-v4",
+                    "mobile_reason_code": reason,
+                    "error": "手机 Gmail 已确认发送" if status == "sent" else "请核对结果",
+                }
+            )
         await page.goto(
             os.environ.get("BEACON_UI_BASE", "http://localhost:3001") + f"/tasks?lead={f.ID}&contact=email1"
         )
         handoff = page.locator(".conversation-message").filter(has_text="Prefilled only")
         await expect(handoff).to_contain_text("已交给 Gmail · 待核对")
+        await expect(handoff).to_contain_text("这封邮件仅预填")
+        await expect(handoff).not_to_contain_text("继续工作")
         await expect(handoff.get_by_role("button", name="手机执行／查看结果")).to_be_visible()
         await expect(handoff).not_to_contain_text("结束此消息")
         await expect(handoff).not_to_contain_text("已发送")
+        sent = page.locator(".conversation-message").filter(has_text="Gmail App sent")
+        await expect(sent).to_contain_text("已发送")
+        await expect(sent).to_contain_text("手机 Gmail")
+        await expect(sent).not_to_contain_text("待核对")
+        await expect(sent.locator(".ant-typography-warning")).to_have_count(0)
+        unknown = page.locator(".conversation-message").filter(has_text="Gmail App unknown")
+        await expect(unknown).to_contain_text("结果待核对")
+        await expect(unknown).not_to_contain_text("已交给 Gmail")
+        await expect(unknown).not_to_contain_text("已发送")
+        await expect(unknown.get_by_role("button", name="手机执行／查看结果")).to_be_visible()
         assert not errors, errors
         assert len([x for x in writes if x[0].endswith("/confirm")]) == 1
         assert [body for path, body in writes if path.endswith("/resolve")] == [{

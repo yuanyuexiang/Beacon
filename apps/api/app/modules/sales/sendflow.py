@@ -131,7 +131,6 @@ def snapshot(db: Session, d: Preparation, choice: MobileChoice | None = None, op
     sender, recipient = "", contact.contact_ref if contact else None
     if d.channel == "email" and piece and not (piece.spec or {}).get("subject", "").strip():
         gaps.append("请填写邮件主题")
-    personal = mail.binding(db, op.username) if d.channel == "email" and op else None
     if d.channel == "email" and d.execution_mode == "mobile" and not (choice and choice.device_id):
         gaps.append(mail.OWN_DEVICE_REQUIRED)
     if (
@@ -142,7 +141,7 @@ def snapshot(db: Session, d: Preparation, choice: MobileChoice | None = None, op
         and mail.duplicate(db, contact.contact_ref or "", piece.body_text or "")
     ):
         gaps.append("已有相同的在途或待核对邮件，请先核实原邮件")
-    if d.execution_mode == "gmail" and personal:
+    if d.execution_mode == "gmail" and op and mail.binding(db, op.username):
         gaps.append("已启用个人邮箱，请切换到手机 Gmail 并重新预览")
     elif d.execution_mode == "gmail":
         try:
@@ -298,7 +297,9 @@ def confirm(
             )
             db.add(job)
             message = "已交给手机。开启自动执行后，手机会领取并执行；结果将回到本门店，当前尚未确认发送"
-            if actual.get("engine") == mail.COMPOSE_ENGINE:
+            if actual.get("engine") == mail.APP_ENGINE:
+                message = "已加入手机队列，等待手机 Gmail 自动发送。请在本门店查看执行结果。"
+            elif actual.get("engine") == mail.COMPOSE_ENGINE:
                 message = "已加入手机队列。"
                 if mail.awaiting_review(db, device):
                     message += mail.DRAFT_WAITING + "。"

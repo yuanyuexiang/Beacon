@@ -20,8 +20,14 @@ export function pairingAddress(current: string, saved: string | null, origin: st
 }
 export type ExecutionPhone = { gmail?: {address: string; revision: string} | null; id: string; label: string; status: string; online?: boolean; capabilities?: { protocol?: number; installed?: string[]; accounts?: Record<string,string>; accessibility?: boolean; unlocked?: boolean | null } };
 export const GMAIL_PREFILL_ENGINE = 'gmail-compose-v3';
+export const GMAIL_APP_ENGINE = 'gmail-app-v4';
+
 export function supportsGmailPrefill(phone: ExecutionPhone): boolean {
-  return (phone.capabilities?.protocol ?? 1) >= 6;
+  return phone.capabilities?.protocol === 6;
+}
+
+export function supportsGmailAppSend(phone: ExecutionPhone): boolean {
+  return phone.capabilities?.protocol === 7;
 }
 
 // 历史任务按当次快照展示，不能根据手机当前版本判断是否已经打开了写信页。
@@ -29,8 +35,12 @@ export function gmailDraftOpened(engine: string | undefined | null, status: stri
   return engine === GMAIL_PREFILL_ENGINE && status === 'unknown' && reason === 'gmail_draft_opened';
 }
 
-export function activeGmailPrefill(engine: string | undefined | null, status: string) {
-  return engine === GMAIL_PREFILL_ENGINE && ['queued', 'claimed', 'sending', 'unknown'].includes(status);
+export function usesGmailAppAccount(engine: string | undefined | null) {
+  return engine === GMAIL_PREFILL_ENGINE || engine === GMAIL_APP_ENGINE;
+}
+
+export function activeGmailExecution(engine: string | undefined | null, status: string) {
+  return usesGmailAppAccount(engine) && ['queued', 'claimed', 'sending', 'unknown'].includes(status);
 }
 
 export function gmailPrefillStatus(engine: string | undefined | null, status: string, reason?: string | null) {
@@ -41,7 +51,7 @@ export function gmailPrefillStatus(engine: string | undefined | null, status: st
 }
 
 export function canChooseGmailPhone(phone: ExecutionPhone, hasBinding: boolean) {
-  return !hasBinding || !!phone.gmail?.address || supportsGmailPrefill(phone);
+  return !hasBinding || !!phone.gmail?.address || supportsGmailPrefill(phone) || supportsGmailAppSend(phone);
 }
 function needsGmailUpgrade(phone: ExecutionPhone): boolean {
   const protocol = phone.capabilities?.protocol ?? 1;
@@ -54,14 +64,15 @@ export function phoneAccounts(phone: ExecutionPhone & { account?: string | null 
   const installed = phone.capabilities?.installed || [];
   const names: Record<string,string | null | undefined> = { whatsapp: phone.account, ...phone.capabilities?.accounts };
   return Object.entries(MOBILE_LABELS).flatMap(([platform, label]) => {
-    // Gmail 地址只取自服务端的执行核对记录，不接受心跳上报的账号昵称。
+    // 新协议使用 App 当前账号，旧设备识别的发件地址不代表现在的 Gmail 账号。
     const name = platform === 'gmail' ? phone.gmail?.address : names[platform];
     if (!name && !installed.includes(platform)) return [];
-    const account = platform === 'gmail' && supportsGmailPrefill(phone)
-      ? installed.includes('gmail') ? '在手机核对并发送' : '未安装'
-      : platform === 'gmail' && needsGmailUpgrade(phone)
-      ? '请升级手机助手'
-      : name || '使用 App 当前账号';
+    let account = name || '使用 App 当前账号';
+    if (platform === 'gmail') {
+      if (supportsGmailAppSend(phone)) account = installed.includes('gmail') ? '使用 App 当前账号' : '未安装';
+      else if (supportsGmailPrefill(phone)) account = installed.includes('gmail') ? '在手机核对并发送' : '未安装';
+      else if (needsGmailUpgrade(phone)) account = '请升级手机助手';
+    }
     return [{ platform, label, account }];
   });
 }
@@ -73,8 +84,19 @@ export function phoneUnavailableReason(phone: ExecutionPhone, platform?: string)
   if ((phone.capabilities?.protocol || 1) < 2 && platform !== 'whatsapp') return '请更新手机助手';
   if ((phone.capabilities?.protocol || 1) >= 2 && (!platform || !phone.capabilities?.installed?.includes(platform))) return `未安装 ${MOBILE_LABELS[platform || ''] || '对应应用'}`;
   if (phone.capabilities?.accessibility === false) return '请开启 Beacon 无障碍服务';
-  if (phone.status !== 'ready') return '在线，待开启执行：请在手机任务页点击“连接并检查任务”';
+  if (phone.status !== 'ready') return '在线，待开启执行。请在手机任务页开始或继续工作';
   return undefined;
+}
+
+export function mobileQueueMessage(phone: ExecutionPhone | undefined, platform: string, engine?: string) {
+  const prefill = engine === GMAIL_PREFILL_ENGINE;
+  if (phone && platform === 'gmail' && engine && supportsGmailAppSend(phone) && engine !== GMAIL_APP_ENGINE) {
+    return '这封邮件由旧版手机助手确认，升级后不会自动发送。请核对原任务，重新预览后再确认。';
+  }
+  const unavailable = phone && phoneUnavailableReason(phone, platform);
+  const status = unavailable || (phone?.capabilities?.unlocked === false ? '等待手机解锁' : '等待手机领取');
+  if (prefill) return `${status}。本条为旧版预填任务，请在 Gmail 核对并手动发送。`;
+  return `${status}。手机将自动执行并回填结果。`;
 }
 
 export function executionPhoneId(phones: ExecutionPhone[], platform?: string, previous?: string): string | undefined {

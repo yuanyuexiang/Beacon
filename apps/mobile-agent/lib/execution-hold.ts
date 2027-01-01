@@ -4,6 +4,7 @@ export type ExecutionHold = {
   status: 'claimed' | 'sending' | 'unknown';
   wait_seconds: number;
   channel?: string;
+  engine?: string;
   reason_code?: string;
 };
 
@@ -15,8 +16,8 @@ export type LocalResult = {
   reason_code?: string;
 };
 
-// 平台标注已开始的协议 6 邮件，即使写信回执丢失或本机最近 20 条记录中已找不到它。
-export function gmailDraftReview(reviews?: ExecutionHold[]) {
+// 本机只显示最近 20 条记录，较早的待核对邮件仍从平台读取。
+export function gmailReview(reviews?: ExecutionHold[]) {
   return reviews?.find(item => item.status === 'unknown' && item.channel === 'gmail');
 }
 

@@ -47,8 +47,10 @@ async def main():
                     body="Mock only",
                     subject="Test",
                     action="send_email",
-                    engine="gmail-compose-v3",
-                    sender_mode="manual_confirm",
+                    engine=device["reviews"][-1]["engine"],
+                    sender_mode="manual_confirm"
+                    if device["reviews"][-1]["engine"] == "gmail-compose-v3"
+                    else "current_app",
                 ),
             )
         elif path == "/api/mobile/tasks/mail/resolve":
@@ -156,6 +158,52 @@ async def main():
         await expect(page.get_by_text("已保存核对结果。请回手机助手点「继续工作」。", exact=True)).to_be_visible()
         await expect(drawer).to_have_count(0)
         assert calls.count("/api/mobile/tasks/mail/resolve") == 1
+        device["capabilities"]["protocol"] = 7
+        device["gmail"] = dict(address="legacy@example.org", revision="old")
+        device["reviews"].append(
+            dict(
+                id="app",
+                task_id="mail",
+                status="unknown",
+                channel="gmail",
+                lead_name="App Mail",
+                wait_seconds=0,
+                engine="gmail-app-v4",
+                reason_code="execution_error",
+            )
+        )
+        await page.reload()
+        await expect(page.get_by_text("Gmail · 使用 App 当前账号", exact=True)).to_be_visible()
+        await expect(page.get_by_text("核实前请勿重发", exact=False)).to_be_visible()
+        await expect(page.get_by_text("这台手机的后续邮件会等待", exact=False)).to_have_count(0)
+        await page.get_by_role("button", name="查看并核对").last.click()
+        await expect(drawer).to_contain_text("结果待核对")
+        await expect(drawer).to_contain_text("切勿重发")
+        await expect(drawer).not_to_contain_text(re.compile("已交给 Gmail|任务会等待|预填|继续工作|自动核对发件"))
+        await expect(drawer.get_by_text("已发送", exact=True)).to_have_count(0)
+        await page.keyboard.press("Escape")
+        await expect(drawer).not_to_be_visible()
+        assert calls.count("/api/mobile/tasks/mail/resolve") == 1
+        # An existing protocol 6 draft on an upgraded device keeps its own semantics, but not the queue hold.
+        device["reviews"][-1].update(
+            id="previous-draft",
+            lead_name="Previous Draft",
+            engine="gmail-compose-v3",
+            reason_code="gmail_draft_opened",
+        )
+        await page.reload()
+        await expect(page.get_by_text("Previous Draft · Gmail", exact=True)).to_be_visible()
+        await expect(page.get_by_text("这台手机的后续邮件会等待", exact=False)).to_have_count(0)
+        await page.get_by_role("button", name="查看并核对").last.click()
+        await expect(drawer).to_contain_text("已交给 Gmail · 待核对")
+        await expect(drawer).to_contain_text("这封旧版邮件仅预填，未自动发送")
+        await expect(drawer).not_to_contain_text(re.compile("任务会等待|继续工作|上一封|请先在手机处理"))
+        await drawer.get_by_placeholder("填写核对情况（至少 4 个字）").fill("草稿已丢弃，未发送")
+        await drawer.get_by_role("button", name="确认未发出", exact=True).click()
+        await expect(page.get_by_text("已保存旧版邮件的核对结果。", exact=True)).to_be_visible()
+        await expect(page.get_by_text("继续工作", exact=False)).to_have_count(0)
+        await expect(drawer).to_have_count(0)
+        assert calls.count("/api/mobile/tasks/mail/resolve") == 2
         await page.get_by_role("button", name="解除绑定", exact=True).click()
         await expect(page.get_by_text("已解除", exact=True)).to_be_visible()
         await page.set_viewport_size(dict(width=900, height=1000))
