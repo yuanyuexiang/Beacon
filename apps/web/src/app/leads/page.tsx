@@ -20,10 +20,12 @@ import { api, json } from "@/lib/api";
 import { CheckCircleOutlined, ContactsOutlined, DownOutlined, FileSearchOutlined, PlusOutlined, ReloadOutlined, SettingOutlined, ShopOutlined } from "@ant-design/icons";
 import { BRAND, HeroBand, SCREEN_ZH, ScreenTag, StatCard } from "@/components/ui";
 import { ContactCell, ContactDrawer } from "@/components/SalesContacts";
+import { LeadProgressCell } from "@/components/LeadProgressCell";
+import { TouchFilterButton, TouchFilterTags } from "@/components/TouchFilters";
 import SalesViews from "@/components/SalesViews";
 import SalesScopePicker from "@/components/SalesScope";
 import { CONTACT_VIEWS, CONTACT_FILTERS, SCAN_STATES, makeScope, fixedRange, parseSubset,
-  type ContactStats, type SalesScope, type Scope } from "@/lib/sales-workspace";
+  readTouchFilters, type TouchFilters, type ContactStats, type SalesScope, type Scope } from "@/lib/sales-workspace";
 import { channelLabel, label } from "@/lib/format";
 import { ListWorkflow, workflowUnfinished, workflowBlocksActions, WORKFLOW_TITLES, workflowSummary, contactFailureLabel, getAllBatchLeads } from "@/lib/list-workflow";
 
@@ -68,6 +70,9 @@ function LeadsInner() {
   const [channel,setChannel] = useState(sp.get("channel") || undefined);
   const [contact,setContact] = useState(sp.get("contact") || undefined);
   const [follow,setFollow] = useState(sp.get("follow") || undefined);
+  const [touch, setTouch] = useState(() => readTouchFilters(sp));
+  const applyTouch = (filters: TouchFilters) => { setTouch(filters); setListPage(1); };
+  const hasTouchFilters = Object.keys(touch).length > 0;
   const compact = screens.md === false;
   const [expandedFilters,setExpandedFilters] = useState(false);
   const [more,setMore] = useState(false);
@@ -83,7 +88,7 @@ function LeadsInner() {
   }, [batchKey, subset, me, mounted]);
   const [missing, setMissing] = useState<string | undefined>(sp.get("missing") || undefined);
   const [order, setOrder] = useState({key:sp.get("sort") || "updated_at", desc:sp.get("dir") !== "asc"});
-  type PageData = { items: Lead[]; all_ids:string[]; matching_ids:string[]; offset:number; owners:string[]; contact_stats?:ContactStats; stats:{total:number;website:number;candidate:number;unchecked:number} };
+  type PageData = { touch_filters_supported?: boolean; items: Lead[]; all_ids:string[]; matching_ids:string[]; offset:number; owners:string[]; contact_stats?:ContactStats; stats:{total:number;website:number;candidate:number;unchecked:number} };
   const [result, setResult] = useState<{key:string; page:PageData | Lead[]}>();
   const [listError, setListError] = useState<string>();
   const requestId = useRef(0);
@@ -111,7 +116,7 @@ function LeadsInner() {
   const [loadedRun, setContactRun] = useState<{ key: string; totals: Record<string, number>; jobs: { id: string; lead_id: string; step: string; status: string; error: string | null; contact_result?: { recorded?: number; page_errors?: { url?: string; error: string }[] } | null }[] } | null>(null);
   const [contactError, setContactError] = useState<string>();
   const [prepareLeadIds, setPrepareLeadIds] = useState<string[] | null>(null);
-  const locationParams = new URLSearchParams();
+  const locationParams = new URLSearchParams(touch);
   if (batchKey) locationParams.set("batch", batchKey);
   if (subset) locationParams.set("subset",subset);
   if (channel) locationParams.set("channel",channel);
@@ -166,6 +171,7 @@ function LeadsInner() {
     setChannel(params.get("channel") || undefined);
     setContact(params.get("contact") || undefined);
     setFollow(params.get("follow") || undefined);
+    setTouch(readTouchFilters(params));
     setBusinessType(Number(params.get("type")) || undefined);
     setMissing(params.get("missing") || undefined);
     setOwnerView(params.get("ownerView") || "all");
@@ -187,6 +193,7 @@ function LeadsInner() {
     paged:"true",limit:String(pageSize),offset:String((listPage-1)*pageSize),sort:order.key,
     descending:String(order.desc),owner_view:me?.role==="member" ? "mine" : ownerView,
     ...(channel && {channel:channel.replace(/^missing:/,""),channel_missing:String(channel.startsWith("missing:"))}),
+    ...touch,
     ...(contact && {contact_state:contact}), ...(follow && {follow_up:follow}),
     ...(ownerFilter && {owner:ownerFilter}),...(q && {q}),...(screen && {screening_class:screen}),
     ...(businessType && {business_type:String(businessType)}),...(missing && {missing}),
@@ -200,6 +207,9 @@ function LeadsInner() {
       const path = subsetIds ? "/api/leads/selection" : "/api/leads";
       const params = key ? "batch_key="+encodeURIComponent(key)+"&"+query : query;
       let page = await api<PageData | Lead[]>(path+"?"+params,subsetIds ? json({lead_ids:subsetIds}) : undefined);
+      if (hasTouchFilters && (Array.isArray(page) || !page.touch_filters_supported)) {
+        throw new Error("当前服务不支持触达筛选，请更新后端或清除触达条件");
+      }
       // 老版服务返回数组时仍取完整名单，不能把一页误当成全选范围。
       if (Array.isArray(page) && (page.length >= pageSize || listPage > 1)) {
         if (!key || subset) throw new Error("请先更新后端以支持跨名单分页");
@@ -211,7 +221,7 @@ function LeadsInner() {
     } catch(e) {
       if (id===requestId.current) {setResult(undefined); setListError((e as Error).message);}
     }
-  }, [query,pageSize,listPage,me,subset,subsetIds,scopeKey]);
+  }, [query,pageSize,listPage,me,subset,subsetIds,scopeKey,hasTouchFilters,setListError,setResult,setListPage]);
   const loaded=result?.key===scopeKey ? result.page : undefined;
   const pageData=Array.isArray(loaded) ? undefined : loaded;
   const leads=useMemo(() => Array.isArray(loaded) ? loaded : loaded?.items || [], [loaded]);
@@ -435,20 +445,24 @@ function LeadsInner() {
     } catch(e) {err(e as Error);} finally {setExporting(false);}
   };
   const goToLead = (r: Lead, section?: string) => "/leads/"+r.id+"?"+new URLSearchParams({returnTo,...(section && {section})});
-  const activeFilters = [channel,follow,contact,businessType,missing,screen,ownerView!=="all",ownerFilter].filter(Boolean).length;
+  const activeFilters = [channel,follow,...Object.values(touch),contact,businessType,missing,screen,ownerView!=="all",ownerFilter].filter(Boolean).length;
   const renderStore = (r: Lead) => <div><Link href={`/leads/${r.id}?returnTo=${encodeURIComponent(returnTo)}`} style={{ fontWeight: 600 }}>{r.name}</Link><div style={{ marginTop: 4, fontSize: 12, color: "#888" }}>{r.postcode || "邮编未登记"}{r.operating_type?.category && r.operating_type.category !== "unknown" && <Tag style={{ marginLeft: 8 }}>{({ restaurant: "餐厅", cafe: "咖啡馆", takeaway: "外卖店", pub: "Pub／酒吧", institution: "机构餐饮" } as Record<string, string>)[r.operating_type.category] || r.operating_type.category}</Tag>}{r.inspection_pending && <Tag color="gold">待首次检查</Tag>}{r.website && /^https?:\/\//i.test(r.website) && <a href={r.website} target="_blank" rel="noreferrer" title={r.website} style={{ marginLeft: 8 }}>网站</a>}</div></div>;
   const renderContacts = (r: Lead) => <ContactCell row={r} channel={channel} query={q} detail={goToLead(r,"contacts")} open={()=>setContactId(r.id)} />;
   const renderOwner = (r: Lead) => r.assignment_return && !r.assigned_to ? <Tag color="orange" title={`${r.assignment_return.returned_by} · ${r.assignment_return.category}：${r.assignment_return.reason}`}>待重新分配</Tag> : <UserIdentity username={r.assigned_to} />;
-  const renderProgress = (r: Lead) => {
+  const historyHref = (r: Lead) => {
     const progress = r.communication_progress;
-    return <><Tag color={progress?.status==="suppressed" ? "red" : progress?.status==="replied" ? "green":"blue"}>
-      {PROGRESS[progress?.status || "not_started"] || "未准备"}</Tag>
-      {progress?.last_contact_at && <div className="sales-muted">最近联系<br/>{displayTime(progress.last_contact_at)}</div>}</>;
+    const contact = progress?.status === "replied" && progress.contact_id === null ? "unlinked" : progress?.contact_id;
+    return taskLink({lead:r.id, task:progress?.task_id, contact, batch:batchKey, returnTo});
   };
+  const renderProgress = (r: Lead) =>
+    <LeadProgressCell progress={r.communication_progress} historyHref={historyHref(r)} />;
   const renderNext = (r: Lead) => {
     const action=leadNextAction(r);
+    const days = r.communication_progress?.unanswered_days;
     return <div className="sales-next">
-      {action.target==="tasks" ? <Link href={taskLink({lead:r.id,task:r.communication_progress?.task_id,batch:batchKey,returnTo})}>{action.text}</Link> :
+      {r.communication_progress?.status === "follow_due" && days != null && days > 0 &&
+        <span className="sales-muted">{days} 天未回复</span>}
+      {action.target==="tasks" ? <Link href={historyHref(r)} title={leadPriority(r).reason}>{action.text}</Link> :
         r.list_summary?.contacts?.length ? <Button type="link" size="small" onClick={()=>setContactId(r.id)}>
           {canWrite && r.list_summary.contacts.some(c=>c.selectable) ? "选择联系方式":"查看记录"}</Button>
         : <Link href={goToLead(r,"contacts")}>{r.contact_count ? "查看联系方式" : action.text}</Link>}
@@ -549,13 +563,14 @@ function LeadsInner() {
           <Button className="sales-filter-toggle" aria-expanded={expandedFilters} onClick={()=>setExpandedFilters(!expandedFilters)}>
             {expandedFilters ? "收起筛选" : "更多筛选"}{activeFilters > 0 && " · "+activeFilters}
           </Button>
-          <Select allowClear aria-label="联系方式渠道" placeholder="全部渠道" value={channel} options={channelOptions} onChange={v=>{setChannel(v);setListPage(1);}} />
+          <Select allowClear aria-label="联系方式渠道" placeholder="联系方式渠道" value={channel} options={channelOptions} onChange={v=>{setChannel(v);setListPage(1);}} />
           <Select allowClear aria-label="跟进状态" placeholder="全部跟进状态" value={follow} onChange={v=>{setFollow(v);setListPage(1);}}
             options={[{value:"uncontacted",label:"未联系"},{value:"needs_attention",label:"待回复或处理"},...Object.entries(PROGRESS).map(([value,label])=>({value,label}))]} />
+          <TouchFilterButton value={touch} onChange={applyTouch} />
           <Select allowClear aria-label="查找结果" placeholder="查找结果" value={contact} onChange={v=>{setContact(v);setListPage(1);}}
             options={[...CONTACT_VIEWS.slice(1),...Object.entries(SCAN_STATES).map(([value,label])=>({value,label}))]} />
           <Select allowClear placeholder="FSA 登记类型" aria-label="FSA 登记类型" value={businessType} onChange={(v) => { setBusinessType(v); setListPage(1); }} options={BUSINESS_TYPES} />
-          <Select className="sales-wide-filter" aria-label="资料缺项" allowClear placeholder="筛选资料缺项" value={missing} onChange={v=>{setMissing(v);setListPage(1);}} options={[
+          <Select aria-label="资料缺项" allowClear placeholder="筛选资料缺项" value={missing} onChange={v=>{setMissing(v);setListPage(1);}} options={[
             {value:"website",label:"缺官网"},{value:"contacts",label:"缺联系方式"},{value:"email",label:"缺邮箱"},{value:"menu",label:"缺菜单"},{value:"analysis",label:"有菜单待分析"},{value:"failed",label:"资料处理失败"}
           ]} />
           <Select allowClear placeholder="筛选分类" aria-label="筛选分类" value={screen} onChange={(v) => { setScreen(v); setListPage(1); }} options={SCREENING.map((s) => ({ value: s, label: SCREEN_ZH[s] ?? s }))} />
@@ -564,11 +579,12 @@ function LeadsInner() {
 
           <Button onClick={()=>applyView(new URLSearchParams({...batchKey && {batch:batchKey},...subset && {subset}}))}>重置筛选</Button>
         </div>
+        <TouchFilterTags value={touch} onChange={applyTouch} />
         {listError && <Alert showIcon type="error" message={listError} action={<Button onClick={()=>loadLeads(batchKey)}>重试</Button>} />}
         <Table<Lead> locale={{emptyText:subset && !subsetIds ? "未加载选店范围" : "此范围暂无门店"}} loading={!loaded && !listError && (!subset || !!subsetIds)} onChange={(_,__,sorter,extra)=>{
           if(extra.action!=="sort" || Array.isArray(sorter)) return;
           setOrder(sorter.order ? {key:String(sorter.columnKey || sorter.field),desc:sorter.order==="descend"} : {key:"updated_at",desc:true}); setListPage(1);
-        }} scroll={compact ? undefined : {x:canManage ? 920 : 790}} tableLayout={compact ? "fixed" : undefined} rowSelection={canWrite ? { selectedRowKeys: selectedRows, onChange: selectRows, preserveSelectedRowKeys: true } : undefined} rowKey="id" size="small" dataSource={filtered} pagination={{ current: listPage, pageSize, total:matching.length, onChange: (p, size) => { setListPage(p); setPageSize(size); }, showSizeChanger: true, showTotal: (t) => `共 ${t} 条` }}
+        }} scroll={compact ? undefined : {x:canManage ? 1000 : 895}} tableLayout={compact ? "fixed" : undefined} rowSelection={canWrite ? { selectedRowKeys: selectedRows, onChange: selectRows, preserveSelectedRowKeys: true } : undefined} rowKey="id" size="small" dataSource={filtered} pagination={{ current: listPage, pageSize, total:matching.length, onChange: (p, size) => { setListPage(p); setPageSize(size); }, showSizeChanger: true, showTotal: (t) => `共 ${t} 条` }}
           expandable={compact ? undefined : { expandedRowRender: (r) => <Space align="start" size={32} wrap><LeadCompleteness id={r.id} summary={r.list_summary} returnTo={returnTo} /><div><div>来源：{r.source_key}</div><div>FSA 登记类型：{businessLabel(r.business_type_id, r.business_type_name)}</div><div>网站：{r.website ? <a href={r.website} target="_blank" rel="noreferrer">{r.website}</a> : "未登记"}</div><ScreenTag value={r.screening_class} reason={r.screening_reason} /></div><WebsiteReview lead={r} onChanged={() => loadLeads(batchKey)} /></Space> }}
           columns={compact ? [{
             title: "门店与联系方式",
@@ -582,7 +598,7 @@ function LeadsInner() {
             { title: "门店", dataIndex: "name", width: 194, fixed: screens.lg ? "left" : undefined, render: (_,r) => renderStore(r), key:"name", sortOrder:order.key==="name" ? order.desc ? "descend":"ascend":null, sorter:pageData ? true : (a, b) => a.name.localeCompare(b.name) },
             { title: "联系方式", width: 288, render: (_,r) => renderContacts(r) },
             ...(["admin", "director"].includes(me?.role || "") ? [{ title: "负责人", width: 105, render: (_: unknown, r: Lead) => renderOwner(r) }] : []),
-            { title: "跟进状态", width: 150, key: "follow_up", sortOrder:order.key==="follow_up" ? order.desc ? "descend":"ascend":null,
+            { title: "跟进状态", width: 185, key: "follow_up", sortOrder:order.key==="follow_up" ? order.desc ? "descend":"ascend":null,
               sorter:pageData ? true : (a,b)=>leadPriority(a).rank-leadPriority(b).rank,
               sortDirections:["ascend","descend"],showSorterTooltip:{title:"按回复、执行异常和跟进优先级排序"},
               render: (_,r) => renderProgress(r)},

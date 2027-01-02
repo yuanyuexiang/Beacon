@@ -41,6 +41,9 @@ class ListFilters:
         | None = None,
         channel: Channel | Literal["social"] | None = None,
         channel_missing: bool = False,
+        touch_channel: Channel | None = None,
+        untouched_channel: Channel | None = None,
+        touch_state: Literal["untouched", "contacted", "multiple", "unanswered", "overdue", "replied"] | None = None,
         follow_up: Literal[
             "uncontacted",
             "needs_attention",
@@ -51,6 +54,7 @@ class ListFilters:
             "paused",
             "replied",
             "waiting_reply",
+            "follow_due",
             "completed",
             "suppressed",
             "queued",
@@ -74,9 +78,51 @@ class ListFilters:
         self.contact_state = contact_state
         self.channel = channel
         self.channel_missing = channel_missing
+        self.touch_channel = touch_channel
+        self.untouched_channel = untouched_channel
+        self.touch_state = touch_state
         self.follow_up = follow_up
         self.sort = sort
         self.descending = descending
+
+    @property
+    def has_progress_filters(self) -> bool:
+        return bool(self.follow_up or self.touch_channel or self.untouched_channel or self.touch_state)
+
+    def matches_progress(self, state: dict) -> bool:
+        # 渠道历史与当前是否有此联系方式相互独立，结果不明不能当成该渠道未发。
+        channels = state["touched_channels"]
+        unknown = state["unknown_channels"]
+        if self.touch_channel and self.touch_channel not in channels:
+            return False
+        if self.untouched_channel and (self.untouched_channel in channels or self.untouched_channel in unknown):
+            return False
+        if self.touch_state == "untouched" and (channels or unknown or state["last_contact_at"]):
+            return False
+        if self.touch_state == "contacted" and not channels:
+            return False
+        if self.touch_state == "multiple" and len(channels) < 2:
+            return False
+        if self.touch_state == "unanswered" and state["unanswered_days"] is None:
+            return False
+        if self.touch_state == "overdue" and not state["unanswered_over_3d"]:
+            return False
+        if self.touch_state == "replied" and state["last_reply_at"] is None:
+            return False
+        if self.follow_up == "uncontacted":
+            return not state["last_contact_at"] and state["status"] in {"not_started", "preparing", "recorded"}
+        if self.follow_up == "needs_attention":
+            return state["status"] in {
+                "send_unknown",
+                "send_failed",
+                "replied",
+                "pending",
+                "phone_action",
+                "awaiting_send",
+                "paused",
+                "follow_due",
+            }
+        return self.follow_up is None or state["status"] == self.follow_up
 
 
 @dataclass
@@ -176,25 +222,9 @@ def page(
         and (filters.missing != "email" or not info[row.id].has_channel("email"))
         and (not filters.channel or info[row.id].has_channel(filters.channel) != filters.channel_missing)
     ]
-    states = progress(db, ids) if filters.sort == "follow_up" or filters.follow_up else {}
-    if filters.follow_up:
-
-        def matches_follow_up(state: dict) -> bool:
-            if filters.follow_up == "uncontacted":
-                return not state["last_contact_at"] and state["status"] in {"not_started", "preparing", "recorded"}
-            if filters.follow_up == "needs_attention":
-                return state["status"] in {
-                    "send_unknown",
-                    "send_failed",
-                    "replied",
-                    "pending",
-                    "phone_action",
-                    "awaiting_send",
-                    "paused",
-                }
-            return state["status"] == filters.follow_up
-
-        ids = [i for i in ids if matches_follow_up(states[i])]
+    states = progress(db, ids) if filters.sort == "follow_up" or filters.has_progress_filters else {}
+    if filters.has_progress_filters:
+        ids = [i for i in ids if filters.matches_progress(states[i])]
     # 快捷统计受其他筛选约束，切换状态时分母保持稳定，不只统计当前页。
     contact_stats = {"total": len(ids)}
     for key in ("recorded", "selectable", "pending"):
@@ -221,6 +251,7 @@ def page(
                 "suppressed": 9,
                 "replied": 0,
                 "pending": 1,
+                "follow_due": 2,
                 "paused": 2,
                 "waiting_reply": 6,
             }
@@ -228,12 +259,15 @@ def page(
 
         ids.sort(key=priority, reverse=filters.descending)
     size = max(1, min(500, limit))
-    start = min(max(0, offset), max(0, (len(ids) - 1) // size * size))
+    start = max(0, offset)
+    if filters.paged or selection is not None:
+        start = min(start, max(0, (len(ids) - 1) // size * size))
     selected = ids[start : start + size]
     by_id = {row.id: row for row in db.scalars(select(Lead).where(Lead.id.in_(selected)))}
     return SalesPage(
         leads=[by_id[i] for i in selected if i in by_id],
         metadata={
+            "touch_filters_supported": True,
             "contact_stats": contact_stats,
             "stats": dict(zip(("total", "website", "candidate", "unchecked"), stats[:4], strict=True)),
             "owners": sorted(o for o in stats[4] or [] if o),

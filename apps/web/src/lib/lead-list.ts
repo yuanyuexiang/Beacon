@@ -15,6 +15,7 @@ export function leadNextAction(lead: { contact_count: number; communication_prog
   const status = p?.status || "not_started";
   if (status === "suppressed") return { text: "停止触达", target: "tasks" };
   if (status === "replied") return { text: "处理客户回复", target: "tasks" };
+  if (status === "follow_due") return { text: "继续跟进", target: "tasks" };
   if (status === "waiting_reply") return { text: "查看回复／安排跟进", target: "tasks" };
   if (status === "paused") return { text: "查看暂停原因", target: "tasks" };
   if (status === "pending") return { text: "确认并执行触达", target: "tasks" };
@@ -40,6 +41,7 @@ export function leadPriority(lead: Parameters<typeof leadNextAction>[0]) {
   if (["phone_action","send_failed","awaiting_send"].includes(state || "")) return {rank:1,reason:"处理待执行或异常任务"};
   if (["queued","sending","waiting_acceptance","completed"].includes(state || "")) return {rank:6,reason:"查看执行结果，避免重复触达"};
   if (state === "pending") return { rank: 1, reason: "已有任务待确认执行" };
+  if (state === "follow_due") return { rank: 2, reason: "跟进已到期，先查看上次沟通" };
   if (state === "paused") return { rank: 2, reason: "需处理暂停原因" };
   if (state === "waiting_reply") return { rank: 6, reason: "等待回复，避免重复触达" };
   if (lead.contact_count && lead.list_summary?.menu_status === "reviewed") return { rank: 3, reason: "联系方式与已核对菜单已具备" };

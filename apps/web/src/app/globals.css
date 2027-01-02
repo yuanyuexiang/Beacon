@@ -410,6 +410,10 @@ button.beacon-stat-content:focus-visible {
 }
 .sales-filters { display: grid; grid-template-columns: repeat(6,minmax(0,1fr)); gap: 8px; margin-bottom: 14px; }
 .sales-filters .sales-filter-toggle { display: none; }
+.sales-touch-panel { display: grid; gap: 10px; width: min(284px, calc(100vw - 54px)); }
+.sales-touch-panel .ant-select { width: 100%; margin-top: 4px; }
+.sales-touch-tags { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 12px; }
+.sales-touch-tags .ant-tag { margin: 0; padding: 2px 8px; color: #82422f; border-color: #f0d5cb; background: #fff6f1; }
 .sales-compact { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; overflow-wrap: anywhere; }
 .sales-compact .sales-next { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
 .sales-filters > .ant-input-search { grid-column: span 2; }
@@ -453,7 +457,7 @@ button.beacon-stat-content:focus-visible {
   .sales-batch { grid-column: 1 / -1; width: 100%; }
   .sales-scope-bar .ant-btn { width: 100%; min-width: 0; max-width: 100%; }
   .sales-filters .sales-filter-toggle { display:inline-flex; }
-  .sales-filters:not(.sales-advanced) > .ant-select { display:none; }
+  .sales-filters:not(.sales-advanced) > :is(.ant-select, .sales-touch-trigger) { display:none; }
   .sales-filters:not(.sales-advanced) { grid-template-columns: repeat(2,minmax(0,1fr)); }
   .sales-filters:not(.sales-advanced) > .ant-input-search { grid-column: span 2; }
   .sales-tools .ant-btn { padding-inline: 8px; font-size: 13px; }

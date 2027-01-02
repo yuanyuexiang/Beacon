@@ -29,6 +29,7 @@ export default function SalesViews({ user, current, apply, subset }: {
     <Dropdown trigger={["click"]} menu={{ items: [
       {key:"attention", label:"优先处理回复与异常"},
       {key:"email", label:"有邮箱 · 未联系"},
+      {key:"followEmail", label:"已发邮件 · 未用 WhatsApp · 超过 3 天未回复"},
       ...views.map((v,i)=>({key:String(i),label:v.name})),
       {type:"divider"},
       {key:"manage",label:"保存与管理视图"},
@@ -41,6 +42,12 @@ export default function SalesViews({ user, current, apply, subset }: {
         preset.set("follow","needs_attention"); preset.set("sort","follow_up"); preset.set("dir","asc");
       } else if (key==="email") {
         preset.set("channel","email"); preset.set("follow","uncontacted");
+      } else if (key === "followEmail") {
+        preset.set("touch_channel", "email");
+        preset.set("untouched_channel", "whatsapp");
+        preset.set("touch_state", "overdue");
+        preset.set("sort", "follow_up");
+        preset.set("dir", "asc");
       } else { apply(new URLSearchParams(views[Number(key)].query)); return; }
       apply(preset);
     }}}>

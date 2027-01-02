@@ -3,6 +3,7 @@
 import asyncio
 import json
 import os
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
@@ -50,6 +51,121 @@ def store(i, contacts, status="found", progress="not_started"):
     )
 
 
+def touch_records(rows):
+    now = datetime.now(UTC)
+    older = (now - timedelta(days=5)).isoformat()
+    recent = (now - timedelta(minutes=25)).isoformat()
+    email = dict(
+        channel="email",
+        result="submitted",
+        at=older,
+        task_id="mail",
+        contact_id="recipient",
+        contact_ref="sales@example.org",
+        operator="alice",
+        source="手机 Thunderbird",
+    )
+    reply = dict(
+        channel="whatsapp",
+        result="replied",
+        at=recent,
+        task_id=None,
+        contact_id="whatsapp-contact",
+        contact_ref="+441632960128",
+        operator="alice",
+        source="手机通知",
+    )
+    rows[1]["communication_progress"].update(
+        touchpoints=[reply, email],
+        touched_channels=["whatsapp", "email"],
+        contact_id="whatsapp-contact",
+        last_contact_at=recent,
+        last_reply_at=recent,
+    )
+    rows[2]["communication_progress"].update(
+        status="waiting_reply",
+        touchpoints=[dict(email, at=recent, task_id="fresh")],
+        touched_channels=["email"],
+        task_id="fresh",
+        last_contact_at=recent,
+    )
+    rows[3]["communication_progress"].update(
+        status="follow_due",
+        touchpoints=[email],
+        touched_channels=["email"],
+        task_id="mail",
+        unanswered_over_3d=True,
+        unanswered_days=5,
+        last_contact_at=older,
+    )
+    rows[4]["communication_progress"].update(
+        status="send_unknown",
+        unknown_channels=["whatsapp"],
+        touched_channels=["email"],
+        touchpoints=[dict(reply, result="unknown", source="手机助手"), email],
+        unanswered_over_3d=True,
+        last_contact_at=older,
+    )
+
+
+async def verify_touch_controls(page, button, row, queries):
+    await expect(row(2)).to_contain_text("等待回复")
+    await expect(row(2)).to_contain_text("已提交发送")
+    await expect(row(2)).not_to_contain_text("处理执行异常")
+    await expect(row(3)).to_contain_text("待跟进")
+    await expect(row(3)).to_contain_text("5 天未回复")
+    await expect(row(1).get_by_role("img", name="已用渠道 WhatsApp、邮件")).to_be_visible()
+    await expect(row(4)).to_contain_text("核对发送结果")
+    trigger = row(1).get_by_role("button", name="查看渠道明细")
+    dialog = page.get_by_role("dialog", name="各渠道最近记录")
+    await trigger.click()
+    await expect(dialog).to_contain_text("WhatsApp")
+    await expect(dialog).to_contain_text("手机 Thunderbird")
+    await expect(dialog).to_contain_text("sales@example.org")
+    history = await dialog.get_by_role("link", name="查看完整沟通记录").get_attribute("href")
+    assert parse_qs(urlsplit(history).query)["contact"] == ["whatsapp-contact"]
+    await page.wait_for_timeout(350)
+    await page.screenshot(path=OUT / "sales-touch-details.png", animations="disabled")
+    await page.keyboard.press("Escape")
+    await expect(dialog).not_to_be_visible()
+
+    await page.get_by_role("button", name="触达筛选").click()
+    for key, label in [("触达情况", "超过 3 天未回复"), ("已用渠道", "邮件"), ("未用渠道", "WhatsApp")]:
+        await page.get_by_role("combobox", name=key, exact=True).click()
+        # 等待本次展开的选项就位，避免命中上一项下拉层的退场动画。
+        option = page.locator(".ant-select-dropdown:visible").get_by_text(label, exact=True)
+        await expect(option).to_be_in_viewport(ratio=0.8)
+        await option.click()
+        await expect(page.locator(".ant-select-dropdown:visible")).to_have_count(0)
+    await button("应用筛选").click()
+    await expect(row(3)).to_be_visible()
+    await expect(row(4)).to_have_count(0)
+    await expect(page.locator("tr[data-row-key]")).to_have_count(1)
+    args = {"touch_state": "overdue", "touch_channel": "email", "untouched_channel": "whatsapp"}
+    assert args.items() <= queries[-1].items()
+    tags = page.get_by_role("group", name="当前触达条件")
+    await expect(tags).to_contain_text("未用渠道 · WhatsApp")
+    follow = await row(3).get_by_role("link", name="继续跟进").get_attribute("href")
+    params = parse_qs(urlsplit(follow).query)
+    assert params["task"] == ["mail"]
+    back = params["returnTo"][0]
+    assert all(parse_qs(urlsplit(back).query)[k] == [v] for k, v in args.items())
+    await page.screenshot(path=OUT / "sales-touch-filter.png", animations="disabled")
+    await page.goto(ROOT + back)
+    await expect(row(3)).to_be_visible()
+    await expect(row(4)).to_have_count(0)
+    await tags.locator(".ant-tag").filter(has_text="未用渠道").locator(".ant-tag-close-icon").click()
+    await expect(row(4)).to_be_visible()
+    await button("重置筛选").click()
+    await expect(tags).to_have_count(0)
+    await expect(row(1)).to_be_visible()
+    await page.get_by_role("button", name="常用视图").click()
+    await page.get_by_text("已发邮件 · 未用 WhatsApp · 超过 3 天未回复", exact=True).click()
+    await expect(row(3)).to_be_visible()
+    await expect(row(4)).to_have_count(0)
+    assert args.items() <= queries[-1].items() and queries[-1]["sort"] == "follow_up"
+
+
 async def main():
     OUT.mkdir(exist_ok=True, parents=True)
     rows = [
@@ -70,6 +186,7 @@ async def main():
         store(6, [], "unsearched"),
         store(7, [], "unsearched"),
     ]
+    touch_records(rows)
     rows[0]["list_summary"]["scan_kind"] = "source"
     rows[0]["list_summary"]["contacts"][0]["contact_source"] = "Overture"
     rows[0]["list_summary"]["contacts"][1]["contact_source"] = "Google Places"
@@ -88,6 +205,7 @@ async def main():
         finished_at="2026-12-30T07:12:34Z",
         results=[{}, {"source_contacts_created": 4, "source_phones_held": 2}],
     )
+    supports_touch = True
     role = "admin"
     member_rows = rows[:2]
     errors, writes, queries = [], [], []
@@ -142,6 +260,18 @@ async def main():
                 matches = [r for r in matches if params["q"] in str(r)]
             if params.get("follow_up") == "uncontacted":
                 matches = [r for r in matches if r["communication_progress"]["status"] == "not_started"]
+            if supports_touch:
+                if params.get("touch_state") == "overdue":
+                    matches = [r for r in matches if r["communication_progress"].get("unanswered_over_3d")]
+                if channel := params.get("touch_channel"):
+                    matches = [r for r in matches if channel in r["communication_progress"].get("touched_channels", [])]
+                if unused := params.get("untouched_channel"):
+                    matches = [
+                        r
+                        for r in matches
+                        if unused not in r["communication_progress"].get("touched_channels", [])
+                        and unused not in r["communication_progress"].get("unknown_channels", [])
+                    ]
             stats = dict(
                 total=len(matches),
                 recorded=sum(bool(r["contact_count"]) for r in matches),
@@ -152,6 +282,7 @@ async def main():
                 matches = [r for r in matches if r["list_summary"]["needs_lookup"]]
             result = dict(
                 items=matches,
+                touch_filters_supported=supports_touch,
                 offset=0,
                 matching_ids=[r["id"] for r in matches],
                 all_ids=[r["id"] for r in visible],
@@ -204,6 +335,12 @@ async def main():
         await expect(page.locator(".sales-counters .beacon-stat button")).to_have_count(4)
         await expect(page.locator(".sales-counters button[aria-pressed=true]")).to_contain_text("当前门店")
         await page.screenshot(path=OUT / "sales-workspace-all.png", animations="disabled")
+        await verify_touch_controls(page, button, row, queries)
+        supports_touch = False
+        await page.reload()
+        await expect(page.get_by_text("当前服务不支持触达筛选", exact=False)).to_be_visible()
+        await expect(page.locator("tr[data-row-key]")).to_have_count(0)
+        supports_touch = True
         await page.goto(ROOT + "/leads?batch=Aberdeen")
         await expect(row(0)).to_contain_text("hello@pier.example")
         await expect(row(0)).to_contain_text("01632 960 102")
@@ -238,7 +375,18 @@ async def main():
                 assert bounds and bounds["x"] >= 0 and bounds["x"] + bounds["width"] <= w
                 await button("更多筛选").click()
                 await expect(page.get_by_role("combobox", name="联系方式渠道")).to_be_visible()
+                await expect(page.get_by_role("button", name="触达筛选")).to_be_visible()
                 await button("收起筛选").click()
+                await expect(page.get_by_role("button", name="触达筛选")).not_to_be_visible()
+                await row(1).get_by_role("button", name="查看渠道明细").click()
+                details = page.get_by_role("dialog", name="各渠道最近记录")
+                await expect(details).to_be_visible()
+                await page.wait_for_timeout(350)
+                bounds = await details.bounding_box()
+                assert bounds and bounds["x"] >= 0 and bounds["x"] + bounds["width"] <= w
+                await page.screenshot(path=OUT / "sales-touch-mobile.png", animations="disabled")
+                await page.keyboard.press("Escape")
+                await page.evaluate("scrollTo(0, 0)")
             await page.screenshot(path=OUT / f"sales-workspace-{w}.png", animations="disabled")
         await page.set_viewport_size({"width": 1470, "height": 970})
         dialog = page.get_by_role("dialog")
@@ -353,7 +501,7 @@ async def main():
         assert path == "/api/communication/prepare" and set(payload["lead_ids"]) == {"0", "1"}
         assert payload["execution_mode"] == "mobile" and payload["channel"] == "email"
         await browser.close()
-        print("PASS: contacts, explicit recipient, suppression, range, views, export, subset, role and layout")
+        print("PASS: touch history and filters, contacts, suppression, range, views, export, subset, role and layout")
 
 
 if __name__ == "__main__":

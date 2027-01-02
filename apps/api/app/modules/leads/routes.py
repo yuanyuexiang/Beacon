@@ -364,7 +364,7 @@ def _list_leads(
     from app.modules.sales.activity import progress
 
     page = None
-    if filters.paged or selection is not None:
+    if filters.paged or selection is not None or filters.has_progress_filters or filters.sort == "follow_up":
         page = paging.page(db, batch_id, screening_class, op, filters, offset, limit, selection)
         leads, states = page.leads, page.states
     else:
@@ -378,7 +378,7 @@ def _list_leads(
         row.communication_progress = states[lead.id]
         row.list_summary = summaries[lead.id]
         out.append(row)
-    return {"items": out, **page.metadata} if page else out
+    return {"items": out, **page.metadata} if page and (filters.paged or selection is not None) else out
 
 
 @router.get("/leads/{lead_id}", response_model=LeadOut)

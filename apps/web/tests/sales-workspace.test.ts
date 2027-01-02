@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { initiallyPicked } from "../src/lib/contact-ranking";
 import { leadNextAction, type ListSummary } from "../src/lib/lead-list";
-import { fixedRange, makeScope, parseSubset, previewContacts, scanText, shortAddress, viewParams } from "../src/lib/sales-workspace";
+import { fixedRange, makeScope, parseSubset, previewContacts, readTouchFilters, scanText, shortAddress, viewParams } from "../src/lib/sales-workspace";
 
 const contact = (channel: string, value: string, selectable = true) => ({
   id: value, contact_ref: value, channel, selectable,
@@ -76,4 +76,13 @@ describe("跨名单联系方式", () => {
     expect(viewParams(new URLSearchParams({q:"info@example.invalid",batch:"test",subset:"temp",page:"2",channel:"email",follow:"uncontacted"})))
       .toBe("batch=test&channel=email&follow=uncontacted");
   });
+});
+
+it("常用视图独立保存联系方式渠道和历史触达组合", () => {
+  const filters = { touch_channel: "email", untouched_channel: "whatsapp", touch_state: "overdue" };
+  const params = new URLSearchParams({ ...filters, channel: "whatsapp", q: "hello@example.org", page: "2" });
+  const view = new URLSearchParams(viewParams(params));
+  expect(readTouchFilters(view)).toEqual(filters);
+  expect(Object.fromEntries(view)).toEqual({ ...filters, channel: "whatsapp" });
+  expect(readTouchFilters(new URLSearchParams("touch_channel=&follow=follow_due"))).toEqual({});
 });

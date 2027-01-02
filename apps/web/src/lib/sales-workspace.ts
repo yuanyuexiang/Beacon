@@ -103,10 +103,21 @@ export function fixedRange(start: SalesScope, choice: Scope | undefined, current
   return ids.every(id => now.has(id)) ? ids : [];
 }
 
+export const TOUCH_FIELDS = ["touch_state", "touch_channel", "untouched_channel"] as const;
+export type TouchFilters = Partial<Record<typeof TOUCH_FIELDS[number], string>>;
+export function readTouchFilters(params: Pick<URLSearchParams, "get">): TouchFilters {
+  const filters: TouchFilters = {};
+  for (const key of TOUCH_FIELDS) {
+    const value = params.get(key);
+    if (value) filters[key] = value;
+  }
+  return filters;
+}
+
 // 自定义视图保留条件，不持久化搜索框中的联系值或某次选中的 ID。
 export function viewParams(params: URLSearchParams) {
   const result = new URLSearchParams();
-  for (const field of ["batch","type","ownerView","owner","sort","dir","missing","screen","channel","contact","follow"]) {
+  for (const field of ["batch","type","ownerView","owner","sort","dir","missing","screen","channel","contact","follow",...TOUCH_FIELDS]) {
     const value = params.get(field);
     if (value) result.set(field,value);
   }
